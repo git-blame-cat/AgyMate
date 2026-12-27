@@ -129,19 +129,20 @@ func (e *Engine) DeleteConversations(ctx context.Context, convIDs []string, dryR
 		}
 	}
 
+	var partialErrs []string
 	for start := 0; start < len(clean); start += deleteConvBatchSize {
 		end := start + deleteConvBatchSize
 		if end > len(clean) {
 			end = len(clean)
 		}
 		chunk := clean[start:end]
-		batchErr := func() error {
+		stopNow, batchErr := func() (bool, error) {
 			lease, ok, err := AcquireFairLock(ctx, e.stateDir, "delete-conv", LockPriorityLow, e.dispatchTimeout())
 			if err != nil {
-				return err
+				return true, err
 			}
 			if !ok {
-				return fmt.Errorf("等待派发锁超时")
+				return true, fmt.Errorf("等待派发锁超时")
 			}
 			defer lease.Release()
 
@@ -165,13 +166,23 @@ func (e *Engine) DeleteConversations(ctx context.Context, convIDs []string, dryR
 
 			if code != 0 || !resp.OK {
 				errMsg := firstNonEmptyStr(resp.Error, resp.Message, fmt.Sprintf("delete-conv 失败（退出码 %d）", code))
-				return fmt.Errorf("%s", errMsg)
+				// Partial per-item delete failure (code=14 while Gemini.app is alive) should not abort remaining chunks.
+				if code == 14 && len(resp.Failed) > 0 && !resp.Timeout && (resp.GeminiRunning == nil || *resp.GeminiRunning) {
+					return false, fmt.Errorf("%s", errMsg)
+				}
+				return true, fmt.Errorf("%s", errMsg)
 			}
-			return nil
+			return false, nil
 		}()
 		if batchErr != nil {
-			return res, batchErr
+			if stopNow {
+				return res, batchErr
+			}
+			partialErrs = append(partialErrs, batchErr.Error())
 		}
+	}
+	if len(partialErrs) > 0 {
+		return res, fmt.Errorf("%s", strings.Join(partialErrs, "; "))
 	}
 
 	return res, nil
