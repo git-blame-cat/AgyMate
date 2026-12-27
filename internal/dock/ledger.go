@@ -118,6 +118,38 @@ type rawLedgerLine struct {
 	OwnedByGeminiDockCamel *bool  `json:"ownedByGeminiDock"`
 }
 
+// loadConvLedgerIDs returns the set of valid sidebar conversation IDs already
+// present in <stateDir>/conv_ledger.jsonl (ignoring tasks/*.json).
+func loadConvLedgerIDs(stateDir string) map[string]bool {
+	out := map[string]bool{}
+	stateDir = strings.TrimSpace(stateDir)
+	if stateDir == "" {
+		return out
+	}
+	f, err := os.Open(filepath.Join(stateDir, "conv_ledger.jsonl"))
+	if err != nil {
+		return out
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var raw rawLedgerLine
+		if err := json.Unmarshal([]byte(line), &raw); err != nil {
+			continue
+		}
+		cid := strings.TrimSpace(firstNonEmptyStr(raw.ConvID, raw.ConvIDCamel))
+		if IsValidSidebarConvID(cid) {
+			out[cid] = true
+		}
+	}
+	return out
+}
+
 // LoadManagedConvs builds the strict whitelist of managed sidebar conversations by merging
 // <stateDir>/conv_ledger.jsonl with current <stateDir>/tasks/*.json records.
 func LoadManagedConvs(stateDir string) map[string]ManagedConvRecord {

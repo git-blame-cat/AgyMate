@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const deleteConvBatchSize = 10
+const deleteConvBatchSize = 3
 
 // GCOptions configures native Dock state and optional Gemini.app sidebar garbage collection.
 type GCOptions struct {
@@ -80,14 +80,6 @@ func (e *Engine) DeleteConversations(ctx context.Context, convIDs []string, dryR
 	if err := e.ensureStateDirs(); err != nil {
 		return res, err
 	}
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "delete-conv", LockPriorityLow, e.dispatchTimeout())
-	if err != nil {
-		return res, err
-	}
-	if !ok {
-		return res, fmt.Errorf("等待派发锁超时")
-	}
-	defer lease.Release()
 
 	matchedSet := map[string]struct{}{}
 	missingSet := map[string]struct{}{}
@@ -143,27 +135,42 @@ func (e *Engine) DeleteConversations(ctx context.Context, convIDs []string, dryR
 			end = len(clean)
 		}
 		chunk := clean[start:end]
-		args := []string{"delete-conv", "--conv-id", strings.Join(chunk, ",")}
-		if dryRun {
-			args = append(args, "--dry-run")
-		}
-		code, resp := e.RunHelperJSON(ctx, args, e.helperCallTimeout())
-		appendUnique(&res.Matched, matchedSet, resp.Matched)
-		appendUnique(&res.Missing, missingSet, resp.Missing)
-		appendUnique(&res.Deleted, deletedSet, resp.Deleted)
-		appendUnique(&res.SkippedBusy, skippedSet, resp.SkippedBusy)
-		appendUnique(&res.Failed, failedSet, resp.Failed)
+		batchErr := func() error {
+			lease, ok, err := AcquireFairLock(ctx, e.stateDir, "delete-conv", LockPriorityLow, e.dispatchTimeout())
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("等待派发锁超时")
+			}
+			defer lease.Release()
 
-		if !dryRun {
-			batchRemoved := make([]string, 0, len(resp.Deleted)+len(resp.Missing))
-			batchRemoved = append(batchRemoved, resp.Deleted...)
-			batchRemoved = append(batchRemoved, resp.Missing...)
-			syncRemoved(batchRemoved)
-		}
+			args := []string{"delete-conv", "--conv-id", strings.Join(chunk, ",")}
+			if dryRun {
+				args = append(args, "--dry-run")
+			}
+			code, resp := e.RunHelperJSON(ctx, args, e.helperCallTimeout())
+			appendUnique(&res.Matched, matchedSet, resp.Matched)
+			appendUnique(&res.Missing, missingSet, resp.Missing)
+			appendUnique(&res.Deleted, deletedSet, resp.Deleted)
+			appendUnique(&res.SkippedBusy, skippedSet, resp.SkippedBusy)
+			appendUnique(&res.Failed, failedSet, resp.Failed)
 
-		if code != 0 || !resp.OK {
-			errMsg := firstNonEmptyStr(resp.Error, resp.Message, fmt.Sprintf("delete-conv 失败（退出码 %d）", code))
-			return res, fmt.Errorf("%s", errMsg)
+			if !dryRun {
+				batchRemoved := make([]string, 0, len(resp.Deleted)+len(resp.Missing))
+				batchRemoved = append(batchRemoved, resp.Deleted...)
+				batchRemoved = append(batchRemoved, resp.Missing...)
+				syncRemoved(batchRemoved)
+			}
+
+			if code != 0 || !resp.OK {
+				errMsg := firstNonEmptyStr(resp.Error, resp.Message, fmt.Sprintf("delete-conv 失败（退出码 %d）", code))
+				return fmt.Errorf("%s", errMsg)
+			}
+			return nil
+		}()
+		if batchErr != nil {
+			return res, batchErr
 		}
 	}
 
@@ -227,8 +234,10 @@ func (e *Engine) GCContext(ctx context.Context, opts GCOptions) (GCResult, error
 	tasksDir := filepath.Join(e.StateDir(), "tasks")
 	if entries, err := os.ReadDir(tasksDir); err == nil {
 		type item struct {
-			path  string
-			mtime time.Time
+			path     string
+			mtime    time.Time
+			st       TaskState
+			hasState bool
 		}
 		var items []item
 		active := map[string]bool{}
@@ -241,17 +250,46 @@ func (e *Engine) GCContext(ctx context.Context, opts GCOptions) (GCResult, error
 			if err != nil {
 				continue
 			}
-			items = append(items, item{path: path, mtime: info.ModTime()})
 			var st TaskState
-			if ReadJSONFile(path, &st) && !isTerminalTaskStatus(st.Status) && PIDAlive(st.PID) {
+			hasState := ReadJSONFile(path, &st)
+			items = append(items, item{path: path, mtime: info.ModTime(), st: st, hasState: hasState})
+			if hasState && !isTerminalTaskStatus(st.Status) && PIDAlive(st.PID) {
 				active[path] = true
 			}
+		}
+		var ledgerIDs map[string]bool
+		if !opts.DryRun {
+			ledgerIDs = loadConvLedgerIDs(e.StateDir())
 		}
 		sort.Slice(items, func(i, j int) bool { return items[i].mtime.After(items[j].mtime) })
 		for i, it := range items {
 			if i < keep || it.mtime.After(cutoff) || active[it.path] {
 				res.KeptTasks++
 				continue
+			}
+			if !opts.DryRun && it.hasState {
+				cid := strings.TrimSpace(it.st.ConvID)
+				if IsValidSidebarConvID(cid) && !ledgerIDs[cid] {
+					createdAt := strings.TrimSpace(it.st.StartedAt)
+					if createdAt == "" && it.st.StartedTS > 0 {
+						createdAt = time.Unix(int64(it.st.StartedTS), 0).Format("2006-01-02T15:04:05")
+					}
+					if createdAt == "" {
+						createdAt = it.mtime.Format("2006-01-02T15:04:05")
+					}
+					finishedAt := firstNonEmptyStr(it.st.FinishedAt, it.st.AppCheckedAt)
+					_ = AppendConvLedger(e.StateDir(), ConvLedgerEntry{
+						ConvID:     cid,
+						TaskID:     it.st.TaskID,
+						Dir:        it.st.Dir,
+						Mode:       firstNonEmptyStr(it.st.Mode, "task"),
+						CreatedAt:  createdAt,
+						FinishedAt: finishedAt,
+						Status:     firstNonEmptyStr(it.st.Status, "done"),
+						Model:      firstNonEmptyStr(it.st.ActualModel, it.st.Model, it.st.ModelTier),
+					})
+					ledgerIDs[cid] = true
+				}
 			}
 			remove(it.path)
 			res.RemovedTasks++

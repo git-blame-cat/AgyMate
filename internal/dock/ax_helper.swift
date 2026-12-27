@@ -8835,7 +8835,58 @@ if cmd == "delete-conv" {
     var skippedBusyIds: [String] = []
     var failedIds: [String] = []
 
+    // 单次全量预扫（requestedIds.count > 1）：避免多个 missing ID 各自触发 O(N * 25) 重复滚动
+    var presentSet: Set<String>? = nil
+    if requestedIds.count > 1 {
+        var seenIds = Set(listSidebarConversations(mwReady).map { $0.id })
+        var scanInterrupted = false
+        if !requestedSet.isSubset(of: seenIds), let origPos = origScrollPos {
+            var targets: [Double] = []
+            var pos = origPos + kSidebarScrollStep
+            while pos < 1.0 && targets.count < kSidebarMaxScrollSteps {
+                targets.append(pos)
+                pos += kSidebarScrollStep
+            }
+            if origPos < 1.0 && targets.count < kSidebarMaxScrollSteps {
+                targets.append(1.0)
+            }
+            if origPos > 0.0 && targets.count < kSidebarMaxScrollSteps {
+                var topPos = 0.0
+                while topPos < origPos && targets.count < kSidebarMaxScrollSteps {
+                    targets.append(topPos)
+                    topPos += kSidebarScrollStep
+                }
+            }
+            for target in targets {
+                guard let wNow = getMainWindow(axApp) else {
+                    scanInterrupted = true
+                    break
+                }
+                if !setSidebarScrollPos(wNow, value: target) { break }
+                didAnyScroll = true
+                usleep(kSidebarScrollSettleUs)
+                guard let wAfter = getMainWindow(axApp) else {
+                    scanInterrupted = true
+                    break
+                }
+                for item in listSidebarConversations(wAfter) {
+                    seenIds.insert(item.id)
+                }
+                if requestedSet.isSubset(of: seenIds) {
+                    break
+                }
+            }
+        }
+        if !scanInterrupted {
+            presentSet = seenIds
+        }
+    }
+
     for cid in requestedIds {
+        if let knownPresent = presentSet, !knownPresent.contains(cid) {
+            missingIds.append(cid)
+            continue
+        }
         let search = findSidebarConversationWithScroll(axApp, convId: cid)
         if search.scrolled { didAnyScroll = true }
         guard let item = search.item, let mwCur = getMainWindow(axApp) else {

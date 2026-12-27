@@ -576,3 +576,252 @@ exit 0
 		t.Fatalf("expected 15 protected convs, got %d", gcRes.SidebarProtected)
 	}
 }
+
+func TestDeleteConversationsBatchChunkingAndPartialPersistence(t *testing.T) {
+	stateDir := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "batch_calls.log")
+
+	helperBin := writeFakeHelper(t, `
+cmd="$1"
+shift
+if [ "$cmd" = "delete-conv" ]; then
+  ids=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --conv-id) ids="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  echo "$ids" >> "`+logFile+`"
+  arr=$(echo "$ids" | awk -F',' '{printf "["; for(i=1;i<=NF;i++){if(i>1) printf ","; printf "\"%s\"", $i} printf "]"}')
+  echo "{\"ok\":true,\"code\":0,\"dry_run\":false,\"matched\":$arr,\"deleted\":$arr,\"missing\":[],\"skipped_busy\":[],\"failed\":[]}"
+  exit 0
+fi
+echo '{"ok":false,"code":2,"error":"unexpected"}'
+exit 2
+`)
+
+	eng := NewEngine(EngineConfig{
+		StateDir:  stateDir,
+		HelperBin: helperBin,
+		LogFunc:   func(string, ...any) {},
+	})
+
+	ids := []string{
+		"sidebar.conversation.c_b1",
+		"sidebar.conversation.c_b2",
+		"sidebar.conversation.c_b3",
+		"sidebar.conversation.c_b4",
+		"sidebar.conversation.c_b5",
+		"sidebar.conversation.c_b6",
+		"sidebar.conversation.c_b7",
+	}
+	res, err := eng.DeleteConversations(context.Background(), ids, false)
+	if err != nil {
+		t.Fatalf("DeleteConversations error: %v", err)
+	}
+	if len(res.Deleted) != 7 {
+		t.Fatalf("expected 7 deleted, got %+v", res)
+	}
+
+	rawLog, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("read batch log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 helper batches for 7 IDs (batch size 3), got %d:\n%s", len(lines), string(rawLog))
+	}
+	wantCounts := []int{3, 3, 1}
+	for i, line := range lines {
+		parts := strings.Split(line, ",")
+		if len(parts) != wantCounts[i] {
+			t.Fatalf("batch %d: got %d IDs (%q), want %d", i, len(parts), line, wantCounts[i])
+		}
+	}
+
+	// Verify partial persistence when a later batch fails/times out.
+	stateDir2 := t.TempDir()
+	callCountFile := filepath.Join(t.TempDir(), "count.txt")
+	partialHelper := writeFakeHelper(t, `
+count=0
+if [ -f "`+callCountFile+`" ]; then count=$(cat "`+callCountFile+`"); fi
+count=$((count + 1))
+echo "$count" > "`+callCountFile+`"
+ids=""
+shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --conv-id) ids="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ "$count" -eq 1 ]; then
+  arr=$(echo "$ids" | awk -F',' '{printf "["; for(i=1;i<=NF;i++){if(i>1) printf ","; printf "\"%s\"", $i} printf "]"}')
+  echo "{\"ok\":true,\"code\":0,\"dry_run\":false,\"matched\":$arr,\"deleted\":$arr,\"missing\":[],\"skipped_busy\":[],\"failed\":[]}"
+  exit 0
+fi
+echo '{"ok":false,"code":124,"error":"helper timeout"}'
+exit 124
+`)
+	eng2 := NewEngine(EngineConfig{StateDir: stateDir2, HelperBin: partialHelper, LogFunc: func(string, ...any) {}})
+	partRes, partErr := eng2.DeleteConversations(context.Background(), ids[:5], false)
+	if partErr == nil {
+		t.Fatalf("expected error on second batch failure")
+	}
+	if len(partRes.Deleted) != 3 {
+		t.Fatalf("expected first 3 IDs recorded as deleted before batch 2 failed, got %+v", partRes)
+	}
+	managed2 := LoadManagedConvs(stateDir2)
+	for _, cid := range ids[:3] {
+		if !managed2[cid].Deleted {
+			t.Fatalf("expected %s persisted as deleted in ledger after batch 1", cid)
+		}
+	}
+	for _, cid := range ids[3:5] {
+		if managed2[cid].Deleted {
+			t.Fatalf("expected %s NOT marked deleted after batch 2 failed", cid)
+		}
+	}
+}
+
+func TestGCContextBackfillsUnrecordedTaskConvIDsToLedger(t *testing.T) {
+	oldTime := time.Now().Add(-48 * time.Hour)
+	oldStart := oldTime.Format("2006-01-02T15:04:05")
+	oldFinish := oldTime.Add(15 * time.Minute).Format("2006-01-02T15:04:05")
+
+	// Case 1: Sidebar GC fails (e.g. helper timeout), then GCContext deletes old tasks/*.json.
+	// Unrecorded valid conv_id must be backfilled into conv_ledger.jsonl; existing deleted entry must stay deleted.
+	stateDir := t.TempDir()
+	failHelper := writeFakeHelper(t, `
+echo '{"ok":false,"code":124,"error":"gemini-ax-helper delete-conv 超时 (> 150.0s)"}'
+exit 124
+`)
+	eng := NewEngine(EngineConfig{
+		StateDir:  stateDir,
+		HelperBin: failHelper,
+		LogFunc:   func(string, ...any) {},
+	})
+
+	if err := AppendConvLedger(stateDir, ConvLedgerEntry{
+		ConvID:     "sidebar.conversation.c_already_del",
+		Status:     "deleted",
+		FinishedAt: oldFinish,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tasksDir := filepath.Join(stateDir, "tasks")
+	if err := os.MkdirAll(tasksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plantTask := func(name string, st TaskState) {
+		p := filepath.Join(tasksDir, name)
+		if err := WriteJSONAtomic(p, st, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plantTask("old-unrecorded.json", TaskState{
+		TaskID:     "t-unrec-1",
+		Dir:        "/tmp/work-a",
+		Status:     "done",
+		ConvID:     "sidebar.conversation.c_backfill_1",
+		StartedAt:  oldStart,
+		FinishedAt: oldFinish,
+	})
+	plantTask("old-already-del.json", TaskState{
+		TaskID:     "t-del-1",
+		Dir:        "/tmp/work-b",
+		Status:     "done",
+		ConvID:     "sidebar.conversation.c_already_del",
+		StartedAt:  oldStart,
+		FinishedAt: oldFinish,
+	})
+	plantTask("old-invalid.json", TaskState{
+		TaskID:     "t-inv-1",
+		Dir:        "/tmp/work-c",
+		Status:     "done",
+		ConvID:     "invalid_conv_id",
+		StartedAt:  oldStart,
+		FinishedAt: oldFinish,
+	})
+
+	// Dry-run first: must NOT backfill or delete task files.
+	dryRes, err := eng.GCContext(context.Background(), GCOptions{MaxAgeHours: 6, Keep: 0, Sidebar: false, DryRun: true})
+	if err != nil {
+		t.Fatalf("dry-run GCContext error: %v", err)
+	}
+	if dryRes.RemovedTasks != 3 {
+		t.Fatalf("expected dry-run RemovedTasks=3, got %+v", dryRes)
+	}
+	if ledgerIDs := loadConvLedgerIDs(stateDir); ledgerIDs["sidebar.conversation.c_backfill_1"] {
+		t.Fatalf("dry-run must not backfill conv_ledger.jsonl")
+	}
+
+	// Real run with Sidebar: true hitting timeout error.
+	res, err := eng.GCContext(context.Background(), GCOptions{MaxAgeHours: 6, Keep: 0, Sidebar: true, DryRun: false})
+	if err != nil {
+		t.Fatalf("GCContext unexpected err: %v", err)
+	}
+	if res.SidebarError == "" {
+		t.Fatalf("expected SidebarError from timed-out helper, got %+v", res)
+	}
+	if res.RemovedTasks != 3 {
+		t.Fatalf("expected 3 old tasks removed, got %+v", res)
+	}
+
+	// Even with tasks/*.json gone, conv_ledger.jsonl must retain c_backfill_1 with original metadata.
+	ledgerIDs := loadConvLedgerIDs(stateDir)
+	if !ledgerIDs["sidebar.conversation.c_backfill_1"] {
+		t.Fatalf("expected c_backfill_1 backfilled into conv_ledger.jsonl")
+	}
+	if ledgerIDs["invalid_conv_id"] {
+		t.Fatalf("invalid_conv_id must not be written to conv_ledger.jsonl")
+	}
+	managed := LoadManagedConvs(stateDir)
+	rec, ok := managed["sidebar.conversation.c_backfill_1"]
+	if !ok || !rec.Owned || rec.Deleted || rec.TaskID != "t-unrec-1" || rec.Dir != "/tmp/work-a" || rec.Status != "done" {
+		t.Fatalf("unexpected backfilled managed record: %+v", rec)
+	}
+	wantFinish, _ := parseLedgerTime(oldFinish)
+	if !rec.LastActive.Equal(wantFinish) {
+		t.Fatalf("expected backfilled LastActive=%v, got %v", wantFinish, rec.LastActive)
+	}
+	if !managed["sidebar.conversation.c_already_del"].Deleted {
+		t.Fatalf("expected already-deleted ledger entry to remain deleted")
+	}
+
+	// Case 2: Sidebar: false also backfills unrecorded conv_id before deleting old tasks/*.json.
+	stateDir2 := t.TempDir()
+	eng2 := NewEngine(EngineConfig{StateDir: stateDir2, LogFunc: func(string, ...any) {}})
+	tasksDir2 := filepath.Join(stateDir2, "tasks")
+	if err := os.MkdirAll(tasksDir2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p2 := filepath.Join(tasksDir2, "old-nosidebar.json")
+	if err := WriteJSONAtomic(p2, TaskState{
+		TaskID:     "t-nosb-1",
+		Dir:        "/tmp/work-d",
+		Status:     "failed",
+		ConvID:     "sidebar.conversation.c_backfill_nosidebar",
+		StartedAt:  oldStart,
+		FinishedAt: oldFinish,
+	}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(p2, oldTime, oldTime)
+
+	res2, err := eng2.GCContext(context.Background(), GCOptions{MaxAgeHours: 6, Keep: 0, Sidebar: false, DryRun: false})
+	if err != nil {
+		t.Fatalf("GCContext Sidebar:false error: %v", err)
+	}
+	if res2.RemovedTasks != 1 {
+		t.Fatalf("expected 1 removed task, got %+v", res2)
+	}
+	if !loadConvLedgerIDs(stateDir2)["sidebar.conversation.c_backfill_nosidebar"] {
+		t.Fatalf("expected c_backfill_nosidebar backfilled into conv_ledger.jsonl when Sidebar=false")
+	}
+}
