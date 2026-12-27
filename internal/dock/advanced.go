@@ -70,7 +70,7 @@ func (e *Engine) RunChat(ctx context.Context, opts ChatOptions) ChatResult {
 		dir = CanonicalPath(opts.Dir)
 	}
 
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "dispatch-chat", LockPriorityLow, e.dispatchTimeout())
+	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "dispatch-chat", LockPriorityHigh, e.dispatchTimeout())
 	if err != nil || !ok {
 		return ChatResult{ExitCode: ExitMountOrPoolFailed, Error: "等待派发锁超时"}
 	}
@@ -145,7 +145,7 @@ func (e *Engine) RunChat(ctx context.Context, opts ChatOptions) ChatResult {
 		select {
 		case <-ctx.Done():
 			return recordChatTerminal(ChatResult{ExitCode: ExitInterrupted, ConvID: convID, Error: ctx.Err().Error()})
-		case <-time.After(DefaultPollSec * time.Second):
+		case <-time.After(time.Duration(ChatMediaPollSec * float64(time.Second))):
 		}
 	}
 	if time.Now().After(deadline) {
@@ -239,7 +239,7 @@ func (e *Engine) RunMedia(ctx context.Context, opts MediaOptions) MediaResult {
 	if strings.TrimSpace(opts.Dir) != "" {
 		dir = CanonicalPath(opts.Dir)
 	}
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "dispatch-media", LockPriorityLow, e.dispatchTimeout())
+	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "dispatch-media", LockPriorityHigh, e.dispatchTimeout())
 	if err != nil || !ok {
 		return MediaResult{ExitCode: ExitMountOrPoolFailed, Error: "等待派发锁超时"}
 	}
@@ -305,7 +305,7 @@ func (e *Engine) RunMedia(ctx context.Context, opts MediaOptions) MediaResult {
 		select {
 		case <-ctx.Done():
 			return recordMediaTerminal(MediaResult{ExitCode: ExitInterrupted, ConvID: convID, Error: ctx.Err().Error()})
-		case <-time.After(DefaultPollSec * time.Second):
+		case <-time.After(time.Duration(ChatMediaPollSec * float64(time.Second))):
 		}
 	}
 	if time.Now().After(deadline) {

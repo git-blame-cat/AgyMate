@@ -3758,14 +3758,21 @@ func connectFolderViaMenu(_ axApp: AXUIElement, targetDir: String, preferredMoun
 
 // MARK: - Background Backup Limit Prompt Dismissal
 
+func isContinueActionButtonAttrs(id: String, title: String, desc: String) -> Bool {
+    return id == "tab_stop_继续" || id == "tab_stop_Continue" ||
+           desc == "继续" || desc == "Continue" ||
+           desc.hasPrefix("继续，") || desc.hasPrefix("继续,") ||
+           desc.hasPrefix("Continue,") || desc.hasPrefix("Continue，") ||
+           title == "继续" || title == "Continue"
+}
+
 func isContinueActionButton(_ el: AXUIElement) -> Bool {
     guard axString(el, kAXRoleAttribute) == "AXButton" else { return false }
-    let id = axString(el, "AXIdentifier")
-    let d = axString(el, kAXDescriptionAttribute)
-    return id == "tab_stop_继续" || id == "tab_stop_Continue" ||
-           d == "继续" || d == "Continue" ||
-           d.hasPrefix("继续，") || d.hasPrefix("继续,") ||
-           d.hasPrefix("Continue,") || d.hasPrefix("Continue，")
+    return isContinueActionButtonAttrs(
+        id: axString(el, "AXIdentifier"),
+        title: axString(el, kAXTitleAttribute),
+        desc: axString(el, kAXDescriptionAttribute)
+    )
 }
 
 func textIndicatesBackupLimit(_ text: String) -> Bool {
@@ -5641,7 +5648,7 @@ struct ApprovalPolicy: Codable {
     var permission_card: String = "auto_session" // auto_session | auto_once | ask_human
     var respect_foreground_idle_sec: Double = 3.0 // 依据: 用户在前台活跃操作 Gemini.app 期间 3s 内不切走其当前会话，避免打断人工操作
     var sweep_interval_sec: Double = 2.0 // 依据: 后台侧栏 needs_attention 兜底扫描间隔 2s，兼顾快速响应与近零 CPU
-    var debounce_ms: Int = 150 // 依据: AXObserver 突发 SwiftUI 布局通知防抖 150ms，合并同帧多次事件
+    var debounce_ms: Int = 50 // 依据: AXObserver 突发 SwiftUI 布局通知防抖 50ms（封顶 <100ms），兼顾秒级审批/备份卡响应与同帧合并
     var circuit_breaker_limit: Int = 3 // 依据: 同会话同卡片 30s 内最多连点 3 次，防止 UI 异常时陷入死循环
     var circuit_breaker_window_sec: Double = 30.0 // 依据: 熔断滑动时间窗 30s
     var circuit_breaker_cooldown_sec: Double = 120.0 // 依据: 触发熔断后冷却 120s 不再重压该卡片
@@ -6125,28 +6132,62 @@ func axCollectSubtreeBounded(_ root: AXUIElement, maxDepth: Int, maxNodes: Int) 
     return (out, truncated)
 }
 
-func discoverConfirmationCardInWindow(_ window: AXUIElement) -> DiscoveredConfirmationCard? {
-    // 依据: 限定扫描内容容器避免误扫侧栏与工具栏；批量拉取 AX 属性并裁剪文本/叶子节点，大幅降低长对话 IPC 延迟
+struct WindowActionables {
+    let confirmationCard: DiscoveredConfirmationCard?
+    let backupContinueButton: AXUIElement?
+    let backupButtonLabel: String?
+}
+
+func discoverWindowActionables(_ window: AXUIElement) -> WindowActionables {
+    // 依据: 单次遍历内容容器同时发现审批确认卡与备份上限「继续」卡，避免重复 AX 树遍历；批量拉取属性并裁剪文本/叶子节点
     let contentRoot = findContentContainer(window) ?? window
     let scanDepth = 20
     var allowBtns: [AXUIElement] = []
-    func findAllowButtons(_ el: AXUIElement, depth: Int) {
+    var continueBtns: [(el: AXUIElement, label: String)] = []
+    func findActionButtons(_ el: AXUIElement, depth: Int) {
         let attrs = axApprovalNodeAttrs(el)
         if attrs.role == "AXButton" {
-            if attrs.enabled && classifyApprovalButton(id: attrs.id, title: attrs.title, desc: attrs.desc) != nil {
-                allowBtns.append(el)
+            if attrs.enabled {
+                if classifyApprovalButton(id: attrs.id, title: attrs.title, desc: attrs.desc) != nil {
+                    allowBtns.append(el)
+                } else if isContinueActionButtonAttrs(id: attrs.id, title: attrs.title, desc: attrs.desc) {
+                    let lbl = !attrs.title.isEmpty ? attrs.title : (!attrs.desc.isEmpty ? attrs.desc : attrs.id)
+                    continueBtns.append((el, lbl))
+                }
             }
             return
         }
         if kApprovalSkipRoles.contains(attrs.role) { return }
         if depth >= scanDepth { return }
         for c in axChildren(el) {
-            findAllowButtons(c, depth: depth + 1)
+            findActionButtons(c, depth: depth + 1)
         }
     }
-    findAllowButtons(contentRoot, depth: 0)
+    findActionButtons(contentRoot, depth: 0)
 
-    guard !allowBtns.isEmpty else { return nil }
+    var backupBtn: AXUIElement? = nil
+    var backupLabel: String? = nil
+    for cand in continueBtns.reversed() {
+        var cur = axParent(cand.el)
+        for _ in 0..<4 {
+            guard let parent = cur, !CFEqual(parent, window), !CFEqual(parent, contentRoot) else { break }
+            if isBackupLimitCardGroup(parent) {
+                backupBtn = cand.el
+                backupLabel = cand.label
+                break
+            }
+            cur = axParent(parent)
+        }
+        if backupBtn != nil { break }
+    }
+
+    guard !allowBtns.isEmpty else {
+        return WindowActionables(
+            confirmationCard: nil,
+            backupContinueButton: backupBtn,
+            backupButtonLabel: backupLabel
+        )
+    }
 
     var candidateContainers: [(card: AXUIElement, nodes: [AXUIElement])] = []
     for btn in allowBtns {
@@ -6222,7 +6263,13 @@ func discoverConfirmationCardInWindow(_ window: AXUIElement) -> DiscoveredConfir
     }
 
     // 若历史对话中存在多张卡片，优先选最新（最末尾）的活跃确认卡
-    guard let chosen = candidateContainers.last else { return nil }
+    guard let chosen = candidateContainers.last else {
+        return WindowActionables(
+            confirmationCard: nil,
+            backupContinueButton: backupBtn,
+            backupButtonLabel: backupLabel
+        )
+    }
     let card = chosen.card
     let nodes = chosen.nodes
 
@@ -6266,7 +6313,7 @@ func discoverConfirmationCardInWindow(_ window: AXUIElement) -> DiscoveredConfir
     }
     let bodyText = bodyParts.joined(separator: "\n")
 
-    return DiscoveredConfirmationCard(
+    let confirmationCard = DiscoveredConfirmationCard(
         container: card,
         title: headingText,
         body: bodyText,
@@ -6274,6 +6321,53 @@ func discoverConfirmationCardInWindow(_ window: AXUIElement) -> DiscoveredConfir
         allButtonLabels: allButtonLabels,
         allowCandidates: allowCandidates
     )
+    return WindowActionables(
+        confirmationCard: confirmationCard,
+        backupContinueButton: backupBtn,
+        backupButtonLabel: backupLabel
+    )
+}
+
+func discoverConfirmationCardInWindow(_ window: AXUIElement) -> DiscoveredConfirmationCard? {
+    return discoverWindowActionables(window).confirmationCard
+}
+
+func dismissBackupLimitButton(
+    _ btn: AXUIElement,
+    label: String,
+    dryRun: Bool,
+    source: String,
+    convId: String? = nil,
+    stateDirOverride: String? = nil
+) -> ApprovalEventResult? {
+    let cleanLabel = label.isEmpty ? "继续" : label
+    if dryRun {
+        return ApprovalEventResult(
+            conv_id: convId,
+            decision: "dry_run",
+            card_kind: "backup_limit",
+            card_title: "backup_limit",
+            subject: "backup_limit_continue",
+            button_clicked: cleanLabel,
+            reason: "backup_limit_card",
+            payload_preview: nil,
+            ax_snapshot: nil
+        )
+    }
+    guard axPress(btn) == .success else { return nil }
+    let ev = ApprovalEventResult(
+        conv_id: convId,
+        decision: "approved",
+        card_kind: "backup_limit",
+        card_title: "backup_limit",
+        subject: "backup_limit_continue",
+        button_clicked: cleanLabel,
+        reason: "backup_limit_card",
+        payload_preview: nil,
+        ax_snapshot: nil
+    )
+    appendApprovalAudit(source: source, event: ev, stateDirOverride: stateDirOverride)
+    return ev
 }
 
 func approveDiscoveredCard(
@@ -6507,6 +6601,7 @@ func sweepAndApproveConversations(
     respectForeground: Bool,
     source: String,
     stateDir: String,
+    modeOverride: String? = nil,
     shouldSkip: ((String, String) -> Bool)? = nil,
     onEvent: ((ApprovalEventResult) -> Void)? = nil
 ) -> (events: [ApprovalEventResult], skippedCount: Int) {
@@ -6532,26 +6627,45 @@ func sweepAndApproveConversations(
         }
     }
 
-    // Step 1: 优先处理当前可见窗口中的确认卡（不切侧边栏；managed 模式下仅放行受管会话）
+    // Step 1: 优先处理当前可见窗口中的备份上限卡与确认卡（不切侧边栏；managed 模式下仅放行受管会话）
     let visibleAllowedByScope: Bool = {
         guard let allowSet = managedIds else { return true }
         guard let cid = origSelectedId else { return false }
         return allowSet.contains(cid)
     }()
-    if visibleAllowedByScope, let card0 = discoverConfirmationCardInWindow(mw0) {
+    if visibleAllowedByScope {
         let keyCid = origSelectedId ?? "__visible__"
-        if shouldSkip?(keyCid, card0.title) == true {
-            skipped += 1
-        } else if let ev = approveDiscoveredCard(
-            card0,
-            policy: policy,
-            dryRun: dryRun,
-            source: source,
-            convId: origSelectedId,
-            stateDirOverride: stateDir
-        ) {
-            events.append(ev)
-            onEvent?(ev)
+        let act0 = discoverWindowActionables(mw0)
+        if let backupBtn = act0.backupContinueButton {
+            if shouldSkip?(keyCid, "backup_limit") == true {
+                skipped += 1
+            } else if let ev = dismissBackupLimitButton(
+                backupBtn,
+                label: act0.backupButtonLabel ?? "继续",
+                dryRun: dryRun,
+                source: source,
+                convId: origSelectedId,
+                stateDirOverride: stateDir
+            ) {
+                events.append(ev)
+                onEvent?(ev)
+            }
+        }
+        if let card0 = act0.confirmationCard {
+            if shouldSkip?(keyCid, card0.title) == true {
+                skipped += 1
+            } else if let ev = approveDiscoveredCard(
+                card0,
+                policy: policy,
+                dryRun: dryRun,
+                source: source,
+                convId: origSelectedId,
+                modeOverride: modeOverride,
+                stateDirOverride: stateDir
+            ) {
+                events.append(ev)
+                onEvent?(ev)
+            }
         }
     }
 
@@ -6593,21 +6707,46 @@ func sweepAndApproveConversations(
               let liveItem = findSidebarConversationById(mwCur, convId: it.id) else { continue }
         let selNow = isElementOrRowSelected(liveItem.element)
         let alreadySel = selNow.btnSelected || selNow.btnValueSelected || selNow.parentRowSelected
+        var act = WindowActionables(confirmationCard: nil, backupContinueButton: nil, backupButtonLabel: nil)
         if !alreadySel {
             _ = axPress(liveItem.element)
             didSwitch = true
-            let okSel = waitUntil(timeoutSec: kConvSwitchTimeoutSec, intervalMs: 60) {
+            let okSel = waitUntil(timeoutSec: kConvSwitchTimeoutSec, intervalMs: 50) {
                 guard let w = getMainWindow(axApp),
                       let ref = findSidebarConversationById(w, convId: it.id) else { return false }
                 let st = isElementOrRowSelected(ref.element)
                 return st.btnSelected || st.btnValueSelected || st.parentRowSelected
             }
             if !okSel { continue }
-            // 给 SwiftUI 内容区 180ms 完成卡片渲染
-            usleep(180_000)
+            // 轮询等待 SwiftUI 完成卡片渲染（最快 25ms 命中，最多 200ms）
+            _ = waitUntil(timeoutSec: 0.20, intervalMs: 25) {
+                guard let w = getMainWindow(axApp) else { return false }
+                let found = discoverWindowActionables(w)
+                if found.confirmationCard != nil || found.backupContinueButton != nil {
+                    act = found
+                    return true
+                }
+                return false
+            }
+        } else if let mwCard = getMainWindow(axApp) {
+            act = discoverWindowActionables(mwCard)
         }
-        guard let mwCard = getMainWindow(axApp) else { continue }
-        if let card = discoverConfirmationCardInWindow(mwCard) {
+        if let backupBtn = act.backupContinueButton {
+            if shouldSkip?(it.id, "backup_limit") == true {
+                skipped += 1
+            } else if let ev = dismissBackupLimitButton(
+                backupBtn,
+                label: act.backupButtonLabel ?? "继续",
+                dryRun: dryRun,
+                source: source,
+                convId: it.id,
+                stateDirOverride: stateDir
+            ) {
+                events.append(ev)
+                onEvent?(ev)
+            }
+        }
+        if let card = act.confirmationCard {
             if shouldSkip?(it.id, card.title) == true {
                 skipped += 1
                 continue
@@ -6618,6 +6757,7 @@ func sweepAndApproveConversations(
                 dryRun: dryRun,
                 source: source,
                 convId: it.id,
+                modeOverride: modeOverride,
                 stateDirOverride: stateDir
             ) {
                 events.append(ev)
@@ -6647,7 +6787,7 @@ if cmd == "conv-status-batch" {
     var hasExplicitFilter = false
     var i = 1
     while i < args.count {
-        if args[i] == "--conv-id" {
+        if args[i] == "--conv-id" || args[i] == "--conv-ids" {
             hasExplicitFilter = true
             if i + 1 < args.count {
                 for part in args[i + 1].split(separator: ",") {
@@ -9373,6 +9513,7 @@ final class GuardianController {
     let cliModeOverride: String?
     let cliSweepOverride: Double?
     let cliDebounceOverride: Int?
+    let dryRun: Bool
     let exitIfLocked: Bool
 
     var policy: ApprovalPolicy
@@ -9383,8 +9524,10 @@ final class GuardianController {
     var observedAppElement: AXUIElement? = nil
     var observedPid: pid_t = 0
     var debounceTimer: Timer? = nil
+    var debounceBurstStartedAt: CFAbsoluteTime? = nil
     var retryTimer: Timer? = nil
     var sweepTimer: Timer? = nil
+    var launchReattachTimer: Timer? = nil
     var currentSweepInterval: Double = 2.0
 
     // 强引用持有信号源与工作区通知观察者，防止 swiftc -O 下 ARC 提前释放
@@ -9394,6 +9537,7 @@ final class GuardianController {
 
     let startedAt = isoTimestampNow()
     var approvedTotal = 0
+    var backupDismissedTotal = 0
     var blockedTotal = 0
     var circuitTrippedTotal = 0
     var lastEventAt: String? = nil
@@ -9406,18 +9550,21 @@ final class GuardianController {
 
     static let observedNotifications: [String] = [
         kAXCreatedNotification,
+        kAXWindowCreatedNotification,
+        kAXSheetCreatedNotification,
+        kAXFocusedUIElementChangedNotification,
         kAXLayoutChangedNotification,
         kAXTitleChangedNotification,
         kAXMainWindowChangedNotification,
-        kAXFocusedUIElementChangedNotification,
     ]
 
-    init(policyPath: String, stateDir: String, modeOverride: String?, sweepOverride: Double?, debounceOverride: Int?, exitIfLocked: Bool = false) {
+    init(policyPath: String, stateDir: String, modeOverride: String?, sweepOverride: Double?, debounceOverride: Int?, dryRun: Bool = false, exitIfLocked: Bool = false) {
         self.policyPath = policyPath
         self.stateDir = stateDir
         self.cliModeOverride = modeOverride
         self.cliSweepOverride = sweepOverride
         self.cliDebounceOverride = debounceOverride
+        self.dryRun = dryRun
         self.exitIfLocked = exitIfLocked
         self.policy = loadApprovalPolicy(path: policyPath)
         self.refreshPolicyIfNeeded(force: true)
@@ -9511,12 +9658,14 @@ final class GuardianController {
             "state": stateStr,
             "trusted": isTrusted,
             "mode": effectiveMode(),
+            "dry_run": dryRun,
             "policy_path": policyPath,
             "sweep_interval_sec": currentSweepInterval,
             "debounce_ms": cliDebounceOverride ?? policy.debounce_ms,
             "gemini_pid": Int(observedPid),
             "ax_observer_active": observer != nil,
             "approved_total": approvedTotal,
+            "backup_dismissed_total": backupDismissedTotal,
             "blocked_total": blockedTotal,
             "circuit_tripped_total": circuitTrippedTotal,
         ]
@@ -9567,10 +9716,17 @@ final class GuardianController {
 
     func recordApprovalEvent(_ ev: ApprovalEventResult) {
         lastEventAt = isoTimestampNow()
+        if ev.decision == "dry_run" {
+            writeStatusFile()
+            return
+        }
         let key = normalizeCircuitKey(convId: ev.conv_id, cardTitle: ev.card_title)
         let now = Date().timeIntervalSince1970
         if ev.decision == "approved" {
             approvedTotal += 1
+            if ev.card_kind == "backup_limit" {
+                backupDismissedTotal += 1
+            }
             var hist = (clickHistory[key] ?? []).filter { now - $0 <= policy.circuit_breaker_window_sec }
             hist.append(now)
             clickHistory[key] = hist
@@ -9617,7 +9773,7 @@ final class GuardianController {
                     _ = AXObserverRemoveNotification(obs, appEl, n as CFString)
                 }
             }
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .commonModes)
         }
         observer = nil
         observedAppElement = nil
@@ -9627,10 +9783,13 @@ final class GuardianController {
     func cleanupResources() {
         debounceTimer?.invalidate()
         debounceTimer = nil
+        debounceBurstStartedAt = nil
         retryTimer?.invalidate()
         retryTimer = nil
         sweepTimer?.invalidate()
         sweepTimer = nil
+        launchReattachTimer?.invalidate()
+        launchReattachTimer = nil
         detachObserver()
         let wsNc = NSWorkspace.shared.notificationCenter
         for tok in workspaceObservers {
@@ -9669,7 +9828,7 @@ final class GuardianController {
             return
         }
         let pid = app.processIdentifier
-        if observer != nil && observedPid == pid { return }
+        if observer != nil && observedPid == pid && (kill(pid, 0) == 0 || errno == EPERM) { return }
         detachObserver()
 
         var obs: AXObserver?
@@ -9677,10 +9836,15 @@ final class GuardianController {
         guard err == .success, let created = obs else { return }
         let axApp = AXUIElementCreateApplication(pid)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
+        var registeredCount = 0
         for n in GuardianController.observedNotifications {
-            _ = AXObserverAddNotification(created, axApp, n as CFString, refcon)
+            let addErr = AXObserverAddNotification(created, axApp, n as CFString, refcon)
+            if addErr == .success || addErr == .notificationAlreadyRegistered {
+                registeredCount += 1
+            }
         }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
+        guard registeredCount > 0 else { return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
         observer = created
         observedAppElement = axApp
         observedPid = pid
@@ -9688,11 +9852,28 @@ final class GuardianController {
     }
 
     func scheduleDebouncedVisibleCheck() {
-        debounceTimer?.invalidate()
-        let delaySec = Double(cliDebounceOverride ?? policy.debounce_ms) / 1000.0
-        debounceTimer = Timer.scheduledTimer(withTimeInterval: max(0.05, delaySec), repeats: false) { [weak self] _ in
-            self?.runVisibleCheck()
+        let now = CFAbsoluteTimeGetCurrent()
+        let delaySec = max(0.02, Double(cliDebounceOverride ?? policy.debounce_ms) / 1000.0)
+        // 上限封顶在 max(delaySec * 1.8, 0.09)s（默认 50ms -> 90ms），防止 SwiftUI 持续流式布局事件导致防抖饿死
+        let maxWaitSec = max(delaySec * 1.8, 0.09)
+        if debounceBurstStartedAt == nil {
+            debounceBurstStartedAt = now
         }
+        let elapsed = now - (debounceBurstStartedAt ?? now)
+        let remainingToCap = max(0.0, maxWaitSec - elapsed)
+        let waitSec = min(delaySec, remainingToCap)
+        if waitSec <= 0.002 && debounceTimer != nil {
+            return
+        }
+        debounceTimer?.invalidate()
+        let timer = Timer(timeInterval: waitSec, repeats: false) { [weak self] _ in
+            guard let self = self else { return }
+            self.debounceTimer = nil
+            self.debounceBurstStartedAt = nil
+            self.runVisibleCheck()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        debounceTimer = timer
     }
 
     func runVisibleCheck() {
@@ -9710,31 +9891,100 @@ final class GuardianController {
         let executed: Bool? = withNonBlockingDispatchLock(stateDir: stateDir) {
             let axApp = AXUIElementCreateApplication(app.processIdentifier)
             guard let mw = getMainWindow(axApp) else { return false }
-            let curCid = findCurrentlySelectedConversationId(mw)
-            if mode == "managed" {
-                let managed = loadManagedConversationIds(stateDir: stateDir)
-                guard let cid = curCid, managed.contains(cid) else { return false }
+            let sidebarItems = listSidebarConversations(mw)
+            var curCid: String? = nil
+            for it in sidebarItems {
+                let sel = isElementOrRowSelected(it.element)
+                if sel.btnSelected || sel.btnValueSelected || sel.parentRowSelected {
+                    curCid = it.id
+                    break
+                }
             }
-            guard let card = discoverConfirmationCardInWindow(mw) else { return false }
-            if isCircuitTripped(convId: curCid, cardTitle: card.title) { return false }
-            if let ev = approveDiscoveredCard(
-                card,
-                policy: policy,
-                dryRun: false,
-                source: "guardian-event",
-                convId: curCid,
-                stateDirOverride: stateDir
-            ) {
-                recordApprovalEvent(ev)
-                return true
+            let managedIds: Set<String>? = (mode == "managed") ? loadManagedConversationIds(stateDir: stateDir) : nil
+            let visibleAllowedByScope: Bool = {
+                guard let allowSet = managedIds else { return true }
+                guard let cid = curCid else { return false }
+                return allowSet.contains(cid)
+            }()
+
+            var acted = false
+            if visibleAllowedByScope {
+                let act = discoverWindowActionables(mw)
+                if let backupBtn = act.backupContinueButton,
+                   !isCircuitTripped(convId: curCid, cardTitle: "backup_limit") {
+                    if let ev = dismissBackupLimitButton(
+                        backupBtn,
+                        label: act.backupButtonLabel ?? "继续",
+                        dryRun: dryRun,
+                        source: "guardian-event",
+                        convId: curCid,
+                        stateDirOverride: stateDir
+                    ) {
+                        recordApprovalEvent(ev)
+                        acted = true
+                    }
+                }
+                if let card = act.confirmationCard,
+                   !isCircuitTripped(convId: curCid, cardTitle: card.title) {
+                    if let ev = approveDiscoveredCard(
+                        card,
+                        policy: policy,
+                        dryRun: dryRun,
+                        source: "guardian-event",
+                        convId: curCid,
+                        modeOverride: cliModeOverride,
+                        stateDirOverride: stateDir
+                    ) {
+                        recordApprovalEvent(ev)
+                        acted = true
+                    }
+                }
             }
-            return false
+
+            // 若有后台侧栏会话进入 needs_attention 且用户未在前台操作 Gemini，事件驱动立即处理，不等 2s 兜底扫
+            let hasActionableBgAttention = sidebarItems.contains { it in
+                guard it.id != curCid else { return false }
+                guard isSidebarItemNeedsAttention(it.desc) else { return false }
+                if let allowSet = managedIds, !allowSet.contains(it.id) { return false }
+                return !isConvInBackoff(it.id)
+            }
+            if hasActionableBgAttention &&
+               !isUserActivelyUsingGeminiForeground(idleThresholdSec: policy.respect_foreground_idle_sec) {
+                let res = sweepAndApproveConversations(
+                    axApp: axApp,
+                    policy: policy,
+                    scope: mode == "managed" ? "managed" : "all",
+                    explicitConvIds: nil,
+                    dryRun: dryRun,
+                    respectForeground: true,
+                    source: "guardian-event-sidebar",
+                    stateDir: stateDir,
+                    modeOverride: cliModeOverride,
+                    shouldSkip: { [weak self] cid, title in
+                        guard let self = self else { return false }
+                        if title == "__sidebar__" {
+                            return self.isConvInBackoff(cid)
+                        }
+                        return self.isCircuitTripped(convId: cid, cardTitle: title)
+                    },
+                    onEvent: { [weak self] ev in
+                        self?.recordApprovalEvent(ev)
+                    }
+                )
+                if !res.events.isEmpty {
+                    acted = true
+                }
+            }
+            return acted
         }
         if executed == nil {
             retryTimer?.invalidate()
-            retryTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+            let timer = Timer(timeInterval: 0.12, repeats: false) { [weak self] _ in
+                self?.retryTimer = nil
                 self?.runVisibleCheck()
             }
+            RunLoop.main.add(timer, forMode: .common)
+            retryTimer = timer
         }
     }
 
@@ -9768,10 +10018,11 @@ final class GuardianController {
                 policy: policy,
                 scope: mode == "managed" ? "managed" : "all",
                 explicitConvIds: nil,
-                dryRun: false,
+                dryRun: dryRun,
                 respectForeground: true,
                 source: "guardian-sweep",
                 stateDir: stateDir,
+                modeOverride: cliModeOverride,
                 shouldSkip: { [weak self] cid, title in
                     guard let self = self else { return false }
                     if title == "__sidebar__" {
@@ -9818,7 +10069,17 @@ final class GuardianController {
         let t1 = wsNc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
             if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                app.bundleIdentifier == kGeminiBundleID {
-                self?.attachObserverIfNeeded()
+                guard let self = self else { return }
+                self.attachObserverIfNeeded()
+                self.launchReattachTimer?.invalidate()
+                let timer = Timer(timeInterval: 0.6, repeats: false) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.launchReattachTimer = nil
+                    self.attachObserverIfNeeded()
+                    self.runVisibleCheck()
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                self.launchReattachTimer = timer
             }
         }
         let t2 = wsNc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
@@ -9855,6 +10116,7 @@ if cmd == "guardian" {
     var stateDirArg: String? = nil
     var sweepOverride: Double? = nil
     var debounceOverride: Int? = nil
+    var dryRun = false
     var exitIfLocked = false
     var i = 1
     while i < args.count {
@@ -9868,6 +10130,8 @@ if cmd == "guardian" {
             sweepOverride = Double(args[i + 1]); i += 2
         } else if args[i] == "--debounce-ms", i + 1 < args.count {
             debounceOverride = Int(args[i + 1]); i += 2
+        } else if args[i] == "--dry-run" {
+            dryRun = true; i += 1
         } else if args[i] == "--exit-if-locked" {
             exitIfLocked = true; i += 1
         } else {
@@ -9887,6 +10151,7 @@ if cmd == "guardian" {
         modeOverride: modeOverride,
         sweepOverride: sweepOverride,
         debounceOverride: debounceOverride,
+        dryRun: dryRun,
         exitIfLocked: exitIfLocked
     )
     if exitIfLocked {

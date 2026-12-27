@@ -76,18 +76,25 @@ const (
 
 // Priority levels for FairLock.
 const (
-	LockPriorityHigh = 0 // conv-status, stop-conv, dismiss-backup, release-lease, pool-status
-	LockPriorityLow  = 1 // dispatch, followup, continue-conv, steer-conv, prepare-pool, connect-folder
+	LockPriorityHigh = 0 // dispatch, dispatch-new, followup-dispatch, dispatch-chat, dispatch-media, continue-conv, steer-conv, stop-conv, release-lease
+	LockPriorityLow  = 1 // conv-status, dismiss-backup, precheck-conv-status, pool-read, delete-conv, prepare-pool, connect-folder, app-restart
 )
 
 // Default scheduling constants matching battle-tested GeminiDock thresholds.
 const (
 	DefaultTimeoutMin             = 15.0
-	DefaultPollSec                = 2.0
-	MinPollSec                    = 0.5
-	DoneRecheckDelaySec           = 0.3
+	DefaultPollSec                = 0.5
+	MaxLocalResultPollSec         = 0.5
+	ChatMediaPollSec              = 2.0
+	MinPollSec                    = 0.1
+	DoneRecheckDelaySec           = 0.2
 	BackupCheckIntervalSec        = 4.0
-	MinBackupCheckIntervalSec     = 0.2
+	MinBackupCheckIntervalSec     = 0.1
+	BackupCheckWindowSec          = 45.0
+	MaxBackupCheckProbes          = 3
+	GuardianTakeoverCheckSec      = 15.0
+	ActiveLocalSkipWindowSec      = 90.0
+	MinActiveLocalSkipWindowSec   = 0.05
 	ContinueCheckIntervalSec      = 60.0
 	MinContinueCheckIntervalSec   = 0.2
 	MaxContinueCount              = 2
@@ -142,6 +149,15 @@ const (
 	FailureStreakThreshold        = 3
 	DefaultPrepareIdleWaitSec     = 15.0
 )
+
+// BatchConvStatus mirrors BatchConvStatus emitted by ax_helper.swift's conv-status-batch command.
+type BatchConvStatus struct {
+	ConvFound      bool   `json:"conv_found"`
+	InProgress     bool   `json:"in_progress"`
+	NeedsAttention bool   `json:"needs_attention"`
+	SidebarDesc    string `json:"sidebar_desc,omitempty"`
+	RateLimited    bool   `json:"rate_limited,omitempty"`
+}
 
 // HelperResponse mirrors JSONResult emitted by ax_helper.swift.
 type HelperResponse struct {
@@ -206,9 +222,11 @@ type HelperResponse struct {
 	DryRun                bool               `json:"dry_run,omitempty"`
 	Matched               []string           `json:"matched,omitempty"`
 	Missing               []string           `json:"missing,omitempty"`
-	Deleted               []string           `json:"deleted,omitempty"`
-	SkippedBusy           []string           `json:"skipped_busy,omitempty"`
-	Failed                []string           `json:"failed,omitempty"`
+	Deleted               []string                   `json:"deleted,omitempty"`
+	SkippedBusy           []string                   `json:"skipped_busy,omitempty"`
+	Failed                []string                   `json:"failed,omitempty"`
+	Conversations         map[string]BatchConvStatus `json:"conversations,omitempty"`
+	WindowUnavailable     string                     `json:"window_unavailable_reason,omitempty"`
 }
 
 // IsTaskLimitReachedError reports whether a helper response or error string indicates

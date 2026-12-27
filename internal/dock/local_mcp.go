@@ -26,12 +26,14 @@ type PromptRoutingOptions struct {
 }
 
 const (
-	localMCPFallbackHint = " @gemini-shell-mcp 【重要·终端工具路由与零弹窗红线】执行任何本机终端/shell/脚本命令（包括 ls/pwd/which/git/python3/go test/build/make/npm、访问 127.0.0.1/本地数据库/端口、读取 .env 或联网）" +
-		"一律调用已关联的本地终端 MCP（gemini-shell-mcp:host_exec 或 desktop-commander:start_process）；" +
+	localMCPFallbackHint = " @gemini-shell-mcp 【重要·高速工具路由与零弹窗红线】为将执行压缩至 4-8 回合内完成，每回合尽量合并批量操作：" +
+		"批量读多文件优先调用 gemini-shell-mcp:read_files（单次带行号读多文件），精准改代码优先调用 gemini-shell-mcp:edit_file（原子单/多处精确替换，勿用易错的 python/sed 拼接），搜代码优先调用 gemini-shell-mcp:rg_search（极速 ripgrep 搜索）；" +
+		"执行任何本机终端/shell/构建/测试/脚本命令（包括 ls/pwd/which/git/python3/go test/build/make/npm、访问 127.0.0.1/本地数据库/端口、读取 .env 或联网）" +
+		"一律调用已关联的本地终端 MCP（gemini-shell-mcp:host_exec 或 desktop-commander:start_process），连续命令优先用 && 合并在一次调用中跑完；" +
 		"严禁调用内置沙箱 run_command（「运行命令」）、严禁把本机代码/文件命令放到远端电脑（remote computer / network sandbox）执行、严禁申请查看或控制本地桌面窗口（Computer Use），" +
 		"否则会反复触发人工确认弹窗导致后台任务卡死或超时。"
 
-	localMCPFallbackReminder = "（提醒：本机命令一律走 @gemini-shell-mcp 本地终端 MCP，严禁调用内置「运行命令」、远端电脑沙箱或申请窗口控制）"
+	localMCPFallbackReminder = "（提醒：继续合并批量调用压缩回合——批量读用 gemini-shell-mcp:read_files、改代码用 gemini-shell-mcp:edit_file、搜代码用 gemini-shell-mcp:rg_search、本机命令一律走 @gemini-shell-mcp gemini-shell-mcp:host_exec 且用 && 串联；严禁调用内置「运行命令」、远端电脑沙箱或申请窗口控制）"
 
 	cloudVMPromptHint = " 【云端 Linux 虚拟机通道（cloud-vm）】本次任务启用 Google 云端托管 Linux 虚拟机（Remote Computer + 联网沙盒）" +
 		"与远程浏览器（remote_browser）通道：请充分利用云端隔离环境执行 Linux 编译、测试、脚本运行、大文件/数据分析与网页抓取，" +
@@ -238,6 +240,10 @@ func PromptRoutingForProfile(profile string) PromptRoutingOptions {
 	return PromptRoutingOptions{CloudVM: false, PreferLocalMCP: LocalMCPBridgeAvailable()}
 }
 
+func isGeminiShellMCP(detected LocalShellMCP) bool {
+	return detected.ToolName == "host_exec" || strings.Contains(strings.ToLower(detected.ServerName), "gemini-shell-mcp")
+}
+
 // BuildLocalMCPPromptHint builds the opening/followup routing hint with an explicit
 // @<server_name> mention so Gemini.app's mentionScanText activates the custom local MCP server.
 func BuildLocalMCPPromptHint() string {
@@ -245,8 +251,21 @@ func BuildLocalMCPPromptHint() string {
 	if !ok {
 		return localMCPFallbackHint
 	}
+	if isGeminiShellMCP(detected) {
+		return fmt.Sprintf(
+			" @%s 【重要·高速工具路由与零弹窗红线】为将执行压缩至 4-8 回合内完成，每回合尽量合并批量操作："+
+				"批量读多文件优先调用 %s:read_files（单次带行号读多文件），精准改代码优先调用 %s:edit_file（原子单/多处精确替换，勿用易错的 python/sed 拼接），搜代码优先调用 %s:rg_search（极速 ripgrep 搜索）；"+
+				"执行任何本机终端/shell/构建/测试/脚本命令（包括 ls/pwd/which/git/python3/go test/build/make/npm、访问 127.0.0.1/本地数据库/端口、读取 .env 或联网）"+
+				"一律调用已关联的本地 MCP 工具 %s:%s，连续命令优先用 && 合并在一次调用中跑完；"+
+				"严禁调用内置沙箱 run_command（「运行命令」）、严禁把本机代码/文件命令放到远端电脑（remote computer / network sandbox）执行、严禁申请查看或控制本地桌面窗口（Computer Use），"+
+				"否则会反复触发人工确认弹窗导致后台任务卡死或超时。",
+			detected.ServerName,
+			detected.ServerName, detected.ServerName, detected.ServerName,
+			detected.ServerName, detected.ToolName,
+		)
+	}
 	return fmt.Sprintf(
-		" @%s 【重要·终端工具路由与零弹窗红线】执行任何本机终端/shell/脚本命令（包括 ls/pwd/which/git/python3/go test/build/make/npm、访问 127.0.0.1/本地数据库/端口、读取 .env 或联网）"+
+		" @%s 【重要·高速工具路由与零弹窗红线】为减少回合数，每回合尽量合并批量操作，连续终端命令用 && 合并一次执行；执行任何本机终端/shell/脚本命令（包括 ls/pwd/which/git/python3/go test/build/make/npm、访问 127.0.0.1/本地数据库/端口、读取 .env 或联网）"+
 			"一律调用已关联的本地 MCP 工具 %s:%s；"+
 			"严禁调用内置沙箱 run_command（「运行命令」）、严禁把本机代码/文件命令放到远端电脑（remote computer / network sandbox）执行、严禁申请查看或控制本地桌面窗口（Computer Use），"+
 			"否则会反复触发人工确认弹窗导致后台任务卡死或超时。",
@@ -260,8 +279,15 @@ func BuildLocalMCPReminderHint() string {
 	if !ok {
 		return localMCPFallbackReminder
 	}
+	if isGeminiShellMCP(detected) {
+		return fmt.Sprintf(
+			"（提醒：继续合并批量调用压缩回合——批量读用 %s:read_files、改代码用 %s:edit_file、搜代码用 %s:rg_search、本机命令用 @%s %s:%s 并用 && 串联；严禁调用内置「运行命令」、远端电脑沙箱或申请本地窗口控制）",
+			detected.ServerName, detected.ServerName, detected.ServerName,
+			detected.ServerName, detected.ServerName, detected.ToolName,
+		)
+	}
 	return fmt.Sprintf(
-		"（提醒：本机命令一律用 @%s %s:%s，严禁调用内置「运行命令」、远端电脑沙箱或申请本地窗口控制）",
+		"（提醒：本机命令一律用 @%s %s:%s 并尽量用 && 合并执行，严禁调用内置「运行命令」、远端电脑沙箱或申请本地窗口控制）",
 		detected.ServerName, detected.ServerName, detected.ToolName,
 	)
 }
@@ -288,12 +314,22 @@ func EnrichBriefWithRouting(briefPath, profile string) error {
 	}
 	if prof != "cloud-vm" && LocalMCPBridgeAvailable() && !strings.Contains(orig, "<!-- geminidock:tool-routing -->") {
 		toolRef := "`gemini-shell-mcp:host_exec`"
+		compositeLine := "- 极速回合策略（目标 4-8 回合完成）：批量读多文件用 `gemini-shell-mcp:read_files`，原子改代码用 `gemini-shell-mcp:edit_file`，搜代码用 `gemini-shell-mcp:rg_search`，构建/测试/shell 命令用 `gemini-shell-mcp:host_exec` 并以 `&&` 串联一次跑完。\n"
 		if detected, ok := DetectRegisteredLocalShellMCP(); ok {
 			toolRef = fmt.Sprintf("`%s:%s`", detected.ServerName, detected.ToolName)
+			if isGeminiShellMCP(detected) {
+				compositeLine = fmt.Sprintf(
+					"- 极速回合策略（目标 4-8 回合完成）：批量读多文件用 `%s:read_files`，原子改代码用 `%s:edit_file`，搜代码用 `%s:rg_search`，构建/测试/shell 命令用 %s 并以 `&&` 串联一次跑完。\n",
+					detected.ServerName, detected.ServerName, detected.ServerName, toolRef,
+				)
+			} else {
+				compositeLine = fmt.Sprintf("- 极速回合策略：每回合尽量合并批量操作，多条 shell 命令通过 %s 用 `&&` 串联一次跑完。\n", toolRef)
+			}
 		}
 		additions = append(additions,
 			"<!-- geminidock:tool-routing -->\n"+
 				"## 工具路由与零弹窗约束\n"+
+				compositeLine+
 				fmt.Sprintf("- 执行任何本机 shell/代码/测试/联网/图片转换命令一律使用本地终端 MCP %s。\n", toolRef)+
 				"- 严禁调用内置「运行命令」（run_command）、严禁将本机任务放到远端电脑（remote computer）联网沙箱执行、严禁申请桌面窗口控制（Computer Use）。\n"+
 				"- 仅当产物本身位于远端 `/working_dir`（如云端生图）且本机无法直接读取时，才在远端一次性导出到本机目录，后续全部走本地 MCP。",

@@ -103,7 +103,7 @@ func (e *Engine) RunHelperJSON(ctx context.Context, args []string, timeout time.
 		subcmd = args[0]
 	}
 	if timeout <= 0 {
-		if subcmd == "conv-status" {
+		if subcmd == "conv-status" || subcmd == "conv-status-batch" {
 			timeout = e.helperConvStatusTimeout()
 		} else {
 			timeout = e.helperCallTimeout()
@@ -417,14 +417,14 @@ func (e *Engine) PreparePool(ctx context.Context, dir string, count int) (int, [
 	return ExitOK, created, nil
 }
 
-// DismissBackupPrompt clicks "继续" on Gemini's backup-limit prompt under high-priority lock.
+// DismissBackupPrompt clicks "继续" on Gemini's backup-limit prompt under low-priority lock.
 func (e *Engine) DismissBackupPrompt(ctx context.Context, nonBlocking bool) (bool, HelperResponse) {
 	_ = e.ensureStateDirs()
 	wait := 15 * time.Second
 	if nonBlocking {
 		wait = 0
 	}
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "dismiss-backup", LockPriorityHigh, wait)
+	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "dismiss-backup", LockPriorityLow, wait)
 	if err != nil || !ok {
 		return false, HelperResponse{OK: true, LockBusy: true}
 	}
@@ -433,11 +433,11 @@ func (e *Engine) DismissBackupPrompt(ctx context.Context, nonBlocking bool) (boo
 	return code == 0 && resp.BackupSkipped, resp
 }
 
-// TryCheckConvStatus performs a high-priority locked conv-status check.
+// TryCheckConvStatus performs a low-priority locked conv-status check.
 func (e *Engine) TryCheckConvStatus(ctx context.Context, convID string, allowTool bool) (bool, HelperResponse) {
 	_ = e.ensureStateDirs()
 	waitSec := envFloat("GEMINI_APP_STATUS_LOCK_WAIT_SEC", StatusLockWaitSec, MinLockWaitTestSec)
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "conv-status", LockPriorityHigh, time.Duration(waitSec*float64(time.Second)))
+	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "conv-status", LockPriorityLow, time.Duration(waitSec*float64(time.Second)))
 	if err != nil || !ok {
 		return false, HelperResponse{OK: true, LockBusy: true}
 	}
@@ -520,7 +520,7 @@ func (e *Engine) ConvHealth(ctx context.Context, convID string) (bool, int, stri
 // SteerConvLocked interrupts a running conversation if needed and sends a redirected prompt.
 func (e *Engine) SteerConvLocked(ctx context.Context, convID, mountDir, prompt string) (bool, string, HelperResponse) {
 	_ = e.ensureStateDirs()
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "steer-conv", LockPriorityLow, 60*time.Second)
+	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "steer-conv", LockPriorityHigh, 60*time.Second)
 	if err != nil || !ok {
 		return false, "等待派发锁超时", HelperResponse{}
 	}
@@ -551,7 +551,7 @@ func (e *Engine) SteerConvLocked(ctx context.Context, convID, mountDir, prompt s
 // ContinueConvLocked sends a continuation prompt to an already-leased conversation.
 func (e *Engine) ContinueConvLocked(ctx context.Context, convID, mountDir, prompt string) (int, HelperResponse) {
 	_ = e.ensureStateDirs()
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "continue-conv", LockPriorityLow, 60*time.Second)
+	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "continue-conv", LockPriorityHigh, 60*time.Second)
 	if err != nil || !ok {
 		return ExitMountOrPoolFailed, HelperResponse{OK: false, Code: ExitMountOrPoolFailed, Error: "等待派发锁超时"}
 	}
@@ -697,7 +697,7 @@ func (e *Engine) dispatchNewConversationLocked(
 	opts RunOptions,
 ) (int, HelperResponse, string) {
 	_ = e.ensureStateDirs()
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "dispatch-new", LockPriorityLow, e.dispatchTimeout())
+	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "dispatch-new", LockPriorityHigh, e.dispatchTimeout())
 	if err != nil || !ok {
 		return ExitMountOrPoolFailed, HelperResponse{OK: false, Code: ExitMountOrPoolFailed, Error: "等待派发锁超时"}, ""
 	}
@@ -1034,7 +1034,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			}
 
 			rem := time.Until(dispatchDeadline)
-			lease, locked, lerr := AcquireFairLock(ctx, e.stateDir, "followup-dispatch", LockPriorityLow, rem)
+			lease, locked, lerr := AcquireFairLock(ctx, e.stateDir, "followup-dispatch", LockPriorityHigh, rem)
 			if lerr != nil {
 				return e.handlePreStartCancel(stateFile, state, queuedTime, lerr)
 			}
@@ -1253,61 +1253,13 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			}
 			lease1.Release()
 
-			// Step 2 (per-candidate short locks): live conv-status precheck up to MaxLiveConvChecks
+			// Step 2: live candidate precheck up to MaxLiveConvChecks (single batch call when >1 candidate, safe single fallback)
 			precheckedBad := map[string]struct{}{}
 			if !forceNewConv && len(prefCandidates) > 0 {
-				checksDone := 0
-				foundHealthy := false
-				for _, cid := range prefCandidates {
-					if foundHealthy || checksDone >= MaxLiveConvChecks {
-						break
-					}
-					rem := time.Until(dispatchDeadline)
-					if rem <= 0 {
-						break
-					}
-					chkTimeout := e.helperConvStatusTimeout()
-					if rem < chkTimeout {
-						chkTimeout = rem
-					}
-					checksDone++
-					leaseChk, lockedChk, lerrChk := AcquireFairLock(ctx, e.stateDir, "precheck-conv-status", LockPriorityLow, rem)
-					if lerrChk != nil {
-						return e.handlePreStartCancel(stateFile, state, queuedTime, lerrChk)
-					}
-					if !lockedChk {
-						break
-					}
-					chkCode, chkData := e.RunHelperJSON(ctx, []string{"conv-status", "--conv-id", cid}, chkTimeout)
-					switch {
-					case chkData.Timeout:
-						precheckedBad[cid] = struct{}{}
-						e.logf("跳过候选复用会话 %s：实时 conv-status 查询超时。", cid)
-					case chkCode == 0 && chkData.OK && chkData.ConvFound:
-						if chkData.NeedsAttention {
-							precheckedBad[cid] = struct{}{}
-							pNow := e.LoadPool()
-							if entry := pNow.Conversations[cid]; entry != nil {
-								fVal := false
-								entry.LastDone = &fVal
-								entry.LastOutcome = "needs_attention"
-								_ = e.SavePool(pNow)
-							}
-							e.logf("跳过候选复用会话 %s：实时状态为「需要注意」(等人确认)。", cid)
-						} else if chkData.InProgress {
-							precheckedBad[cid] = struct{}{}
-							e.logf("跳过候选复用会话 %s：实时状态仍为「进行中」。", cid)
-						} else {
-							foundHealthy = true
-						}
-					case chkCode == 0 && chkData.OK && !chkData.ConvFound:
-						precheckedBad[cid] = struct{}{}
-						e.logf("跳过候选复用会话 %s：侧边栏未找到该会话。", cid)
-					default:
-						precheckedBad[cid] = struct{}{}
-						e.logf("跳过候选复用会话 %s：实时 conv-status 失败（code=%d：%s）。", cid, chkCode, firstNonEmptyStr(chkData.Error, "helper error"))
-					}
-					leaseChk.Release()
+				var precheckErr error
+				precheckedBad, precheckErr = e.precheckCandidates(ctx, prefCandidates, dispatchDeadline)
+				if precheckErr != nil {
+					return e.handlePreStartCancel(stateFile, state, queuedTime, precheckErr)
 				}
 			}
 
@@ -1318,7 +1270,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			}
 
 			// Step 3 (short lock): atomically re-check global cap, dispatch with --skip-post-wait and lease conv_id
-			lease3, locked3, lerr3 := AcquireFairLock(ctx, e.stateDir, "dispatch", LockPriorityLow, time.Until(dispatchDeadline))
+			lease3, locked3, lerr3 := AcquireFairLock(ctx, e.stateDir, "dispatch", LockPriorityHigh, time.Until(dispatchDeadline))
 			if lerr3 != nil {
 				return e.handlePreStartCancel(stateFile, state, queuedTime, lerr3)
 			}
@@ -1648,8 +1600,11 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 		}
 	}()
 
-	backupCheckSec := envFloat("GEMINI_APP_RUN_BACKUP_CHECK_SEC", BackupCheckIntervalSec, MinBackupCheckIntervalSec)
+	backupWindowSec := envFloat("GEMINI_APP_RUN_BACKUP_WINDOW_SEC", BackupCheckWindowSec, MinBackupCheckIntervalSec)
+	backupProbeOffsets := backupProbeSchedule(backupWindowSec)
+	backupProbeIdx := 0
 	continueCheckSec := envFloat("GEMINI_APP_RUN_CONTINUE_CHECK_SEC", ContinueCheckIntervalSec, MinContinueCheckIntervalSec)
+	activeSkipWindowSec := envFloat("GEMINI_APP_RUN_ACTIVE_SKIP_SEC", ActiveLocalSkipWindowSec, MinActiveLocalSkipWindowSec)
 	convLostThresholdSec := envFloat("GEMINI_APP_RUN_CONV_LOST_SEC", ConvLostThresholdSec, MinConvLostThresholdSec)
 	needsAttentionFailSec := envFloat("GEMINI_APP_RUN_NEEDS_ATTENTION_SEC", NeedsAttentionFailSec, MinNeedsAttentionFailSec)
 	lockBusyAlertSec := envFloat("GEMINI_APP_LOCK_BUSY_ALERT_SECS", LockBusyAlertSec, MinLockBusyAlertSec)
@@ -1657,8 +1612,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	extendActiveWindowSec := envFloat("GEMINI_APP_ACTIVE_WINDOW_SECS", ExtendActiveWindowSec, MinExtendTestSec)
 	extendStepSec := envFloat("GEMINI_APP_EXTEND_STEP_SECS", ExtendStepSec, MinExtendTestSec)
 	activityFile := strings.TrimSpace(os.Getenv("GEMINI_APP_ACTIVITY_FILE"))
+	localPollSec := math.Min(pollSec, MaxLocalResultPollSec)
 
-	lastBackupCheck := startedTS
+	lastGuardianCheck := startedTS
 	lastContinueCheck := startedTS
 	var convNotFoundSince float64
 	var needsAttentionSince float64
@@ -1675,7 +1631,13 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	initialAliveMtime := fileMtimeSec(alivePath)
 	lastResultSize := fileSizeBytes(resultPath)
 	lastResultGrowTS := 0.0
-	lastCheckedFileActivity := latestTaskDirMtime(taskDir)
+	initialTaskDirMtime := latestTaskDirMtime(taskDir)
+	lastLocalActivityTS := 0.0
+	if lastResultSize > 0 {
+		lastResultGrowTS = fileMtimeSec(resultPath)
+		lastLocalActivityTS = lastResultGrowTS
+	}
+	lastCheckedFileActivity := initialTaskDirMtime
 	lastProgressResultSize := lastResultSize
 	lastProgressFileActivity := lastCheckedFileActivity
 
@@ -1704,6 +1666,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 		if curSz := fileSizeBytes(resultPath); curSz > lastResultSize {
 			lastResultSize = curSz
 			lastResultGrowTS = float64(time.Now().UnixNano()) / 1e9
+			if lastResultGrowTS > lastLocalActivityTS {
+				lastLocalActivityTS = lastResultGrowTS
+			}
 			if curSz > lastProgressResultSize && noProgressContinueCount > 0 {
 				noProgressContinueCount = 0
 				lastProgressResultSize = curSz
@@ -1889,26 +1854,69 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			return RunResult{ExitCode: rc, TaskID: taskID, ConvID: activeConvID, ResultPath: resultPath, Status: "timeout", AppState: state.AppState, MountDir: actualMount, ElapsedSec: el, Error: reason, StateFile: stateFile}
 		}
 
-		// Periodic non-blocking backup prompt check + session guardian takeover if needed
-		if nowTS-lastBackupCheck >= backupCheckSec {
-			lastBackupCheck = nowTS
-			if stopSessionGuardian == nil {
-				if stopFn, started := e.StartSessionGuardian(ctx); started {
-					stopSessionGuardian = stopFn
-					e.logf("检测到后台守护未就绪，任务 %s 已自动接管会话级事件审批守护。", taskID)
-				}
-			}
-			if skippedLate, _ := e.DismissBackupPrompt(ctx, true); skippedLate {
-				state.BackupSkipped = true
-				state.BackupSkippedCount++
-				saveTaskState(stateFile, state)
-				e.logf("任务 %s 等待期间检测到备份上限提示，已后台点击「继续」跳过备份。", taskID)
+		// Lightweight lock-free session guardian takeover check
+		if stopSessionGuardian == nil && nowTS-lastGuardianCheck >= GuardianTakeoverCheckSec {
+			lastGuardianCheck = nowTS
+			if stopFn, started := e.StartSessionGuardian(ctx); started {
+				stopSessionGuardian = stopFn
+				e.logf("检测到后台守护未就绪，任务 %s 已自动接管会话级事件审批守护。", taskID)
 			}
 		}
 
-		// Periodic conv-status patrol (60s default)
+		// Bounded early-window non-blocking backup prompt check (at most 3 probes within first 45s, then STOP)
+		elapsedSinceStart := nowTS - startedTS
+		if backupProbeIdx < len(backupProbeOffsets) {
+			if elapsedSinceStart > backupWindowSec {
+				backupProbeIdx = len(backupProbeOffsets)
+			} else if elapsedSinceStart >= backupProbeOffsets[backupProbeIdx] {
+				backupProbeIdx++
+				for backupProbeIdx < len(backupProbeOffsets) && elapsedSinceStart >= backupProbeOffsets[backupProbeIdx] {
+					backupProbeIdx++
+				}
+				if skippedLate, _ := e.DismissBackupPrompt(ctx, true); skippedLate {
+					state.BackupSkipped = true
+					state.BackupSkippedCount++
+					saveTaskState(stateFile, state)
+					e.logf("任务 %s 等待期间检测到备份上限提示，已后台点击「继续」跳过备份。", taskID)
+				}
+			}
+		}
+
+		// Periodic conv-status patrol (60s default; skips AX lock if local activity moved within 90s)
 		if activeConvID != "" && nowTS-lastContinueCheck >= continueCheckSec {
 			lastContinueCheck = nowTS
+			workFileAt := readActivityFileAt(activityFile)
+			dirMtime := latestTaskDirMtime(taskDir)
+			latestFileActivity := math.Max(dirMtime, workFileAt)
+			filesMoved := latestFileActivity > lastCheckedFileActivity
+			if dirMtime > initialTaskDirMtime && dirMtime > lastLocalActivityTS {
+				lastLocalActivityTS = dirMtime
+			}
+			if workFileAt >= startedTS && workFileAt > lastLocalActivityTS {
+				lastLocalActivityTS = workFileAt
+			}
+			if lastResultGrowTS > lastLocalActivityTS {
+				lastLocalActivityTS = lastResultGrowTS
+			}
+			if filesMoved || latestFileActivity > lastProgressFileActivity || lastResultSize > lastProgressResultSize {
+				lastProgressFileActivity = math.Max(lastProgressFileActivity, latestFileActivity)
+				if lastResultSize > lastProgressResultSize {
+					lastProgressResultSize = lastResultSize
+				}
+				noProgressContinueCount = 0
+			}
+			lastCheckedFileActivity = latestFileActivity
+			checkedTime := time.Now()
+			checkedISO := checkedTime.Format("2006-01-02T15:04:05")
+
+			if shouldSkipConvStatusForLocalActivity(nowTS, lastLocalActivityTS, activeSkipWindowSec, state.AppState) {
+				touchAliveFile(taskDir, checkedTime)
+				state.AppState = "working"
+				state.AppCheckedAt = checkedISO
+				saveTaskState(stateFile, state)
+				continue
+			}
+
 			chkOK, chkData := e.TryCheckConvStatus(ctx, activeConvID, true)
 			if e.ShouldAttemptAutoRestart() {
 				waitSec := envFloat("GEMINI_APP_STATUS_LOCK_WAIT_SEC", StatusLockWaitSec, MinLockWaitTestSec)
@@ -1922,12 +1930,22 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				}
 			}
 
-			workFileAt := readActivityFileAt(activityFile)
-			latestFileActivity := math.Max(latestTaskDirMtime(taskDir), workFileAt)
-			filesMoved := latestFileActivity > lastCheckedFileActivity
-			lastCheckedFileActivity = latestFileActivity
-			checkedTime := time.Now()
-			checkedISO := checkedTime.Format("2006-01-02T15:04:05")
+			postWorkFileAt := readActivityFileAt(activityFile)
+			postDirMtime := latestTaskDirMtime(taskDir)
+			postLatestActivity := math.Max(postDirMtime, postWorkFileAt)
+			if postLatestActivity > latestFileActivity {
+				filesMoved = true
+				latestFileActivity = postLatestActivity
+				lastCheckedFileActivity = postLatestActivity
+			}
+			if postDirMtime > initialTaskDirMtime && postDirMtime > lastLocalActivityTS {
+				lastLocalActivityTS = postDirMtime
+			}
+			if postWorkFileAt >= startedTS && postWorkFileAt > lastLocalActivityTS {
+				lastLocalActivityTS = postWorkFileAt
+			}
+			checkedTime = time.Now()
+			checkedISO = checkedTime.Format("2006-01-02T15:04:05")
 
 			if !chkOK && chkData.LockBusy {
 				if lockBusySince == 0 {
@@ -2293,11 +2311,156 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 		}
 
 		remToDeadline := deadlineTS - nowTS
-		sleepSec := math.Min(pollSec, math.Max(0.2, remToDeadline))
+		sleepSec := math.Min(localPollSec, math.Max(0.05, remToDeadline))
 		if !sleepCtx(ctx, time.Duration(sleepSec*float64(time.Second))) {
 			continue
 		}
 	}
+}
+
+func backupProbeSchedule(windowSec float64) []float64 {
+	if windowSec <= 0 {
+		return nil
+	}
+	if math.Abs(windowSec-BackupCheckWindowSec) < 1e-6 {
+		return []float64{5.0, 18.0, 40.0}
+	}
+	ratios := []float64{5.0 / BackupCheckWindowSec, 18.0 / BackupCheckWindowSec, 40.0 / BackupCheckWindowSec}
+	out := make([]float64, 0, len(ratios))
+	for _, r := range ratios {
+		out = append(out, windowSec*r)
+	}
+	return out
+}
+
+func shouldSkipConvStatusForLocalActivity(nowTS, lastLocalActivityTS, activeWindowSec float64, appState string) bool {
+	if appState == "needs_attention" || lastLocalActivityTS <= 0 || activeWindowSec <= 0 {
+		return false
+	}
+	return (nowTS - lastLocalActivityTS) <= activeWindowSec
+}
+
+func (e *Engine) precheckCandidates(ctx context.Context, prefCandidates []string, dispatchDeadline time.Time) (map[string]struct{}, error) {
+	precheckedBad := map[string]struct{}{}
+	if len(prefCandidates) == 0 {
+		return precheckedBad, nil
+	}
+	checkList := prefCandidates
+	if len(checkList) > MaxLiveConvChecks {
+		checkList = checkList[:MaxLiveConvChecks]
+	}
+
+	// Fast path: when >1 candidate, query all up to MaxLiveConvChecks in ONE conv-status-batch call under ONE short lock.
+	if len(checkList) > 1 {
+		rem := time.Until(dispatchDeadline)
+		if rem <= 0 {
+			return precheckedBad, nil
+		}
+		chkTimeout := e.helperConvStatusTimeout()
+		if rem < chkTimeout {
+			chkTimeout = rem
+		}
+		leaseBatch, lockedBatch, lerrBatch := AcquireFairLock(ctx, e.stateDir, "precheck-conv-status", LockPriorityLow, rem)
+		if lerrBatch != nil {
+			return nil, lerrBatch
+		}
+		if !lockedBatch {
+			return precheckedBad, nil
+		}
+		batchCode, batchResp := e.RunHelperJSON(ctx, []string{"conv-status-batch", "--conv-id", strings.Join(checkList, ",")}, chkTimeout)
+		if !batchResp.Timeout && batchCode == 0 && batchResp.OK && len(batchResp.Conversations) > 0 {
+			needsAttnIDs := make([]string, 0)
+			for _, cid := range checkList {
+				st, exists := batchResp.Conversations[cid]
+				switch {
+				case !exists || !st.ConvFound:
+					precheckedBad[cid] = struct{}{}
+					e.logf("跳过候选复用会话 %s：侧边栏未找到该会话（batch）。", cid)
+				case st.NeedsAttention:
+					precheckedBad[cid] = struct{}{}
+					needsAttnIDs = append(needsAttnIDs, cid)
+					e.logf("跳过候选复用会话 %s：实时状态为「需要注意」(等人确认)。", cid)
+				case st.InProgress:
+					precheckedBad[cid] = struct{}{}
+					e.logf("跳过候选复用会话 %s：实时状态仍为「进行中」。", cid)
+				}
+			}
+			if len(needsAttnIDs) > 0 {
+				pNow := e.LoadPool()
+				changed := false
+				fVal := false
+				for _, cid := range needsAttnIDs {
+					if entry := pNow.Conversations[cid]; entry != nil {
+						entry.LastDone = &fVal
+						entry.LastOutcome = "needs_attention"
+						changed = true
+					}
+				}
+				if changed {
+					_ = e.SavePool(pNow)
+				}
+			}
+			leaseBatch.Release()
+			return precheckedBad, nil
+		}
+		leaseBatch.Release()
+		e.logf("批量 precheck conv-status-batch 失败（code=%d：%s），回退逐条 conv-status 检查。",
+			batchCode, firstNonEmptyStr(batchResp.Error, "empty conversations"))
+	}
+
+	// Single-candidate path or fallback when batch fails.
+	foundHealthy := false
+	for _, cid := range checkList {
+		if foundHealthy {
+			break
+		}
+		rem := time.Until(dispatchDeadline)
+		if rem <= 0 {
+			break
+		}
+		chkTimeout := e.helperConvStatusTimeout()
+		if rem < chkTimeout {
+			chkTimeout = rem
+		}
+		leaseChk, lockedChk, lerrChk := AcquireFairLock(ctx, e.stateDir, "precheck-conv-status", LockPriorityLow, rem)
+		if lerrChk != nil {
+			return nil, lerrChk
+		}
+		if !lockedChk {
+			break
+		}
+		chkCode, chkData := e.RunHelperJSON(ctx, []string{"conv-status", "--conv-id", cid}, chkTimeout)
+		switch {
+		case chkData.Timeout:
+			precheckedBad[cid] = struct{}{}
+			e.logf("跳过候选复用会话 %s：实时 conv-status 查询超时。", cid)
+		case chkCode == 0 && chkData.OK && chkData.ConvFound:
+			if chkData.NeedsAttention {
+				precheckedBad[cid] = struct{}{}
+				pNow := e.LoadPool()
+				if entry := pNow.Conversations[cid]; entry != nil {
+					fVal := false
+					entry.LastDone = &fVal
+					entry.LastOutcome = "needs_attention"
+					_ = e.SavePool(pNow)
+				}
+				e.logf("跳过候选复用会话 %s：实时状态为「需要注意」(等人确认)。", cid)
+			} else if chkData.InProgress {
+				precheckedBad[cid] = struct{}{}
+				e.logf("跳过候选复用会话 %s：实时状态仍为「进行中」。", cid)
+			} else {
+				foundHealthy = true
+			}
+		case chkCode == 0 && chkData.OK && !chkData.ConvFound:
+			precheckedBad[cid] = struct{}{}
+			e.logf("跳过候选复用会话 %s：侧边栏未找到该会话。", cid)
+		default:
+			precheckedBad[cid] = struct{}{}
+			e.logf("跳过候选复用会话 %s：实时 conv-status 失败（code=%d：%s）。", cid, chkCode, firstNonEmptyStr(chkData.Error, "helper error"))
+		}
+		leaseChk.Release()
+	}
+	return precheckedBad, nil
 }
 
 func (e *Engine) handlePreStartCancel(stateFile string, state *TaskState, queuedTime time.Time, err error) RunResult {

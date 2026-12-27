@@ -73,4 +73,75 @@ func TestGuardianHelperArgs(t *testing.T) {
 			t.Fatalf("expected %q in args %v", want, args)
 		}
 	}
+
+	// Minimum sweep clamp (0.1s -> 0.5s), unknown scope omitted, exitIfLocked=false omitted
+	argsMin := eng.guardianHelperArgs(100*time.Millisecond, "invalid", "/tmp/policy.json", false)
+	if !slices.Contains(argsMin, "0.5") {
+		t.Fatalf("expected clamped sweep-sec 0.5 in %v", argsMin)
+	}
+	if slices.Contains(argsMin, "--mode") {
+		t.Fatalf("did not expect --mode for invalid scope in %v", argsMin)
+	}
+	if slices.Contains(argsMin, "--exit-if-locked") {
+		t.Fatalf("did not expect --exit-if-locked when false in %v", argsMin)
+	}
+}
+
+func TestSetGuardianModePolicyDefaults(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("AGYMATE_CONFIG", filepath.Join(cfgDir, "config.json"))
+
+	path, err := SetGuardianMode("managed")
+	if err != nil {
+		t.Fatalf("SetGuardianMode(managed) failed: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read policy failed: %v", err)
+	}
+	var policy map[string]any
+	if err := json.Unmarshal(raw, &policy); err != nil {
+		t.Fatalf("unmarshal policy failed: %v", err)
+	}
+	if policy["mode"] != "managed" {
+		t.Fatalf("expected mode=managed, got %v", policy["mode"])
+	}
+	if got, ok := policy["debounce_ms"].(float64); !ok || got != 50 {
+		t.Fatalf("expected debounce_ms=50, got %v", policy["debounce_ms"])
+	}
+	if got, ok := policy["sweep_interval_sec"].(float64); !ok || got != 2 {
+		t.Fatalf("expected sweep_interval_sec=2, got %v", policy["sweep_interval_sec"])
+	}
+
+	// Switching mode preserves existing fields (e.g. debounce_ms)
+	if _, err := SetGuardianMode("all"); err != nil {
+		t.Fatalf("SetGuardianMode(all) failed: %v", err)
+	}
+	raw2, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read policy 2 failed: %v", err)
+	}
+	var policy2 map[string]any
+	if err := json.Unmarshal(raw2, &policy2); err != nil {
+		t.Fatalf("unmarshal policy 2 failed: %v", err)
+	}
+	if policy2["mode"] != "all" {
+		t.Fatalf("expected mode=all, got %v", policy2["mode"])
+	}
+	if got, ok := policy2["debounce_ms"].(float64); !ok || got != 50 {
+		t.Fatalf("expected preserved debounce_ms=50, got %v", policy2["debounce_ms"])
+	}
+}
+
+func TestApprovalTimestamp(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	if got := approvalTimestamp(map[string]any{"ts": now.Format(time.RFC3339)}); got != now.Unix() {
+		t.Fatalf("RFC3339 parse mismatch: got %d want %d", got, now.Unix())
+	}
+	if got := approvalTimestamp(map[string]any{"ts": float64(1700000000)}); got != 1700000000 {
+		t.Fatalf("float64 parse mismatch: got %d", got)
+	}
+	if got := approvalTimestamp(map[string]any{"ts_unix": int64(1700000123)}); got != 1700000123 {
+		t.Fatalf("int64 parse mismatch: got %d", got)
+	}
 }

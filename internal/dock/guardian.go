@@ -217,7 +217,7 @@ func SetGuardianMode(mode string) (string, error) {
 		return "", err
 	}
 	path := GuardianPolicyPath()
-	policy := map[string]any{"mode": mode, "sweep_interval_sec": 2.0, "allow_tools": []string{}, "deny_patterns": []string{}}
+	policy := map[string]any{"mode": mode, "sweep_interval_sec": 2.0, "debounce_ms": 50, "allow_tools": []string{}, "deny_patterns": []string{}}
 	if raw, err := os.ReadFile(path); err == nil {
 		var existing map[string]any
 		if json.Unmarshal(raw, &existing) == nil {
@@ -247,6 +247,9 @@ func SetGuardianAuto(enabled bool) (string, error) {
 		policy["permission_card"] = "auto_session"
 		policy["remote_network"] = "auto_session"
 		policy["sweep_interval_sec"] = 2.0
+		if _, hasDebounce := policy["debounce_ms"]; !hasDebounce {
+			policy["debounce_ms"] = 50
+		}
 	} else {
 		policy["mode"] = "managed"
 	}

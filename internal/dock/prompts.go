@@ -36,6 +36,16 @@ func sectionRegex(sec string) *regexp.Regexp {
 	return regexp.MustCompile(`(?m)^\s*(?:#{1,4}\s*|\*\*|[-*]\s*)?` + regexp.QuoteMeta(sec) + `(?:\*\*|\s*[:：]|\s*$)`)
 }
 
+const codebaseMapFilename = "CODEBASE_MAP.md"
+
+func hasCodebaseMap(projectDir string) bool {
+	if strings.TrimSpace(projectDir) == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(projectDir, codebaseMapFilename))
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
 // BuildPrompt generates the isolated new-task handoff opening prompt for Gemini.app.
 func BuildPrompt(projectDir, mountDir, taskID string) string {
 	return BuildPromptWithOptions(projectDir, mountDir, taskID, PromptRoutingForProfile(""))
@@ -54,10 +64,15 @@ func BuildPromptWithOptions(projectDir, mountDir, taskID string, opts PromptRout
 	} else if opts.PreferLocalMCP {
 		hint = BuildLocalMCPPromptHint()
 	}
+	hasMap := hasCodebaseMap(projCanon)
 	if mountCanon == projCanon {
+		readLead := fmt.Sprintf("读 .gemini-task/%s/brief.md", taskID)
+		if hasMap {
+			readLead = fmt.Sprintf("首回合先同批读取 .gemini-task/%s/brief.md 与项目代码地图 %s（直接定位文件，跳过盲扫目录），再按 brief.md", taskID, codebaseMapFilename)
+		}
 		return fmt.Sprintf(
-			"读 .gemini-task/%s/brief.md 照做（工作目录 %s），分批写同目录 result.md，每做完一项追加，全部做完最后一行写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）%s",
-			taskID, projCanon, hint,
+			"%s照做（工作目录 %s），用批量工具调用先一次性完成全部核心改动与验证，完成后最后一次性写入同目录 .gemini-task/%s/result.md 并在最后一行单独写 DONE（无需每步追加；仅在受阻或临近回合上限未完成时才提前写中间进度，且未全部完成不要写 DONE）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）%s",
+			readLead, projCanon, taskID, hint,
 		)
 	}
 	relDir, err := filepath.Rel(mountCanon, projCanon)
@@ -66,9 +81,17 @@ func BuildPromptWithOptions(projectDir, mountDir, taskID string, opts PromptRout
 	}
 	relDir = filepath.ToSlash(relDir)
 	relTask := relDir + "/.gemini-task/" + taskID
+	readLead := fmt.Sprintf("读 %s/brief.md", relTask)
+	if hasMap {
+		relMap := codebaseMapFilename
+		if relDir != "." && relDir != "" {
+			relMap = relDir + "/" + codebaseMapFilename
+		}
+		readLead = fmt.Sprintf("首回合先同批读取 %s/brief.md 与项目代码地图 %s（直接定位文件，跳过盲扫目录），再按 brief.md", relTask, relMap)
+	}
 	return fmt.Sprintf(
-		"项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。读 %s/brief.md 照做，分批写同目录 %s/result.md，每做完一项追加，全部做完最后一行写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）%s",
-		relDir, projCanon, relTask, relTask, hint,
+		"项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。%s照做，用批量工具调用先一次性完成全部核心改动与验证，完成后最后一次性写入同目录 %s/result.md 并在最后一行单独写 DONE（无需每步追加；仅在受阻或临近回合上限未完成时才提前写中间进度，且未全部完成不要写 DONE）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）%s",
+		relDir, projCanon, readLead, relTask, hint,
 	)
 }
 
@@ -91,14 +114,14 @@ func BuildContinuePromptWithOptions(projectDir, mountDir, taskID string, opts Pr
 		reminder = BuildLocalMCPReminderHint()
 	}
 	if mountCanon == projCanon {
-		return fmt.Sprintf("继续按 .gemini-task/%s/brief.md 做完剩下的项，接着往 result.md 追加，全部做完最后一行写 DONE。%s", taskID, reminder)
+		return fmt.Sprintf("继续用批量工具调用完成 .gemini-task/%s/brief.md 剩余全部项与验证，全部完成后一次性写入/更新 .gemini-task/%s/result.md 并在最后一行单独写 DONE（未完成不要写 DONE）。%s", taskID, taskID, reminder)
 	}
 	relDir, err := filepath.Rel(mountCanon, projCanon)
 	if err != nil || strings.HasPrefix(relDir, "..") {
 		relDir = projCanon
 	}
 	relTask := filepath.ToSlash(relDir) + "/.gemini-task/" + taskID
-	return fmt.Sprintf("继续按 %s/brief.md 做完剩下的项，接着往 %s/result.md 追加，全部做完最后一行写 DONE。%s", relTask, relTask, reminder)
+	return fmt.Sprintf("继续用批量工具调用完成 %s/brief.md 剩余全部项与验证，全部完成后一次性写入/更新 %s/result.md 并在最后一行单独写 DONE（未完成不要写 DONE）。%s", relTask, relTask, reminder)
 }
 
 // BuildFollowupPrompt generates a followup prompt preserving existing conversation context.
@@ -121,7 +144,7 @@ func BuildFollowupPromptWithOptions(projectDir, mountDir, taskID string, opts Pr
 	}
 	if mountCanon == projCanon {
 		return fmt.Sprintf(
-			"【追问】沿用本对话上下文，读 .gemini-task/%s/brief.md 照做（工作目录 %s），把本次追问的结果分批写进新的 .gemini-task/%s/result.md，全部做完最后一行单独写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。%s",
+			"【追问】沿用本对话上下文，读 .gemini-task/%s/brief.md 照做（工作目录 %s），用批量工具调用先一次性完成全部改动与验证，完成后一次性写入新的 .gemini-task/%s/result.md 并在最后一行单独写 DONE（无需每步追加；仅在受阻或临近回合上限未完成时才提前写中间进度，且未全部完成不要写 DONE）。%s",
 			taskID, projCanon, taskID, hint,
 		)
 	}
@@ -132,7 +155,7 @@ func BuildFollowupPromptWithOptions(projectDir, mountDir, taskID string, opts Pr
 	relDir = filepath.ToSlash(relDir)
 	relTask := relDir + "/.gemini-task/" + taskID
 	return fmt.Sprintf(
-		"【追问】沿用本对话上下文，项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。读 %s/brief.md 照做，把本次追问的结果分批写进新的 %s/result.md，全部做完最后一行单独写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。%s",
+		"【追问】沿用本对话上下文，项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。读 %s/brief.md 照做，用批量工具调用先一次性完成全部改动与验证，完成后一次性写入新的 %s/result.md 并在最后一行单独写 DONE（无需每步追加；仅在受阻或临近回合上限未完成时才提前写中间进度，且未全部完成不要写 DONE）。%s",
 		relDir, projCanon, relTask, relTask, hint,
 	)
 }
