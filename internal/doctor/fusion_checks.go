@@ -155,6 +155,12 @@ func buildGeminiDockFusionCheck() CheckResult {
 		c.Detail = "可运行 agymate dock guardian install 或重启 LaunchAgent"
 		return c
 	}
+	if g != nil && g.State == "waiting_tcc" {
+		c.Status = "warn"
+		c.Summary = fmt.Sprintf("原生 Dock 引擎就绪 · Guardian 等待辅助功能权限（模式: %s · 任务运行期自动走会话级兜底）", guardianMode)
+		c.Detail = "如需在非任务时段也自动放行，请在「系统设置 → 隐私与安全性 → 辅助功能」勾选 ~/.local/share/agymate/dock/gemini-ax-helper"
+		return c
+	}
 	c.Status = "ok"
 	c.Summary = fmt.Sprintf("原生 Dock 引擎就绪 · Guardian %s（模式: %s · 24h 审批 %d / 拦截 %d）",
 		guardianLabel, guardianMode, approvedCount, blockedCount)

@@ -426,9 +426,9 @@ func (e *Engine) TryCheckConvStatus(ctx context.Context, convID string, allowToo
 		return false, HelperResponse{OK: true, LockBusy: true}
 	}
 	defer lease.Release()
-	argv := []string{"conv-status", "--conv-id", convID}
+	argv := []string{"conv-status", "--conv-id", convID, "--state-dir", e.StateDir()}
 	if allowTool {
-		argv = append(argv, "--allow-tool-confirmation")
+		argv = append(argv, "--allow-tool-confirmation", "--policy", GuardianPolicyPath())
 	}
 	code, resp := e.RunHelperJSON(ctx, argv, e.helperConvStatusTimeout())
 	return code == 0 && resp.OK, resp
@@ -1435,6 +1435,19 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	e.logf("任务 %s 已后台派发（模式=%s，挂载=%s，会话=%s，占用前台 %.2fs），等待 %s 末行 DONE（超时 %.1f 分钟）...",
 		taskID, dispatchMode, actualMount, activeConvID, resp.ForegroundSec, resultPath, timeoutMin)
 
+	// 若常驻 LaunchAgent 尚无 TCC 权限（waiting_tcc），由当前已继承宿主 TCC 权限的 dock run
+	// 自动拉起会话级事件驱动 AXObserver guardian，确保允许框 ~150ms–2s 自动放行而非干等 60s 巡检。
+	var stopSessionGuardian func()
+	if stopFn, started := e.StartSessionGuardian(ctx); started {
+		stopSessionGuardian = stopFn
+		e.logf("已为任务 %s 拉起会话级事件审批守护（自动继承宿主辅助功能权限，实时放行允许框）。", taskID)
+	}
+	defer func() {
+		if stopSessionGuardian != nil {
+			stopSessionGuardian()
+		}
+	}()
+
 	backupCheckSec := envFloat("GEMINI_APP_RUN_BACKUP_CHECK_SEC", BackupCheckIntervalSec, MinBackupCheckIntervalSec)
 	continueCheckSec := envFloat("GEMINI_APP_RUN_CONTINUE_CHECK_SEC", ContinueCheckIntervalSec, MinContinueCheckIntervalSec)
 	convLostThresholdSec := envFloat("GEMINI_APP_RUN_CONV_LOST_SEC", ConvLostThresholdSec, MinConvLostThresholdSec)
@@ -1676,9 +1689,15 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			return RunResult{ExitCode: rc, TaskID: taskID, ConvID: activeConvID, ResultPath: resultPath, Status: "timeout", AppState: state.AppState, MountDir: actualMount, ElapsedSec: el, Error: reason, StateFile: stateFile}
 		}
 
-		// Periodic non-blocking backup prompt check
+		// Periodic non-blocking backup prompt check + session guardian takeover if needed
 		if nowTS-lastBackupCheck >= backupCheckSec {
 			lastBackupCheck = nowTS
+			if stopSessionGuardian == nil {
+				if stopFn, started := e.StartSessionGuardian(ctx); started {
+					stopSessionGuardian = stopFn
+					e.logf("检测到后台守护未就绪，任务 %s 已自动接管会话级事件审批守护。", taskID)
+				}
+			}
 			if skippedLate, _ := e.DismissBackupPrompt(ctx, true); skippedLate {
 				state.BackupSkipped = true
 				state.BackupSkippedCount++

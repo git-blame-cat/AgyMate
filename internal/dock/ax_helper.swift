@@ -5558,7 +5558,7 @@ struct ApprovalPolicy: Codable {
     var tool_run: String = "auto_session" // auto_session | auto_once | ask_human
     var permission_card: String = "auto_session" // auto_session | auto_once | ask_human
     var respect_foreground_idle_sec: Double = 3.0 // 依据: 用户在前台活跃操作 Gemini.app 期间 3s 内不切走其当前会话，避免打断人工操作
-    var sweep_interval_sec: Double = 4.0 // 依据: 后台侧栏 needs_attention 低频兜底扫描间隔 4s，兼顾响应速度与近零 CPU
+    var sweep_interval_sec: Double = 2.0 // 依据: 后台侧栏 needs_attention 兜底扫描间隔 2s，兼顾快速响应与近零 CPU
     var debounce_ms: Int = 150 // 依据: AXObserver 突发 SwiftUI 布局通知防抖 150ms，合并同帧多次事件
     var circuit_breaker_limit: Int = 3 // 依据: 同会话同卡片 30s 内最多连点 3 次，防止 UI 异常时陷入死循环
     var circuit_breaker_window_sec: Double = 30.0 // 依据: 熔断滑动时间窗 30s
@@ -5602,6 +5602,10 @@ func resolveDefaultPolicyPath(_ overridePath: String? = nil) -> String {
     if let envPol = ProcessInfo.processInfo.environment["GEMINIDOCK_APPROVE_POLICY"],
        !envPol.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return canonicalPath(envPol)
+    }
+    let agymatePath = NSHomeDirectory() + "/.config/agymate/approve-policy.json"
+    if FileManager.default.fileExists(atPath: agymatePath) {
+        return agymatePath
     }
     return NSHomeDirectory() + "/.config/geminidock/approve-policy.json"
 }
@@ -5981,54 +5985,118 @@ struct DiscoveredConfirmationCard {
     let allowCandidates: [ApprovalButtonCandidate]
 }
 
+let kApprovalNodeMultiAttrs: CFArray = [
+    kAXRoleAttribute as CFString,
+    kAXEnabledAttribute as CFString,
+    "AXIdentifier" as CFString,
+    kAXTitleAttribute as CFString,
+    kAXDescriptionAttribute as CFString,
+] as CFArray
+
+let kApprovalSkipRoles: Set<String> = [
+    "AXStaticText", "AXTextArea", "AXTextField", "AXImage", "AXScrollBar",
+    "AXMenu", "AXMenuBar", "AXHeading", "AXLink", "AXCheckBox",
+    "AXPopUpButton", "AXToolbar", "AXSplitter", "AXRuler", "AXRadioButton",
+]
+
+func axApprovalNodeAttrs(_ el: AXUIElement) -> (role: String, enabled: Bool, id: String, title: String, desc: String) {
+    var values: CFArray?
+    let err = AXUIElementCopyMultipleAttributeValues(el, kApprovalNodeMultiAttrs, AXCopyMultipleAttributeOptions(rawValue: 0), &values)
+    if err == .success, let arr = values as? [AnyObject], arr.count == 5 {
+        let role = arr[0] as? String ?? ""
+        let enabled: Bool = {
+            if let b = arr[1] as? Bool { return b }
+            if let n = arr[1] as? NSNumber { return n.boolValue }
+            return false
+        }()
+        let id = arr[2] as? String ?? ""
+        let title = arr[3] as? String ?? ""
+        let desc = arr[4] as? String ?? ""
+        return (role, enabled, id, title, desc)
+    }
+    return (
+        axString(el, kAXRoleAttribute),
+        axBool(el, kAXEnabledAttribute) ?? false,
+        axString(el, kAXIdentifierAttribute),
+        axString(el, kAXTitleAttribute),
+        axString(el, kAXDescriptionAttribute)
+    )
+}
+
+func axCollectSubtreeBounded(_ root: AXUIElement, maxDepth: Int, maxNodes: Int) -> (nodes: [AXUIElement], truncated: Bool) {
+    var out: [AXUIElement] = []
+    out.reserveCapacity(min(maxNodes, 64))
+    var truncated = false
+    func walk(_ el: AXUIElement, depth: Int) {
+        if out.count >= maxNodes {
+            truncated = true
+            return
+        }
+        out.append(el)
+        if depth >= maxDepth { return }
+        for c in axChildren(el) {
+            walk(c, depth: depth + 1)
+            if truncated { return }
+        }
+    }
+    walk(root, depth: 0)
+    return (out, truncated)
+}
+
 func discoverConfirmationCardInWindow(_ window: AXUIElement) -> DiscoveredConfirmationCard? {
-    // 依据: 限定扫描内容容器避免误扫侧栏与工具栏；深度 20 覆盖 SwiftUI 嵌套卡片
+    // 依据: 限定扫描内容容器避免误扫侧栏与工具栏；批量拉取 AX 属性并裁剪文本/叶子节点，大幅降低长对话 IPC 延迟
     let contentRoot = findContentContainer(window) ?? window
     let scanDepth = 20
     var allowBtns: [AXUIElement] = []
-    axFindAll(contentRoot, maxDepth: scanDepth, pred: { el in
-        guard axString(el, kAXRoleAttribute) == "AXButton",
-              axBool(el, kAXEnabledAttribute) == true else { return false }
-        return classifyApprovalButton(
-            id: axString(el, kAXIdentifierAttribute),
-            title: axString(el, kAXTitleAttribute),
-            desc: axString(el, kAXDescriptionAttribute)
-        ) != nil
-    }, out: &allowBtns)
+    func findAllowButtons(_ el: AXUIElement, depth: Int) {
+        let attrs = axApprovalNodeAttrs(el)
+        if attrs.role == "AXButton" {
+            if attrs.enabled && classifyApprovalButton(id: attrs.id, title: attrs.title, desc: attrs.desc) != nil {
+                allowBtns.append(el)
+            }
+            return
+        }
+        if kApprovalSkipRoles.contains(attrs.role) { return }
+        if depth >= scanDepth { return }
+        for c in axChildren(el) {
+            findAllowButtons(c, depth: depth + 1)
+        }
+    }
+    findAllowButtons(contentRoot, depth: 0)
 
     guard !allowBtns.isEmpty else { return nil }
 
-    var candidateContainers: [AXUIElement] = []
+    var candidateContainers: [(card: AXUIElement, nodes: [AXUIElement])] = []
     for btn in allowBtns {
         var cur = axParent(btn)
-        var fallbackDenyContainer: AXUIElement? = nil
-        var bestContainer: AXUIElement? = nil
+        var fallbackDenyContainer: (card: AXUIElement, nodes: [AXUIElement])? = nil
+        var bestContainer: (card: AXUIElement, nodes: [AXUIElement])? = nil
         // 依据: 避免在仅含按钮行的 HStack 提前截断，向上回溯至同时包含标题/正文与操作区的完整卡片容器（最多 5 层）
         for _ in 0..<5 {
             guard let card = cur, !CFEqual(card, window), !CFEqual(card, contentRoot) else { break }
             let role = axString(card, kAXRoleAttribute)
             if role == "AXGroup" || role == "AXSheet" {
+                let collected = axCollectSubtreeBounded(card, maxDepth: 10, maxNodes: 260)
+                if collected.truncated {
+                    // 超过单张确认卡节点上限，说明已回溯到外层大列表/对话滚动容器，停止继续扩大范围
+                    break
+                }
+                let children = collected.nodes
                 var hasDeny = false
                 var hasRecognizedTitle = false
                 var hasHeadingOrText = false
                 var linkIds: [String] = []
-                var children: [AXUIElement] = []
-                axFindAll(card, maxDepth: 10, pred: { _ in true }, out: &children)
                 for ch in children {
-                    let r = axString(ch, kAXRoleAttribute)
+                    let attrs = axApprovalNodeAttrs(ch)
+                    let r = attrs.role
                     if r == "AXLink" {
-                        let lid = axString(ch, kAXIdentifierAttribute)
-                        if !lid.isEmpty { linkIds.append(lid) }
+                        if !attrs.id.isEmpty { linkIds.append(attrs.id) }
                     } else if r == "AXButton" {
-                        if isDenyConfirmationButton(
-                            id: axString(ch, kAXIdentifierAttribute),
-                            title: axString(ch, kAXTitleAttribute),
-                            desc: axString(ch, kAXDescriptionAttribute)
-                        ) {
+                        if isDenyConfirmationButton(id: attrs.id, title: attrs.title, desc: attrs.desc) {
                             hasDeny = true
                         }
                     } else if r == "AXHeading" || r == "AXStaticText" || r == "AXTextArea" || r == "AXTextField" {
-                        let txt = axString(ch, kAXTitleAttribute) + axString(ch, kAXDescriptionAttribute) + axString(ch, kAXValueAttribute)
+                        let txt = attrs.title + attrs.desc + axString(ch, kAXValueAttribute)
                         if !txt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             hasHeadingOrText = true
                         }
@@ -6042,73 +6110,66 @@ func discoverConfirmationCardInWindow(_ window: AXUIElement) -> DiscoveredConfir
                     hasRecognizedTitle = true
                 } else {
                     for ch in children {
-                        let r = axString(ch, kAXRoleAttribute)
+                        let attrs = axApprovalNodeAttrs(ch)
+                        let r = attrs.role
                         if r == "AXHeading" || r == "AXStaticText" || r == "AXTextArea" {
-                            for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] {
-                                if isRecognizedConfirmationHeading(axString(ch, attr), linkIds: linkIds) {
-                                    hasRecognizedTitle = true
-                                    break
-                                }
+                            if isRecognizedConfirmationHeading(attrs.title, linkIds: linkIds)
+                                || isRecognizedConfirmationHeading(attrs.desc, linkIds: linkIds)
+                                || isRecognizedConfirmationHeading(axString(ch, kAXValueAttribute), linkIds: linkIds) {
+                                hasRecognizedTitle = true
+                                break
                             }
-                            if hasRecognizedTitle { break }
                         }
                     }
                 }
                 if hasDeny && fallbackDenyContainer == nil {
-                    fallbackDenyContainer = card
+                    fallbackDenyContainer = (card, children)
                 }
                 if hasRecognizedTitle || (hasDeny && hasHeadingOrText) {
-                    bestContainer = card
+                    bestContainer = (card, children)
                     break
                 }
             }
             cur = axParent(card)
         }
-        if let chosenCard = bestContainer ?? fallbackDenyContainer {
-            if !candidateContainers.contains(where: { CFEqual($0, chosenCard) }) {
-                candidateContainers.append(chosenCard)
+        if let chosen = bestContainer ?? fallbackDenyContainer {
+            if !candidateContainers.contains(where: { CFEqual($0.card, chosen.card) }) {
+                candidateContainers.append(chosen)
             }
         }
     }
 
     // 若历史对话中存在多张卡片，优先选最新（最末尾）的活跃确认卡
-    guard let card = candidateContainers.last else { return nil }
+    guard let chosen = candidateContainers.last else { return nil }
+    let card = chosen.card
+    let nodes = chosen.nodes
 
     var headingText = ""
     var bodyParts: [String] = []
     var linkIds: [String] = []
     var allButtonLabels: [String] = []
     var allowCandidates: [ApprovalButtonCandidate] = []
-    var nodes: [AXUIElement] = []
-    axFindAll(card, maxDepth: 10, pred: { _ in true }, out: &nodes)
 
     for n in nodes {
-        let r = axString(n, kAXRoleAttribute)
+        let attrs = axApprovalNodeAttrs(n)
+        let r = attrs.role
         if r == "AXHeading" && headingText.isEmpty {
-            let d = axString(n, kAXDescriptionAttribute)
-            let t = axString(n, kAXTitleAttribute)
             let v = axString(n, kAXValueAttribute)
-            headingText = !t.isEmpty ? t : (!d.isEmpty ? d : v)
+            headingText = !attrs.title.isEmpty ? attrs.title : (!attrs.desc.isEmpty ? attrs.desc : v)
         } else if r == "AXStaticText" || r == "AXTextArea" || r == "AXTextField" {
             let v = axString(n, kAXValueAttribute)
-            let t = axString(n, kAXTitleAttribute)
-            let d = axString(n, kAXDescriptionAttribute)
-            let txt = !v.isEmpty ? v : (!t.isEmpty ? t : d)
+            let txt = !v.isEmpty ? v : (!attrs.title.isEmpty ? attrs.title : attrs.desc)
             if !txt.isEmpty && !bodyParts.contains(txt) {
                 bodyParts.append(txt)
             }
         } else if r == "AXLink" {
-            let lid = axString(n, kAXIdentifierAttribute)
-            if !lid.isEmpty { linkIds.append(lid) }
+            if !attrs.id.isEmpty { linkIds.append(attrs.id) }
         } else if r == "AXButton" {
-            let bid = axString(n, kAXIdentifierAttribute)
-            let bt = axString(n, kAXTitleAttribute)
-            let bd = axString(n, kAXDescriptionAttribute)
-            let lbl = !bt.isEmpty ? bt : (!bd.isEmpty ? bd : bid)
+            let lbl = !attrs.title.isEmpty ? attrs.title : (!attrs.desc.isEmpty ? attrs.desc : attrs.id)
             if !lbl.isEmpty { allButtonLabels.append(lbl) }
-            if axBool(n, kAXEnabledAttribute) == true,
-               let tier = classifyApprovalButton(id: bid, title: bt, desc: bd) {
-                allowCandidates.append(ApprovalButtonCandidate(element: n, id: bid, label: lbl, tier: tier))
+            if attrs.enabled,
+               let tier = classifyApprovalButton(id: attrs.id, title: attrs.title, desc: attrs.desc) {
+                allowCandidates.append(ApprovalButtonCandidate(element: n, id: attrs.id, label: lbl, tier: tier))
             }
         }
     }
@@ -6232,13 +6293,15 @@ func approveConfirmationInWindow(
     )
 }
 
-func allowToolConfirmation(_ window: AXUIElement) -> String? {
-    let policy = loadApprovalPolicy()
+func allowToolConfirmation(_ window: AXUIElement, policyPath: String? = nil, stateDir: String? = nil, convId: String? = nil) -> String? {
+    let policy = loadApprovalPolicy(path: policyPath)
     guard let ev = approveConfirmationInWindow(
         window,
         policy: policy,
         dryRun: false,
-        source: "conv-status"
+        source: "conv-status",
+        convId: convId,
+        stateDirOverride: stateDir
     ) else { return nil }
     return ev.decision == "approved" ? (ev.subject ?? ev.card_title ?? "approved") : nil
 }
@@ -6376,7 +6439,16 @@ func sweepAndApproveConversations(
     }()
 
     guard let mw0 = getMainWindow(axApp) else { return (events, skipped) }
-    let origSelectedId = findCurrentlySelectedConversationId(mw0)
+    // 单次遍历侧边栏同时拿到当前选中会话与全量列表，避免重复扫描
+    let sidebarItems = listSidebarConversations(mw0)
+    var origSelectedId: String? = nil
+    for it in sidebarItems {
+        let sel = isElementOrRowSelected(it.element)
+        if sel.btnSelected || sel.btnValueSelected || sel.parentRowSelected {
+            origSelectedId = it.id
+            break
+        }
+    }
 
     // Step 1: 优先处理当前可见窗口中的确认卡（不切侧边栏；managed 模式下仅放行受管会话）
     let visibleAllowedByScope: Bool = {
@@ -6407,14 +6479,15 @@ func sweepAndApproveConversations(
     }
 
     // Step 3: 后台扫描侧边栏所有「需要注意 / needs attention」的会话
-    guard let mw1 = getMainWindow(axApp) else { return (events, skipped) }
-    let scrollBefore = readSidebarScrollPos(mw1)
-    let sidebarItems = listSidebarConversations(mw1)
+    let attentionItems = sidebarItems.filter { isSidebarItemNeedsAttention($0.desc) }
+    if attentionItems.isEmpty {
+        return (events, skipped)
+    }
+    let scrollBefore = readSidebarScrollPos(mw0)
 
     var didSwitch = false
     var userInterruptedForeground = false
-    for it in sidebarItems {
-        guard isSidebarItemNeedsAttention(it.desc) else { continue }
+    for it in attentionItems {
         // 每次切会话前复查前台活跃态与高优 lock_queue，及时让位不打断用户或派活任务
         if respectForeground && isUserActivelyUsingGeminiForeground(idleThresholdSec: policy.respect_foreground_idle_sec) {
             userInterruptedForeground = true
@@ -6655,6 +6728,8 @@ if cmd == "conv-status-batch" {
 if cmd == "conv-status" {
     var convId = ""
     var allowTool = false
+    var policyPathArg: String? = nil
+    var stateDirArg: String? = nil
     var i = 1
     while i < args.count {
         if args[i] == "--conv-id", i + 1 < args.count {
@@ -6663,6 +6738,12 @@ if cmd == "conv-status" {
         } else if args[i] == "--allow-tool-confirmation" {
             allowTool = true
             i += 1
+        } else if args[i] == "--policy", i + 1 < args.count {
+            policyPathArg = args[i + 1]
+            i += 2
+        } else if args[i] == "--state-dir", i + 1 < args.count {
+            stateDirArg = args[i + 1]
+            i += 2
         } else {
             i += 1
         }
@@ -6766,8 +6847,12 @@ if cmd == "conv-status" {
             let state = isElementOrRowSelected(current.element)
             return state.btnSelected || state.btnValueSelected || state.parentRowSelected
         }
+        if !isSelected && selected {
+            // 给 SwiftUI 内容区 180ms 完成确认卡片渲染，避免切完会话立刻扫空再干等下一个巡检周期
+            usleep(180_000)
+        }
         if selected, let window = getMainWindow(axApp) {
-            toolAllowed = allowToolConfirmation(window)
+            toolAllowed = allowToolConfirmation(window, policyPath: policyPathArg, stateDir: stateDirArg, convId: convId)
         }
     }
     let tStop0 = CFAbsoluteTimeGetCurrent()
@@ -9137,17 +9222,19 @@ final class GuardianController {
     let cliModeOverride: String?
     let cliSweepOverride: Double?
     let cliDebounceOverride: Int?
+    let exitIfLocked: Bool
 
     var policy: ApprovalPolicy
     var lastPolicyMtime: Date? = nil
     var isTrusted: Bool = false
+    var activeLockFd: Int32 = -1
     var observer: AXObserver? = nil
     var observedAppElement: AXUIElement? = nil
     var observedPid: pid_t = 0
     var debounceTimer: Timer? = nil
     var retryTimer: Timer? = nil
     var sweepTimer: Timer? = nil
-    var currentSweepInterval: Double = 4.0
+    var currentSweepInterval: Double = 2.0
 
     // 强引用持有信号源与工作区通知观察者，防止 swiftc -O 下 ARC 提前释放
     var sigTermSource: DispatchSourceSignal? = nil
@@ -9161,7 +9248,7 @@ final class GuardianController {
     var lastEventAt: String? = nil
     var lastSweepAt: String? = nil
 
-    // 熔断器（统一使用 normalizeCircuitKey）与会话级侧栏退避（避免已拦截会话每 4s 反复切入切出）
+    // 熔断器（统一使用 normalizeCircuitKey）与会话级侧栏退避（避免已拦截会话反复切入切出）
     var clickHistory: [String: [TimeInterval]] = [:]
     var trippedUntil: [String: TimeInterval] = [:]
     var convBackoffUntil: [String: TimeInterval] = [:]
@@ -9174,18 +9261,64 @@ final class GuardianController {
         kAXFocusedUIElementChangedNotification,
     ]
 
-    init(policyPath: String, stateDir: String, modeOverride: String?, sweepOverride: Double?, debounceOverride: Int?) {
+    init(policyPath: String, stateDir: String, modeOverride: String?, sweepOverride: Double?, debounceOverride: Int?, exitIfLocked: Bool = false) {
         self.policyPath = policyPath
         self.stateDir = stateDir
         self.cliModeOverride = modeOverride
         self.cliSweepOverride = sweepOverride
         self.cliDebounceOverride = debounceOverride
+        self.exitIfLocked = exitIfLocked
         self.policy = loadApprovalPolicy(path: policyPath)
         self.refreshPolicyIfNeeded(force: true)
     }
 
     deinit {
         cleanupResources()
+        releaseActiveLock()
+    }
+
+    var guardianLockPath: String {
+        return stateDir + "/guardian.lock"
+    }
+
+    var holdsActiveLock: Bool {
+        return activeLockFd >= 0
+    }
+
+    // 仅在拥有 TCC 辅助功能权限时持有 guardian.lock，避免无权限 LaunchAgent 阻挡继承 TCC 的会话级 guardian 接管。
+    @discardableResult
+    func tryAcquireActiveLock() -> Bool {
+        if activeLockFd >= 0 { return true }
+        try? FileManager.default.createDirectory(atPath: stateDir, withIntermediateDirectories: true)
+        let fd = open(guardianLockPath, O_CREAT | O_RDWR, 0o644)
+        if fd < 0 { return false }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            close(fd)
+            return false
+        }
+        activeLockFd = fd
+        return true
+    }
+
+    func releaseActiveLock() {
+        if activeLockFd >= 0 {
+            flock(activeLockFd, LOCK_UN)
+            close(activeLockFd)
+            activeLockFd = -1
+        }
+    }
+
+    func isActiveLockHeldByOther() -> Bool {
+        if activeLockFd >= 0 { return false }
+        try? FileManager.default.createDirectory(atPath: stateDir, withIntermediateDirectories: true)
+        let fd = open(guardianLockPath, O_CREAT | O_RDWR, 0o644)
+        if fd < 0 { return false }
+        let locked = (flock(fd, LOCK_EX | LOCK_NB) != 0)
+        if !locked {
+            flock(fd, LOCK_UN)
+        }
+        close(fd)
+        return locked
     }
 
     func effectiveMode() -> String {
@@ -9208,14 +9341,23 @@ final class GuardianController {
     }
 
     func writeStatusFile() {
+        // 若当前未持有锁且已有另一个可信 guardian 在岗，不覆盖它的 guardian.json
+        if !holdsActiveLock && isActiveLockHeldByOther() {
+            return
+        }
         try? FileManager.default.createDirectory(atPath: stateDir, withIntermediateDirectories: true)
         let statusPath = stateDir + "/guardian.json"
         let tmpPath = stateDir + "/.guardian.json.tmp.\(getpid())"
+        let stateStr: String = {
+            if !isTrusted { return "waiting_tcc" }
+            if !holdsActiveLock { return "standby" }
+            return "running"
+        }()
         var obj: [String: Any] = [
             "pid": Int(getpid()),
             "started_at": startedAt,
             "updated_at": isoTimestampNow(),
-            "state": isTrusted ? "running" : "waiting_tcc",
+            "state": stateStr,
             "trusted": isTrusted,
             "mode": effectiveMode(),
             "policy_path": policyPath,
@@ -9236,6 +9378,7 @@ final class GuardianController {
     }
 
     func removeStatusFile() {
+        guard holdsActiveLock else { return }
         let statusPath = stateDir + "/guardian.json"
         try? FileManager.default.removeItem(atPath: statusPath)
     }
@@ -9355,6 +9498,16 @@ final class GuardianController {
             if observer != nil {
                 detachObserver()
             }
+            if holdsActiveLock {
+                removeStatusFile()
+                releaseActiveLock()
+            }
+            return
+        }
+        if !tryAcquireActiveLock() {
+            if observer != nil {
+                detachObserver()
+            }
             return
         }
         guard let app = getGeminiApp() else {
@@ -9394,7 +9547,7 @@ final class GuardianController {
     func runVisibleCheck() {
         refreshPolicyIfNeeded()
         isTrusted = checkAccessibilityTrustedForGemini()
-        if !isTrusted {
+        if !isTrusted || !holdsActiveLock {
             writeStatusFile()
             return
         }
@@ -9439,7 +9592,7 @@ final class GuardianController {
         pruneExpiredCircuitState()
         attachObserverIfNeeded()
         lastSweepAt = isoTimestampNow()
-        if !isTrusted {
+        if !isTrusted || !holdsActiveLock {
             writeStatusFile()
             return
         }
@@ -9490,14 +9643,13 @@ final class GuardianController {
         }
     }
 
-    func installSignalHandlers(lockFd: Int32) {
+    func installSignalHandlers() {
         signal(SIGTERM, SIG_IGN)
         signal(SIGINT, SIG_IGN)
         let shutdownHandler: () -> Void = { [weak self] in
             self?.cleanupResources()
             self?.removeStatusFile()
-            flock(lockFd, LOCK_UN)
-            close(lockFd)
+            self?.releaseActiveLock()
             exit(0)
         }
         let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -9552,6 +9704,7 @@ if cmd == "guardian" {
     var stateDirArg: String? = nil
     var sweepOverride: Double? = nil
     var debounceOverride: Int? = nil
+    var exitIfLocked = false
     var i = 1
     while i < args.count {
         if args[i] == "--mode", i + 1 < args.count {
@@ -9564,40 +9717,43 @@ if cmd == "guardian" {
             sweepOverride = Double(args[i + 1]); i += 2
         } else if args[i] == "--debounce-ms", i + 1 < args.count {
             debounceOverride = Int(args[i + 1]); i += 2
+        } else if args[i] == "--exit-if-locked" {
+            exitIfLocked = true; i += 1
         } else {
             i += 1
         }
     }
 
-    // 不在无 TCC 权限时直接 exit(10) 导致 launchd 死循环重启；进入 waiting_tcc 零 CPU 静默等待授权后自动拉起 AXObserver
+    // 不在无 TCC 权限时直接 exit(10) 导致 launchd 死循环重启；进入 waiting_tcc 零 CPU 静默等待授权后自动拉起 AXObserver。
+    // 同时仅在具备 TCC 权限时持有 guardian.lock，允许继承宿主 TCC 权限的会话级 guardian 随时接管。
     let stateDir = resolveStateDirPath(stateDirArg)
     let policyPath = resolveDefaultPolicyPath(policyPathArg)
     try? FileManager.default.createDirectory(atPath: stateDir, withIntermediateDirectories: true)
-
-    // 单实例进程锁
-    let guardianLockPath = stateDir + "/guardian.lock"
-    let gFd = open(guardianLockPath, O_CREAT | O_RDWR, 0o644)
-    if gFd < 0 || flock(gFd, LOCK_EX | LOCK_NB) != 0 {
-        if gFd >= 0 { close(gFd) }
-        emitAndExit(JSONResult(ok: false, code: 1, error: "guardian 已在运行（\(guardianLockPath) 已被占用）"))
-    }
 
     let controller = GuardianController(
         policyPath: policyPath,
         stateDir: stateDir,
         modeOverride: modeOverride,
         sweepOverride: sweepOverride,
-        debounceOverride: debounceOverride
+        debounceOverride: debounceOverride,
+        exitIfLocked: exitIfLocked
     )
-    controller.installSignalHandlers(lockFd: gFd)
+    if exitIfLocked {
+        if !checkAccessibilityTrustedForGemini() {
+            emitAndExit(JSONResult(ok: false, code: 10, error: "缺少辅助功能权限", trusted: false))
+        }
+        if !controller.tryAcquireActiveLock() {
+            emitAndExit(JSONResult(ok: true, code: 0, message: "已有可信 guardian 在运行，跳过重复启动"))
+        }
+    }
+    controller.installSignalHandlers()
     controller.start()
     withExtendedLifetime(controller) {
         RunLoop.main.run()
     }
     controller.cleanupResources()
     controller.removeStatusFile()
-    flock(gFd, LOCK_UN)
-    close(gFd)
+    controller.releaseActiveLock()
     exit(0)
 }
 

@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -22,43 +20,17 @@ func guardianInstallCmd() *cobra.Command {
 	var interval, scope string
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "安装 guardian LaunchAgent（常驻 approve-all 循环）",
+		Short: "安装 guardian LaunchAgent（事件驱动 AXObserver + 侧栏兜底）",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			bin := config.ResolveCLIBinary("", "")
-			home, _ := os.UserHomeDir()
-			logDir := filepath.Join(home, ".local", "state", "agymate", "guardian")
-			if err := os.MkdirAll(logDir, 0o700); err != nil {
+			path, err := dock.InstallGuardianLaunchAgent(interval, scope)
+			if err != nil {
 				return err
-			}
-			if err := os.MkdirAll(filepath.Join(home, "Library", "LaunchAgents"), 0o755); err != nil {
-				return err
-			}
-			label := "com.agymate.dock.guardian"
-			path := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
-			plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>%s</string>
-<key>ProgramArguments</key><array><string>%s</string><string>dock</string><string>guardian</string><string>loop</string><string>--interval</string><string>%s</string><string>--scope</string><string>%s</string><string>--policy</string><string>%s</string></array>
-<key>RunAtLoad</key><true/>
-<key>KeepAlive</key><true/>
-<key>StandardOutPath</key><string>%s</string>
-<key>StandardErrorPath</key><string>%s</string>
-</dict></plist>
-`, label, bin, interval, scope, guardianPolicyPath(), filepath.Join(logDir, "guardian.stdout.log"), filepath.Join(logDir, "guardian.stderr.log"))
-			if err := os.WriteFile(path, []byte(plist), 0o644); err != nil {
-				return err
-			}
-			domain := fmt.Sprintf("gui/%d", os.Getuid())
-			_ = exec.Command("launchctl", "bootout", domain+"/"+label).Run()
-			if out, err := exec.Command("launchctl", "bootstrap", domain, path).CombinedOutput(); err != nil {
-				return fmt.Errorf("launchctl bootstrap: %v %s", err, strings.TrimSpace(string(out)))
 			}
 			fmt.Println(path)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&interval, "interval", "4s", "扫描间隔")
+	cmd.Flags().StringVar(&interval, "interval", "2s", "侧栏兜底扫描间隔")
 	cmd.Flags().StringVar(&scope, "scope", "managed", "all / managed")
 	return cmd
 }
@@ -68,14 +40,10 @@ func guardianUninstallCmd() *cobra.Command {
 		Use:   "uninstall",
 		Short: "卸载 guardian LaunchAgent",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			label := "com.agymate.dock.guardian"
-			home, _ := os.UserHomeDir()
-			path := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
-			_ = exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Run()
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			if err := dock.UninstallGuardianLaunchAgent(); err != nil {
 				return err
 			}
-			fmt.Printf("removed %s\n", label)
+			fmt.Println("removed com.agymate.dock.guardian")
 			return nil
 		},
 	}
@@ -118,7 +86,7 @@ func guardianAutoCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&disable, "disable", false, "关闭全自动并恢复 managed 策略")
-	cmd.Flags().StringVar(&interval, "interval", "4s", "扫描间隔")
+	cmd.Flags().StringVar(&interval, "interval", "2s", "侧栏兜底扫描间隔")
 	return cmd
 }
 
@@ -149,7 +117,7 @@ func guardianPolicyCmd() *cobra.Command {
 			path := guardianPolicyPath()
 			policy := map[string]any{
 				"mode":               "managed",
-				"sweep_interval_sec": 4.0,
+				"sweep_interval_sec": 2.0,
 				"allow_tools":        []string{},
 				"deny_patterns":      []string{},
 			}

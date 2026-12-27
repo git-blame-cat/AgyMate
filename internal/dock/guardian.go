@@ -2,12 +2,16 @@ package dock
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/realchendahuang/AgyMate/internal/config"
@@ -49,7 +53,37 @@ func GuardianStatusSnapshot() *FleetGuardianSnapshot {
 	}
 	out.Running = exec.Command("launchctl", "print", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Run() == nil
 
+	// Read live runtime telemetry from guardian.json (native dock state dir first).
+	statusPaths := []string{
+		filepath.Join(DefaultStateDir(""), "guardian.json"),
+		filepath.Join(home, ".local", "state", "geminidock", "guardian.json"),
+	}
+	for _, path := range statusPaths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var rt rawGuardianStatusJSON
+		if json.Unmarshal(raw, &rt) != nil {
+			continue
+		}
+		out.PID = rt.PID
+		out.State = strings.TrimSpace(rt.State)
+		out.Trusted = rt.Trusted
+		out.AXObserverActive = rt.AXObserverActive
+		out.LastSweepAt = strings.TrimSpace(rt.LastSweepAt)
+		out.UpdatedAt = strings.TrimSpace(rt.UpdatedAt)
+		if rt.PID > 0 && PIDAlive(rt.PID) {
+			out.Running = true
+		}
+		if out.Mode == "" && strings.TrimSpace(rt.Mode) != "" {
+			out.Mode = strings.TrimSpace(rt.Mode)
+		}
+		break
+	}
+
 	ledgerPaths := []string{
+		filepath.Join(DefaultStateDir(""), "approvals.jsonl"),
 		filepath.Join(filepath.Dir(config.ConfigPath()), "approvals.jsonl"),
 		filepath.Join(home, ".config", "geminidock", "approvals.jsonl"),
 	}
@@ -125,6 +159,12 @@ func approvalTimestamp(row map[string]any) int64 {
 
 // InstallGuardianLaunchAgent writes and bootstraps the guardian LaunchAgent.
 func InstallGuardianLaunchAgent(interval, scope string) (string, error) {
+	if strings.TrimSpace(interval) == "" {
+		interval = "2s"
+	}
+	if strings.TrimSpace(scope) == "" {
+		scope = "managed"
+	}
 	bin := config.ResolveCLIBinary("", "")
 	home := hostHome()
 	logDir := filepath.Join(home, ".local", "state", "agymate", "guardian")
@@ -177,7 +217,7 @@ func SetGuardianMode(mode string) (string, error) {
 		return "", err
 	}
 	path := GuardianPolicyPath()
-	policy := map[string]any{"mode": mode, "sweep_interval_sec": 4.0, "allow_tools": []string{}, "deny_patterns": []string{}}
+	policy := map[string]any{"mode": mode, "sweep_interval_sec": 2.0, "allow_tools": []string{}, "deny_patterns": []string{}}
 	if raw, err := os.ReadFile(path); err == nil {
 		var existing map[string]any
 		if json.Unmarshal(raw, &existing) == nil {
@@ -206,9 +246,7 @@ func SetGuardianAuto(enabled bool) (string, error) {
 		policy["tool_run"] = "auto_session"
 		policy["permission_card"] = "auto_session"
 		policy["remote_network"] = "auto_session"
-		if _, ok := policy["sweep_interval_sec"]; !ok {
-			policy["sweep_interval_sec"] = 4.0
-		}
+		policy["sweep_interval_sec"] = 2.0
 	} else {
 		policy["mode"] = "managed"
 	}
@@ -226,4 +264,182 @@ func SetGuardianAuto(enabled bool) (string, error) {
 		_ = AtomicWriteFile(legacy, append(raw, '\n'), 0o600)
 	}
 	return path, nil
+}
+
+// IsTrustedGuardianActive reports whether a live, TCC-trusted guardian daemon
+// has written a fresh heartbeat to <stateDir>/guardian.json within maxStale.
+func IsTrustedGuardianActive(stateDir string, maxStale time.Duration) bool {
+	if strings.TrimSpace(stateDir) == "" {
+		stateDir = DefaultStateDir("")
+	}
+	if maxStale <= 0 {
+		maxStale = 30 * time.Second
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "guardian.json"))
+	if err != nil {
+		return false
+	}
+	var rt rawGuardianStatusJSON
+	if json.Unmarshal(raw, &rt) != nil {
+		return false
+	}
+	if !rt.Trusted || rt.State != "running" || rt.PID <= 0 || !PIDAlive(rt.PID) {
+		return false
+	}
+	if ts := strings.TrimSpace(rt.UpdatedAt); ts != "" {
+		if t, err := time.Parse(time.RFC3339, ts); err == nil {
+			if time.Since(t) > maxStale {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (e *Engine) guardianHelperArgs(interval time.Duration, scope, policyPath string, exitIfLocked bool) []string {
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	sweepSec := interval.Seconds()
+	if sweepSec < 0.5 {
+		sweepSec = 0.5
+	}
+	pol := strings.TrimSpace(policyPath)
+	if pol == "" {
+		pol = GuardianPolicyPath()
+	} else {
+		pol = configExpandPath(pol)
+	}
+	args := []string{
+		"guardian",
+		"--policy", pol,
+		"--state-dir", e.StateDir(),
+		"--sweep-sec", strconv.FormatFloat(sweepSec, 'f', -1, 64),
+	}
+	switch strings.TrimSpace(scope) {
+	case "all", "managed", "pause":
+		args = append(args, "--mode", strings.TrimSpace(scope))
+	}
+	if exitIfLocked {
+		args = append(args, "--exit-if-locked")
+	}
+	return args
+}
+
+// RunGuardianDaemon runs the long-lived, event-driven AXObserver guardian daemon
+// inside gemini-ax-helper (replacing cold-start approve-all polling loops).
+// It restarts with bounded backoff if the helper exits unexpectedly before ctx is cancelled.
+func (e *Engine) RunGuardianDaemon(ctx context.Context, interval time.Duration, scope, policyPath string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := e.ensureStateDirs(); err != nil {
+		return err
+	}
+	backoff := 2 * time.Second
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		helper, err := e.EnsureHelperBinary()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[guardian] 准备 gemini-ax-helper 失败: %v\n", err)
+		} else {
+			args := e.guardianHelperArgs(interval, scope, policyPath, false)
+			cmd := exec.Command(helper, args...)
+			cmd.Stdout = os.Stdout
+			cmd.Stderr = os.Stderr
+			startedAt := time.Now()
+			if startErr := cmd.Start(); startErr != nil {
+				fmt.Fprintf(os.Stderr, "[guardian] 启动事件守护失败: %v\n", startErr)
+			} else {
+				waitCh := make(chan error, 1)
+				go func() { waitCh <- cmd.Wait() }()
+				select {
+				case <-ctx.Done():
+					_ = cmd.Process.Signal(os.Interrupt)
+					select {
+					case <-waitCh:
+					case <-time.After(2 * time.Second):
+						_ = cmd.Process.Kill()
+						<-waitCh
+					}
+					return nil
+				case runErr := <-waitCh:
+					if time.Since(startedAt) > 30*time.Second {
+						backoff = 2 * time.Second
+					}
+					if runErr != nil {
+						fmt.Fprintf(os.Stderr, "[guardian] 事件守护退出（将退避 %s 后重拉）: %v\n", backoff, runErr)
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(backoff):
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
+			}
+		}
+	}
+}
+
+// StartSessionGuardian starts an in-session, TCC-inheriting event-driven guardian
+// child process when no trusted background guardian is currently active.
+// Callers must invoke the returned stop function on exit.
+func (e *Engine) StartSessionGuardian(ctx context.Context) (func(), bool) {
+	if runtime.GOOS != "darwin" {
+		return nil, false
+	}
+	if IsTrustedGuardianActive(e.StateDir(), 30*time.Second) {
+		return nil, false
+	}
+	if err := e.ensureStateDirs(); err != nil {
+		return nil, false
+	}
+	helper, err := e.EnsureHelperBinary()
+	if err != nil {
+		return nil, false
+	}
+	args := e.guardianHelperArgs(2*time.Second, "", GuardianPolicyPath(), true)
+	cmd := exec.Command(helper, args...)
+	if err := cmd.Start(); err != nil {
+		return nil, false
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Signal(os.Interrupt)
+			}
+			select {
+			case <-done:
+			case <-time.After(1500 * time.Millisecond):
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+				<-done
+			}
+		})
+	}
+	if ctx != nil {
+		go func() {
+			select {
+			case <-ctx.Done():
+				stop()
+			case <-done:
+			}
+		}()
+	}
+	return stop, true
 }

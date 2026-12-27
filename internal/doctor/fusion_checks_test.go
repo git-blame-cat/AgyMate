@@ -142,4 +142,19 @@ func TestBuildGeminiDockFusionCheck(t *testing.T) {
 	if c.Status != "ok" || !strings.Contains(c.Summary, "运行中") || !strings.Contains(c.Summary, "strict") {
 		t.Fatalf("expected ok when toolchain & guardian running, got %+v", c)
 	}
+
+	// 4. Guardian waiting_tcc -> warn
+	guardianStatusFn = func() *dock.FleetGuardianSnapshot {
+		return &dock.FleetGuardianSnapshot{
+			Mode:                 "all",
+			LaunchAgentInstalled: true,
+			Running:              true,
+			State:                "waiting_tcc",
+			Trusted:              false,
+		}
+	}
+	c = buildGeminiDockFusionCheck()
+	if c.Status != "warn" || !strings.Contains(c.Summary, "等待辅助功能权限") {
+		t.Fatalf("expected warn when guardian waiting_tcc, got %+v", c)
+	}
 }

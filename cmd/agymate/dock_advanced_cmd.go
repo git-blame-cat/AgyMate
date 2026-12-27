@@ -15,7 +15,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/realchendahuang/AgyMate/internal/config"
 	"github.com/realchendahuang/AgyMate/internal/dock"
 )
 
@@ -433,27 +432,15 @@ func cmdDockGuardian() *cobra.Command {
 	var loopScope, loopPolicy string
 	loop := &cobra.Command{
 		Use:   "loop",
-		Short: "常驻守护循环（建议由 LaunchAgent 托管）",
+		Short: "事件驱动常驻守护（AXObserver + 侧栏兜底，建议由 LaunchAgent 托管）",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			eng := newDockEngineFromConfig(loadCfg())
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
-			for {
-				data, err := eng.ApproveAll(ctx, loopScope, loopPolicy, false)
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "[guardian] %v\n", err)
-				} else if n := intMapInt(data, "approved_count"); n > 0 {
-					fmt.Printf("[guardian] approved=%d\n", n)
-				}
-				select {
-				case <-ctx.Done():
-					return nil
-				case <-time.After(interval):
-				}
-			}
+			return eng.RunGuardianDaemon(ctx, interval, loopScope, loopPolicy)
 		},
 	}
-	loop.Flags().DurationVar(&interval, "interval", 4*time.Second, "扫描间隔")
+	loop.Flags().DurationVar(&interval, "interval", 2*time.Second, "侧栏兜底扫描间隔")
 	loop.Flags().StringVar(&loopScope, "scope", "managed", "all / managed")
 	loop.Flags().StringVar(&loopPolicy, "policy", "", "策略文件")
 
@@ -472,50 +459,28 @@ func cmdDockGuardian() *cobra.Command {
 }
 
 func guardianStatus() map[string]any {
-	cfgDir := filepath.Dir(config.ConfigPath())
-	policyPaths := []string{filepath.Join(cfgDir, "approve-policy.json"), filepath.Join(config.HostHomeDir(), ".config", "geminidock", "approve-policy.json")}
-	out := map[string]any{"ok": true, "policy": nil, "policyPath": "", "approvals": map[string]any{}}
-	for _, p := range policyPaths {
-		if raw, err := os.ReadFile(p); err == nil {
-			var pol map[string]any
-			if json.Unmarshal(raw, &pol) == nil {
-				out["policy"] = pol
-				out["policyPath"] = p
-			}
-			break
-		}
+	snap := dock.GuardianStatusSnapshot()
+	approvals := map[string]any{
+		"total":    snap.TotalCount,
+		"approved": snap.ApprovedCount,
+		"blocked":  snap.BlockedCount,
 	}
-	ledgerPaths := []string{filepath.Join(cfgDir, "approvals.jsonl"), filepath.Join(config.HostHomeDir(), ".config", "geminidock", "approvals.jsonl")}
-	for _, p := range ledgerPaths {
-		f, err := os.Open(p)
-		if err != nil {
-			continue
-		}
-		approved, blocked, total := 0, 0, 0
-		cutoff := time.Now().Add(-24 * time.Hour).Unix()
-		sc := bufio.NewScanner(f)
-		for sc.Scan() {
-			var row map[string]any
-			if json.Unmarshal(sc.Bytes(), &row) != nil {
-				continue
-			}
-			ts := int64(floatInt(row["timestamp"]))
-			if ts > 0 && ts < cutoff {
-				continue
-			}
-			total++
-			switch fmt.Sprint(row["decision"]) {
-			case "approved":
-				approved++
-			case "blocked":
-				blocked++
-			}
-		}
-		_ = f.Close()
-		out["approvals"] = map[string]any{"path": p, "total": total, "approved": approved, "blocked": blocked}
-		break
+	return map[string]any{
+		"ok":                   true,
+		"mode":                 snap.Mode,
+		"running":              snap.Running,
+		"pid":                  snap.PID,
+		"state":                snap.State,
+		"trusted":              snap.Trusted,
+		"axObserverActive":     snap.AXObserverActive,
+		"lastSweepAt":          snap.LastSweepAt,
+		"updatedAt":            snap.UpdatedAt,
+		"launchAgentInstalled": snap.LaunchAgentInstalled,
+		"launchAgentPath":      snap.LaunchAgentPath,
+		"policy":               snap.Policy,
+		"policyPath":           snap.PolicyPath,
+		"approvals":            approvals,
 	}
-	return out
 }
 
 func strMapStr(m map[string]any, key string) string {

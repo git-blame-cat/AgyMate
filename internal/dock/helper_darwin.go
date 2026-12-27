@@ -335,6 +335,7 @@ func (e *Engine) EnsureHelperBinary() (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("创建辅助程序缓存目录失败：%w", err)
 	}
+	cleanupStaleHelperTempFiles(dir)
 
 	e.logf("正在为 %s 编译内置 macOS 辅助功能助手 gemini-ax-helper ...", runtime.GOARCH)
 	tmpSrc, err := os.CreateTemp(dir, ".ax_helper.*.swift")
@@ -383,8 +384,15 @@ func (e *Engine) EnsureHelperBinary() (string, error) {
 	}
 	if codesign, err := exec.LookPath("codesign"); err == nil {
 		cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if out, cerr := exec.CommandContext(cctx, codesign, "--force", "--sign", "-", tmpBinPath).CombinedOutput(); cerr != nil {
-			e.logf("警告：对 gemini-ax-helper 执行 ad-hoc 签名失败：%v (%s)", cerr, strings.TrimSpace(string(out)))
+		signID := strings.TrimSpace(os.Getenv("AGYMATE_CODESIGN_IDENTITY"))
+		signArgs := []string{"--force", "--identifier", "io.agymate.dock.ax-helper"}
+		if signID == "" || signID == "-" {
+			signArgs = append(signArgs, "--sign", "-", tmpBinPath)
+		} else {
+			signArgs = append(signArgs, "--options", "runtime", "--timestamp", "--sign", signID, tmpBinPath)
+		}
+		if out, cerr := exec.CommandContext(cctx, codesign, signArgs...).CombinedOutput(); cerr != nil {
+			e.logf("警告：对 gemini-ax-helper 执行签名失败：%v (%s)", cerr, strings.TrimSpace(string(out)))
 		}
 		ccancel()
 	}
@@ -403,6 +411,27 @@ func (e *Engine) EnsureHelperBinary() (string, error) {
 		}
 	}
 	return helperPath, nil
+}
+
+func cleanupStaleHelperTempFiles(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-5 * time.Minute)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, ".ax_helper.") && !strings.HasPrefix(name, ".gemini-ax-helper.tmp.") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
 }
 
 // RestartGeminiAppProcess gracefully quits Gemini.app, waits for exit (SIGKILL fallback),
