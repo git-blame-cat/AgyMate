@@ -73,6 +73,7 @@ func cmdDock() *cobra.Command {
 		cmdDockGC(),
 		cmdDockGuardian(),
 		cmdDockPeek(),
+		cmdDockPerf(),
 	)
 	return root
 }
@@ -440,6 +441,30 @@ func cmdDockPeek() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
+	return cmd
+}
+
+func cmdDockPerf() *cobra.Command {
+	var (
+		hours  float64
+		asJSON bool
+	)
+	cmd := &cobra.Command{
+		Use:   "perf",
+		Short: "一键聚合诊断任务耗时分位、锁竞争、守护审批、MCP 工具占比与 Top-3 调优建议",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			eng := newDockEngineFromConfig(loadCfg())
+			rep := eng.PerfReport(dock.PerfOptions{Hours: hours})
+			if asJSON {
+				printJSON(rep)
+				return nil
+			}
+			fmt.Print(dock.FormatPerfReport(rep))
+			return nil
+		},
+	}
+	cmd.Flags().Float64Var(&hours, "hours", 24, "统计时间窗口（小时；0 表示全部历史）")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 格式输出完整性能诊断报告")
 	return cmd
 }
 

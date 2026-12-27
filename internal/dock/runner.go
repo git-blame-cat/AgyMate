@@ -862,6 +862,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 
 	promptRouting := PromptRoutingForProfile(opts.Profile)
 	targetConvID := strings.TrimSpace(opts.ConvID)
+	codebaseMapUsed := targetConvID == "" && hasCodebaseMap(projectDir)
 	prompt := BuildPromptWithOptions(projectDir, mountDir, taskID, promptRouting)
 	if targetConvID != "" {
 		prompt = BuildFollowupPromptWithOptions(projectDir, mountDir, taskID, promptRouting)
@@ -931,11 +932,17 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 		StartedAt:          queuedTime.Format("2006-01-02T15:04:05"),
 		StartedTS:          queuedTS,
 		QueuedAt:           queuedTS,
+		CodebaseMapUsed:    codebaseMapUsed,
 		ManagedByHub:       opts.ManagedByHub,
 		SteerFile:          steerFilePath,
 		StateFile:          stateFile,
 	}
 	saveTaskState(stateFile, state)
+	defer func() {
+		if state != nil && isTerminalTaskStatus(state.Status) {
+			e.RecordTaskPerf(state)
+		}
+	}()
 	e.emit(Event{
 		Kind:       EventTaskQueued,
 		Timestamp:  queuedTime,
@@ -1256,8 +1263,12 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			// Step 2: live candidate precheck up to MaxLiveConvChecks (single batch call when >1 candidate, safe single fallback)
 			precheckedBad := map[string]struct{}{}
 			if !forceNewConv && len(prefCandidates) > 0 {
+				var batchUsed bool
 				var precheckErr error
-				precheckedBad, precheckErr = e.precheckCandidates(ctx, prefCandidates, dispatchDeadline)
+				precheckedBad, batchUsed, precheckErr = e.precheckCandidatesWithMeta(ctx, prefCandidates, dispatchDeadline)
+				if batchUsed {
+					state.BatchPrecheckUsed = true
+				}
 				if precheckErr != nil {
 					return e.handlePreStartCancel(stateFile, state, queuedTime, precheckErr)
 				}
@@ -1873,11 +1884,17 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				for backupProbeIdx < len(backupProbeOffsets) && elapsedSinceStart >= backupProbeOffsets[backupProbeIdx] {
 					backupProbeIdx++
 				}
-				if skippedLate, _ := e.DismissBackupPrompt(ctx, true); skippedLate {
+				skippedLate, bResp := e.DismissBackupPrompt(ctx, true)
+				if !bResp.LockBusy {
+					state.BackupProbes++
+				}
+				if skippedLate {
 					state.BackupSkipped = true
 					state.BackupSkippedCount++
-					saveTaskState(stateFile, state)
 					e.logf("任务 %s 等待期间检测到备份上限提示，已后台点击「继续」跳过备份。", taskID)
+				}
+				if !bResp.LockBusy || skippedLate {
+					saveTaskState(stateFile, state)
 				}
 			}
 		}
@@ -1910,6 +1927,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			checkedISO := checkedTime.Format("2006-01-02T15:04:05")
 
 			if shouldSkipConvStatusForLocalActivity(nowTS, lastLocalActivityTS, activeSkipWindowSec, state.AppState) {
+				state.ActiveSkipCount++
 				touchAliveFile(taskDir, checkedTime)
 				state.AppState = "working"
 				state.AppCheckedAt = checkedISO
@@ -2341,9 +2359,14 @@ func shouldSkipConvStatusForLocalActivity(nowTS, lastLocalActivityTS, activeWind
 }
 
 func (e *Engine) precheckCandidates(ctx context.Context, prefCandidates []string, dispatchDeadline time.Time) (map[string]struct{}, error) {
+	bad, _, err := e.precheckCandidatesWithMeta(ctx, prefCandidates, dispatchDeadline)
+	return bad, err
+}
+
+func (e *Engine) precheckCandidatesWithMeta(ctx context.Context, prefCandidates []string, dispatchDeadline time.Time) (map[string]struct{}, bool, error) {
 	precheckedBad := map[string]struct{}{}
 	if len(prefCandidates) == 0 {
-		return precheckedBad, nil
+		return precheckedBad, false, nil
 	}
 	checkList := prefCandidates
 	if len(checkList) > MaxLiveConvChecks {
@@ -2354,7 +2377,7 @@ func (e *Engine) precheckCandidates(ctx context.Context, prefCandidates []string
 	if len(checkList) > 1 {
 		rem := time.Until(dispatchDeadline)
 		if rem <= 0 {
-			return precheckedBad, nil
+			return precheckedBad, false, nil
 		}
 		chkTimeout := e.helperConvStatusTimeout()
 		if rem < chkTimeout {
@@ -2362,10 +2385,10 @@ func (e *Engine) precheckCandidates(ctx context.Context, prefCandidates []string
 		}
 		leaseBatch, lockedBatch, lerrBatch := AcquireFairLock(ctx, e.stateDir, "precheck-conv-status", LockPriorityLow, rem)
 		if lerrBatch != nil {
-			return nil, lerrBatch
+			return nil, false, lerrBatch
 		}
 		if !lockedBatch {
-			return precheckedBad, nil
+			return precheckedBad, false, nil
 		}
 		batchCode, batchResp := e.RunHelperJSON(ctx, []string{"conv-status-batch", "--conv-id", strings.Join(checkList, ",")}, chkTimeout)
 		if !batchResp.Timeout && batchCode == 0 && batchResp.OK && len(batchResp.Conversations) > 0 {
@@ -2401,7 +2424,7 @@ func (e *Engine) precheckCandidates(ctx context.Context, prefCandidates []string
 				}
 			}
 			leaseBatch.Release()
-			return precheckedBad, nil
+			return precheckedBad, true, nil
 		}
 		leaseBatch.Release()
 		e.logf("批量 precheck conv-status-batch 失败（code=%d：%s），回退逐条 conv-status 检查。",
@@ -2424,7 +2447,7 @@ func (e *Engine) precheckCandidates(ctx context.Context, prefCandidates []string
 		}
 		leaseChk, lockedChk, lerrChk := AcquireFairLock(ctx, e.stateDir, "precheck-conv-status", LockPriorityLow, rem)
 		if lerrChk != nil {
-			return nil, lerrChk
+			return nil, false, lerrChk
 		}
 		if !lockedChk {
 			break
@@ -2460,7 +2483,7 @@ func (e *Engine) precheckCandidates(ctx context.Context, prefCandidates []string
 		}
 		leaseChk.Release()
 	}
-	return precheckedBad, nil
+	return precheckedBad, false, nil
 }
 
 func (e *Engine) handlePreStartCancel(stateFile string, state *TaskState, queuedTime time.Time, err error) RunResult {
