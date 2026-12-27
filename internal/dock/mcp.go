@@ -287,7 +287,7 @@ func dockMCPTools() []map[string]any {
 				"type": "object",
 				"properties": map[string]any{
 					"spec":           map[string]any{"type": "object", "description": "batch 规格（tasks 数组 / batch_id / max_concurrent）"},
-					"max_concurrent": map[string]any{"type": "number", "description": "覆盖最大并发数，默认 4"},
+					"max_concurrent": map[string]any{"type": "number", "description": "覆盖最大并发数，默认 4，上限 15（Gemini.app 同时运行任务硬上限）"},
 				},
 				"required": []string{"spec"},
 			},

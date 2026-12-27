@@ -127,7 +127,7 @@ func cmdDockMedia() *cobra.Command {
 	cmd.Flags().BoolVar(&newConv, "new-conv", false, "强制新建对话")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
 	cmd.Flags().StringVar(&batchSpec, "batch", "", "媒体批量规格 JSON 文件或 '-'（数组或 {items:[...]}）")
-	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 4, "批量并发数")
+	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 4, "批量并发数（默认 4，上限 15）")
 	return cmd
 }
 
@@ -173,9 +173,7 @@ func runMediaBatch(ctx context.Context, eng *dock.Engine, specPath string, maxCo
 	if len(items) == 0 {
 		return fmt.Errorf("媒体 batch 列表不能为空")
 	}
-	if maxConcurrent <= 0 {
-		maxConcurrent = 4
-	}
+	maxConcurrent = dock.ClampMaxConcurrent(maxConcurrent, dock.DefaultBatchMaxConcurrent)
 	results := make([]dock.MediaResult, len(items))
 	sem := make(chan struct{}, maxConcurrent)
 	var wg sync.WaitGroup
@@ -318,7 +316,7 @@ func cmdDockResearch() *cobra.Command {
 	cmd.Flags().StringVar(&topicsFile, "topics-file", "", "每行一个主题的文件")
 	cmd.Flags().StringVar(&outDir, "out-dir", "", "报告输出目录（默认 ./research-output）")
 	cmd.Flags().StringVar(&dir, "dir", "", "工作目录（默认 out-dir）")
-	cmd.Flags().IntVar(&concurrency, "concurrency", 4, "并发数")
+	cmd.Flags().IntVar(&concurrency, "concurrency", 4, "并发数（默认 4，上限 15）")
 	cmd.Flags().StringVar(&model, "model", "", "模型名")
 	cmd.Flags().StringVar(&tool, "tool", "", "工具名")
 	cmd.Flags().StringVar(&notebook, "notebook", "", "Notebook 名称")

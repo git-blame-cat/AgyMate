@@ -15,6 +15,13 @@ import (
 	"time"
 )
 
+var (
+	// globalGatePollInterval is the lock-free polling interval while waiting for a Gemini.app running slot (2-3s).
+	globalGatePollInterval = DefaultGlobalGatePollInterval
+	// taskLimitRetryDelay is the lock-free backoff delay when Gemini.app reports its 15-task limit (5-10s).
+	taskLimitRetryDelay = 6 * time.Second
+)
+
 // Engine is the Pure Go background subagent orchestration runtime for Gemini.app.
 type Engine struct {
 	cfg      EngineConfig
@@ -965,22 +972,93 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	var dispatchEnterTime time.Time
 	renameOK := false
 	renameErr := ""
+	hitTaskLimit := false
+	lastGateLog := time.Time{}
+
+	recordGateWait := func(running, maxRunning int) {
+		msg := fmt.Sprintf("等待 Gemini.app 运行槽位释放（当前 %d/%d）", running, maxRunning)
+		state.Status = "queued"
+		state.AppState = "queued"
+		state.Error = msg
+		saveTaskState(stateFile, state)
+		if lastGateLog.IsZero() || time.Since(lastGateLog) >= 15*time.Second {
+			e.logf("任务 %s：%s", taskID, msg)
+			lastGateLog = time.Now()
+		}
+	}
+	recordTaskLimitBackoff := func(hint string) {
+		msg := fmt.Sprintf("Gemini.app 触发运行任务上限（%d），退避等待槽位释放后重试", GeminiAppMaxRunningTasks)
+		if strings.TrimSpace(hint) != "" {
+			msg = fmt.Sprintf("%s：%s", msg, strings.TrimSpace(hint))
+		}
+		state.Status = "queued"
+		state.AppState = "queued"
+		state.Error = msg
+		saveTaskState(stateFile, state)
+		e.logf("任务 %s：%s", taskID, msg)
+	}
+	sleepBackoff := func(dur time.Duration) bool {
+		if rem := time.Until(dispatchDeadline); rem < dur {
+			dur = rem
+		}
+		if dur <= 0 {
+			return false
+		}
+		return sleepCtx(ctx, dur)
+	}
 
 	if targetConvID != "" {
-		rem := time.Until(dispatchDeadline)
-		lease, locked, lerr := AcquireFairLock(ctx, e.stateDir, "followup-dispatch", LockPriorityLow, rem)
-		if lerr != nil {
-			return e.handlePreStartCancel(stateFile, state, queuedTime, lerr)
-		}
-		if !locked {
-			code = ExitMountOrPoolFailed
-			resp = HelperResponse{OK: false, Code: ExitMountOrPoolFailed, Error: fmt.Sprintf("等待派发锁超时（超过 %s 未拿到会话）", FormatDuration(dispatchTimeout.Seconds()))}
-		} else {
+		for {
+			if ctx.Err() != nil {
+				return e.handlePreStartCancel(stateFile, state, queuedTime, ctx.Err())
+			}
+			// Lock-free global concurrency gate before acquiring followup-dispatch lock.
+			slotOK, runningNow, maxRunning, werr := e.WaitForGlobalRunningSlot(ctx, dispatchDeadline, globalGatePollInterval, recordGateWait)
+			if werr != nil {
+				return e.handlePreStartCancel(stateFile, state, queuedTime, werr)
+			}
+			if !slotOK {
+				hitTaskLimit = true
+				code = ExitMountOrPoolFailed
+				resp = HelperResponse{OK: false, Code: ExitMountOrPoolFailed, TaskLimitReached: true, Error: fmt.Sprintf("等待 Gemini.app 运行槽位释放超时（当前 %d/%d，超过 %s）", runningNow, maxRunning, FormatDuration(dispatchTimeout.Seconds()))}
+				break
+			}
+
+			rem := time.Until(dispatchDeadline)
+			lease, locked, lerr := AcquireFairLock(ctx, e.stateDir, "followup-dispatch", LockPriorityLow, rem)
+			if lerr != nil {
+				return e.handlePreStartCancel(stateFile, state, queuedTime, lerr)
+			}
+			if !locked {
+				code = ExitMountOrPoolFailed
+				resp = HelperResponse{OK: false, Code: ExitMountOrPoolFailed, Error: fmt.Sprintf("等待派发锁超时（超过 %s 未拿到会话）", FormatDuration(dispatchTimeout.Seconds()))}
+				break
+			}
 			dispatchEnterTime = time.Now()
 			pool := e.LoadPool()
 			if ReapDeadPoolLeases(pool) {
 				_ = e.SavePool(pool)
 			}
+			// Re-verify global running count atomically under lock before dispatching.
+			if maxR := GlobalMaxRunningTasks(); e.CountGlobalRunningTasks(pool) >= maxR {
+				runningUnderLock := e.CountGlobalRunningTasks(pool)
+				lease.Release()
+				recordGateWait(runningUnderLock, maxR)
+				if !time.Now().Before(dispatchDeadline) {
+					hitTaskLimit = true
+					code = ExitMountOrPoolFailed
+					resp = HelperResponse{OK: false, Code: ExitMountOrPoolFailed, TaskLimitReached: true, Error: fmt.Sprintf("等待 Gemini.app 运行槽位释放超时（当前 %d/%d，超过 %s）", runningUnderLock, maxR, FormatDuration(dispatchTimeout.Seconds()))}
+					break
+				}
+				if !sleepBackoff(globalGatePollInterval) {
+					if ctx.Err() != nil {
+						return e.handlePreStartCancel(stateFile, state, queuedTime, ctx.Err())
+					}
+					continue
+				}
+				continue
+			}
+
 			if restarted, _ := e.MaybeAutoRestartLocked(ctx, pool, "dispatch"); restarted {
 				pool = e.LoadPool()
 				if ReapDeadPoolLeases(pool) {
@@ -988,6 +1066,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				}
 			}
 			healthy, hCode, hErr, _ := e.CheckConvHealthLocked(ctx, targetConvID, pool)
+			retryTaskLimit := false
 			if !healthy {
 				code = hCode
 				resp = HelperResponse{OK: false, Code: hCode, Error: hErr, ConvID: targetConvID}
@@ -1048,6 +1127,16 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 						if convTitle != "" {
 							renameOK, renameErr = e.renameConversationBestEffort(ctx, targetConvID, convTitle)
 						}
+					} else if IsTaskLimitReachedError(cResp, cResp.Error) {
+						hitTaskLimit = true
+						retryTaskLimit = true
+						code = ExitMountOrPoolFailed
+						resp = cResp
+						resp.OK = false
+						resp.TaskLimitReached = true
+						if resp.Error == "" {
+							resp.Error = fmt.Sprintf("Gemini.app 当前正在运行的任务过多（上限：%d 个）", GeminiAppMaxRunningTasks)
+						}
 					} else {
 						var errF string
 						switch {
@@ -1073,6 +1162,21 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				}
 			}
 			lease.Release()
+
+			if code == 0 && resp.OK {
+				break
+			}
+			if retryTaskLimit && time.Now().Before(dispatchDeadline) {
+				recordTaskLimitBackoff(firstNonEmptyStr(resp.LimitHint, resp.Error))
+				if !sleepBackoff(taskLimitRetryDelay) {
+					if ctx.Err() != nil {
+						return e.handlePreStartCancel(stateFile, state, queuedTime, ctx.Err())
+					}
+					break
+				}
+				continue
+			}
+			break
 		}
 	} else {
 		for {
@@ -1082,6 +1186,18 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			if !time.Now().Before(dispatchDeadline) {
 				code = ExitMountOrPoolFailed
 				resp = HelperResponse{OK: false, Code: ExitMountOrPoolFailed, Error: fmt.Sprintf("派发阶段超时（超过 %s 未拿到会话）", FormatDuration(dispatchTimeout.Seconds()))}
+				break
+			}
+
+			// Lock-free global concurrency gate before acquiring any dispatch lock.
+			slotOK, runningNow, maxRunning, werr := e.WaitForGlobalRunningSlot(ctx, dispatchDeadline, globalGatePollInterval, recordGateWait)
+			if werr != nil {
+				return e.handlePreStartCancel(stateFile, state, queuedTime, werr)
+			}
+			if !slotOK {
+				hitTaskLimit = true
+				code = ExitMountOrPoolFailed
+				resp = HelperResponse{OK: false, Code: ExitMountOrPoolFailed, TaskLimitReached: true, Error: fmt.Sprintf("等待 Gemini.app 运行槽位释放超时（当前 %d/%d，超过 %s）", runningNow, maxRunning, FormatDuration(dispatchTimeout.Seconds()))}
 				break
 			}
 
@@ -1192,7 +1308,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				break
 			}
 
-			// Step 3 (short lock): dispatch with --skip-post-wait and atomically lease conv_id
+			// Step 3 (short lock): atomically re-check global cap, dispatch with --skip-post-wait and lease conv_id
 			lease3, locked3, lerr3 := AcquireFairLock(ctx, e.stateDir, "dispatch", LockPriorityLow, time.Until(dispatchDeadline))
 			if lerr3 != nil {
 				return e.handlePreStartCancel(stateFile, state, queuedTime, lerr3)
@@ -1206,6 +1322,25 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			if ReapDeadPoolLeases(pool3) {
 				_ = e.SavePool(pool3)
 			}
+			if maxR := GlobalMaxRunningTasks(); e.CountGlobalRunningTasks(pool3) >= maxR {
+				runningUnderLock := e.CountGlobalRunningTasks(pool3)
+				lease3.Release()
+				recordGateWait(runningUnderLock, maxR)
+				if !time.Now().Before(dispatchDeadline) {
+					hitTaskLimit = true
+					code = ExitMountOrPoolFailed
+					resp = HelperResponse{OK: false, Code: ExitMountOrPoolFailed, TaskLimitReached: true, Error: fmt.Sprintf("等待 Gemini.app 运行槽位释放超时（当前 %d/%d，超过 %s）", runningUnderLock, maxR, FormatDuration(dispatchTimeout.Seconds()))}
+					break
+				}
+				if !sleepBackoff(globalGatePollInterval) {
+					if ctx.Err() != nil {
+						return e.handlePreStartCancel(stateFile, state, queuedTime, ctx.Err())
+					}
+					continue
+				}
+				continue
+			}
+
 			if !checkedRestartThisIter {
 				if restarted, _ := e.MaybeAutoRestartLocked(ctx, pool3, "dispatch"); restarted {
 					pool3 = e.LoadPool()
@@ -1306,6 +1441,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 							renameOK, renameErr = e.renameConversationBestEffort(ctx, cid, convTitle)
 						}
 					}
+				} else if IsTaskLimitReachedError(resp, resp.Error) {
+					hitTaskLimit = true
+					resp.TaskLimitReached = true
 				} else if code == ExitSendFailed && firstNonEmptyStr(resp.DispatchMode, "reuse") != "new_menu" && redispatchCount < MaxRedispatchNewConv {
 					if badCID := strings.TrimSpace(resp.ConvID); badCID != "" {
 						localExcluded[badCID] = struct{}{}
@@ -1321,6 +1459,24 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			lease3.Release()
 
 			if code == 0 && resp.OK {
+				break
+			}
+			if IsTaskLimitReachedError(resp, resp.Error) {
+				hitTaskLimit = true
+				if time.Now().Before(dispatchDeadline) {
+					recordTaskLimitBackoff(firstNonEmptyStr(resp.LimitHint, resp.Error))
+					if !sleepBackoff(taskLimitRetryDelay) {
+						if ctx.Err() != nil {
+							return e.handlePreStartCancel(stateFile, state, queuedTime, ctx.Err())
+						}
+						break
+					}
+					continue
+				}
+				code = ExitMountOrPoolFailed
+				if resp.Error == "" {
+					resp.Error = fmt.Sprintf("Gemini.app 当前正在运行的任务过多（上限：%d 个），等待超时", GeminiAppMaxRunningTasks)
+				}
 				break
 			}
 			if !time.Now().Before(dispatchDeadline) {
@@ -1369,12 +1525,17 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 		state.RedispatchCount = redispatchCount
 		state.ElapsedSec = &el
 		saveTaskState(stateFile, state)
-		e.RegisterOutcome(taskID, fmt.Sprintf("dispatch-%d", rc))
+		failureKind := fmt.Sprintf("dispatch-%d", rc)
+		if hitTaskLimit || IsTaskLimitReachedError(resp, errMsg) {
+			failureKind = "task-limit-reached"
+		}
+		e.RegisterOutcome(taskID, failureKind)
 		e.emit(Event{Kind: EventTaskFailed, Timestamp: time.Now(), TaskID: taskID, ConvID: targetConvID, Dir: projectDir, Message: errMsg, ExitCode: rc, ElapsedSec: el})
 		return RunResult{ExitCode: rc, TaskID: taskID, ConvID: targetConvID, ResultPath: resultPath, Status: "failed", AppState: "failed", Error: errMsg, ElapsedSec: el, StateFile: stateFile}
 	}
 
 	// Dispatched successfully: enter monitoring loop
+	state.Error = ""
 	startedTime := time.Now()
 	startedTS := float64(startedTime.UnixNano()) / 1e9
 	if dispatchEnterTime.IsZero() {

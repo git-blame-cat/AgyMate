@@ -500,6 +500,7 @@ func (e *Engine) RegisterOutcome(runID, failureKind string) bool {
 		"lost":               true,
 		"continue-exhausted": true,
 		"needs-attention":    true,
+		"task-limit-reached": true,
 	}
 	if !ignored[failureKind] {
 		dup := false

@@ -276,6 +276,8 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 	if err := os.MkdirAll(filepath.Join(runDir, "worktrees"), 0o700); err != nil {
 		return SwarmRunState{}, err
 	}
+	maxConc := ClampMaxConcurrent(plan.MaxConcurrent, DefaultBatchMaxConcurrent)
+	plan.MaxConcurrent = maxConc
 	state := SwarmRunState{
 		RunID:       runID,
 		Goal:        plan.Goal,
@@ -323,10 +325,6 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 	baseRef := strings.TrimSpace(plan.BaseBranch)
 	if baseRef == "" {
 		baseRef = "HEAD"
-	}
-	maxConc := plan.MaxConcurrent
-	if maxConc <= 0 {
-		maxConc = 4
 	}
 
 	for _, wave := range waves {

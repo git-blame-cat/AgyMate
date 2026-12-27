@@ -74,10 +74,7 @@ func BuildResearchBatch(opts ResearchOptions) (BatchSpec, []ResearchItem, error)
 	if st, err := os.Stat(workDir); err != nil || !st.IsDir() {
 		return BatchSpec{}, nil, fmt.Errorf("research 工作目录不存在：%s", workDir)
 	}
-	concurrency := opts.Concurrency
-	if concurrency <= 0 {
-		concurrency = 4
-	}
+	concurrency := ClampMaxConcurrent(opts.Concurrency, DefaultBatchMaxConcurrent)
 	timeoutMin := opts.TimeoutMin
 	if timeoutMin <= 0 {
 		timeoutMin = 20

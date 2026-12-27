@@ -192,6 +192,7 @@ struct JSONResult: Codable {
     var tool_applied: Bool?
     var mode_applied: Bool?
     var rate_limited: Bool?
+    var task_limit_reached: Bool?
     var limit_hint: String?
     var approval_decision: String?
     var approval_card_kind: String?
@@ -2694,6 +2695,68 @@ func detectRateLimitInContent(_ mw: AXUIElement) -> String? {
     return walk(root, depth: 0)
 }
 
+/// 检测 Gemini.app 15 个同时运行任务硬上限提示文案（中英文）。
+func detectTaskLimitNotice(_ rawText: String) -> String? {
+    let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.count <= kRateLimitMaxNoticeLength else { return nil }
+    let zhPhrases = [
+        "当前正在运行的任务过多",
+        "上限：15",
+        "上限:15",
+        "上限: 15",
+        "请等待部分任务完成后再启动新任务",
+    ]
+    for p in zhPhrases {
+        if trimmed.contains(p) {
+            return String(trimmed.prefix(160))
+        }
+    }
+    let lower = trimmed.lowercased()
+    let enPhrases = [
+        "too many running tasks",
+        "limit: 15",
+        "limit:15",
+        "maximum number of running tasks",
+    ]
+    for p in enPhrases {
+        if lower.contains(p) {
+            return String(trimmed.prefix(160))
+        }
+    }
+    return nil
+}
+
+/// 扫描主窗口短提示/横幅/弹窗控件（跳过 AXOutline 与长对话 AXTextArea），检测 15 任务并发上限提示。
+func detectTaskLimitInContent(_ mw: AXUIElement) -> String? {
+    func walk(_ el: AXUIElement, depth: Int) -> String? {
+        let role = axString(el, kAXRoleAttribute)
+        if role == "AXOutline" || role == "AXTextArea" || role == "AXMenu" || role == "AXScrollBar" {
+            return nil
+        }
+        if role == "AXStaticText" || role == "AXHeading" {
+            for attr in [kAXValueAttribute, kAXDescriptionAttribute, kAXTitleAttribute] {
+                if let hit = detectTaskLimitNotice(axString(el, attr)) {
+                    return hit
+                }
+            }
+        } else if role == "AXGroup" || role == "AXSheet" || role == "AXDialog" {
+            for attr in [kAXDescriptionAttribute, kAXTitleAttribute] {
+                if let hit = detectTaskLimitNotice(axString(el, attr)) {
+                    return hit
+                }
+            }
+        }
+        if depth >= 18 { return nil }
+        for c in axChildren(el) {
+            if let hit = walk(c, depth: depth + 1) {
+                return hit
+            }
+        }
+        return nil
+    }
+    return walk(mw, depth: 0)
+}
+
 // 未验证: maxDepth 20 沿用本文件其他 AX 遍历的深度,12-11 起看复用对话认错/漏认再调
 func collectNonSidebarTexts(_ el: AXUIElement, maxDepth: Int = 20, depth: Int = 0, out: inout [String]) {
     if depth > maxDepth { return }
@@ -3795,9 +3858,9 @@ func dismissBackupLimitCardIfPresent(_ axApp: AXUIElement, waitTimeoutSec: Doubl
 
 // MARK: - Background Prompt Input & Send
 
-func inputAndSendPromptBackground(_ axApp: AXUIElement, prompt: String, skipPostWait: Bool = false) -> (ok: Bool, backupSkipped: Bool, error: String?) {
+func inputAndSendPromptBackground(_ axApp: AXUIElement, prompt: String, skipPostWait: Bool = false) -> (ok: Bool, backupSkipped: Bool, error: String?, taskLimitReached: Bool, limitHint: String?) {
     guard let mw = getMainWindow(axApp), let ta = findComposerTextArea(mw) else {
-        return (false, false, "未找到任务输入框(AXTextArea)")
+        return (false, false, "未找到任务输入框(AXTextArea)", false, nil)
     }
 
     var writeOk = false
@@ -3812,7 +3875,7 @@ func inputAndSendPromptBackground(_ axApp: AXUIElement, prompt: String, skipPost
         usleep(150_000)
     }
     if !writeOk {
-        return (false, false, "后台通过 AXValue 向 Gemini 任务输入框写入提示词失败")
+        return (false, false, "后台通过 AXValue 向 Gemini 任务输入框写入提示词失败", false, nil)
     }
 
     let hasSend = waitUntil(timeoutSec: kSendEnableTimeoutSec, intervalMs: 60) {
@@ -3826,7 +3889,10 @@ func inputAndSendPromptBackground(_ axApp: AXUIElement, prompt: String, skipPost
     guard hasSend,
           let w = getMainWindow(axApp),
           let sendBtn = findSendButton(w) else {
-        return (false, false, "未找到可用的发送按钮(send_button)")
+        if let wCheck = getMainWindow(axApp), let limitHint = detectTaskLimitInContent(wCheck) {
+            return (false, false, "Gemini.app 当前正在运行的任务过多（上限：15 个）：\(limitHint)", true, limitHint)
+        }
+        return (false, false, "未找到可用的发送按钮(send_button)", false, nil)
     }
 
     func verifySubmitted(timeout: Double) -> Bool {
@@ -3853,11 +3919,18 @@ func inputAndSendPromptBackground(_ axApp: AXUIElement, prompt: String, skipPost
         if dismissBackupLimitCardIfPresent(axApp, waitTimeoutSec: 0.0) {
             backupSkipped = true
         }
-        _ = verifySubmitted(timeout: kSkipPostWaitQuickVerifySec)
-        return (true, backupSkipped, nil)
+        let submittedQuick = verifySubmitted(timeout: kSkipPostWaitQuickVerifySec)
+        if let wCheck = getMainWindow(axApp), let limitHint = detectTaskLimitInContent(wCheck) {
+            return (false, backupSkipped, "Gemini.app 当前正在运行的任务过多（上限：15 个）：\(limitHint)", true, limitHint)
+        }
+        _ = submittedQuick
+        return (true, backupSkipped, nil, false, nil)
     }
 
     usleep(400_000) // 依据: 等待可能出现的备份提示卡片或一次性引导页渲染; 实测: 无弹窗时直接跳过
+    if let wCheck = getMainWindow(axApp), let limitHint = detectTaskLimitInContent(wCheck) {
+        return (false, backupSkipped, "Gemini.app 当前正在运行的任务过多（上限：15 个）：\(limitHint)", true, limitHint)
+    }
     if dismissBackupLimitCardIfPresent(axApp, waitTimeoutSec: 0.0) {
         backupSkipped = true
     } else if let wOnb = getMainWindow(axApp),
@@ -3876,14 +3949,17 @@ func inputAndSendPromptBackground(_ axApp: AXUIElement, prompt: String, skipPost
     // 这里只把确认等待延长到原来两次的总和；仍未确认时带 MAYBE_SENT 标记报失败，交给上层决定。
     let submitted = verifySubmitted(timeout: kSubmitVerifyHalfTimeoutSec * 2)
 
+    if let wCheck = getMainWindow(axApp), let limitHint = detectTaskLimitInContent(wCheck) {
+        return (false, backupSkipped, "Gemini.app 当前正在运行的任务过多（上限：15 个）：\(limitHint)", true, limitHint)
+    }
     if !submitted {
-        return (false, backupSkipped, "后台点击发送按钮后输入框未清空，任务可能已发出（MAYBE_SENT），为避免重复发送不再重试")
+        return (false, backupSkipped, "后台点击发送按钮后输入框未清空，任务可能已发出（MAYBE_SENT），为避免重复发送不再重试", false, nil)
     }
 
     if !backupSkipped && dismissBackupLimitCardIfPresent(axApp, waitTimeoutSec: kBackupPromptPostDispatchWaitSec) {
         backupSkipped = true
     }
-    return (true, backupSkipped, nil)
+    return (true, backupSkipped, nil, false, nil)
 }
 
 // MARK: - Dump AX Tree
@@ -4900,7 +4976,7 @@ if cmd == "prepare-pool-slot" {
     let initPrompt = "[gapp-pool] 初始化后台复用会话槽位（mount=\(bestRoot)），请只回复 OK，不要修改任何文件。"
     let sent = inputAndSendPromptBackground(axApp, prompt: initPrompt)
     if !sent.ok {
-        emitAndExit(JSONResult(ok: false, code: 14, error: sent.error ?? "初始化槽位发送失败", mount_dir: bestRoot, prev_app: snapshot.prevAppName, desktop_restored: r.restored, gemini_prev_state: snapshot.geminiPrevState, restore_steps: r.steps, restore_sec: r.elapsedSec))
+        emitAndExit(JSONResult(ok: false, code: 14, error: sent.error ?? "初始化槽位发送失败", mount_dir: bestRoot, prev_app: snapshot.prevAppName, desktop_restored: r.restored, gemini_prev_state: snapshot.geminiPrevState, restore_steps: r.steps, restore_sec: r.elapsedSec, task_limit_reached: sent.taskLimitReached ? true : nil, limit_hint: sent.limitHint))
     }
     var newConvId = ""
     _ = waitUntil(timeoutSec: 5.0, intervalMs: 120) {
@@ -5176,6 +5252,8 @@ if cmd == "dispatch" {
                 requested_mode: requestedMode.isEmpty ? nil : requestedMode,
                 tool_applied: toolAppliedChat,
                 mode_applied: modeAppliedChat,
+                task_limit_reached: sent.taskLimitReached ? true : nil,
+                limit_hint: sent.limitHint,
                 notebook_id: matchedNotebookId,
                 gem_name: matchedGemName
             ))
@@ -5397,7 +5475,9 @@ if cmd == "dispatch" {
                 requested_tool: requestedTool.isEmpty ? nil : requestedTool,
                 requested_mode: requestedMode.isEmpty ? nil : requestedMode,
                 tool_applied: toolAppliedNew,
-                mode_applied: modeAppliedNew
+                mode_applied: modeAppliedNew,
+                task_limit_reached: sent.taskLimitReached ? true : nil,
+                limit_hint: sent.limitHint
             ))
         }
         var newCid = ""
@@ -5510,7 +5590,9 @@ if cmd == "dispatch" {
             requested_tool: requestedTool.isEmpty ? nil : requestedTool,
             requested_mode: requestedMode.isEmpty ? nil : requestedMode,
             tool_applied: toolAppliedReuse,
-            mode_applied: modeAppliedReuse
+            mode_applied: modeAppliedReuse,
+            task_limit_reached: sent.taskLimitReached ? true : nil,
+            limit_hint: sent.limitHint
         ))
     }
 
@@ -6866,14 +6948,19 @@ if cmd == "conv-status" {
     if limitHint == nil, isSelected, let wRate = mwNow {
         limitHint = detectRateLimitInContent(wRate)
     }
+    var taskLimitHint = detectTaskLimitNotice(item.desc)
+    if taskLimitHint == nil, isSelected, let wRate = mwNow {
+        taskLimitHint = detectTaskLimitInContent(wRate)
+    }
     let rateLimited = (limitHint != nil)
+    let taskLimitReached = (taskLimitHint != nil)
     let tRestore0 = CFAbsoluteTimeGetCurrent()
     let scrollAfter = restoreSidebarScrollPosition(axApp, scrollBefore: search.scrollBefore, didScroll: search.scrolled)
     let restoreMs = round((CFAbsoluteTimeGetCurrent() - tRestore0) * 10000.0) / 10.0
     emitAndExit(JSONResult(
         ok: true,
         code: 0,
-        message: rateLimited ? "会话触发配额或速率限制" : (needsAttention ? "会话需要注意(等待确认)" : (inProgress ? "会话进行中" : "会话已停止")),
+        message: taskLimitReached ? "Gemini.app 已达同时运行任务上限(15)" : (rateLimited ? "会话触发配额或速率限制" : (needsAttention ? "会话需要注意(等待确认)" : (inProgress ? "会话进行中" : "会话已停止"))),
         gemini_running: true,
         conv_id: convId,
         conv_found: true,
@@ -6893,7 +6980,8 @@ if cmd == "conv-status" {
             "restore_scroll_ms": restoreMs,
         ],
         rate_limited: rateLimited,
-        limit_hint: limitHint
+        task_limit_reached: taskLimitReached ? true : nil,
+        limit_hint: limitHint ?? taskLimitHint
     ))
 }
 
@@ -7234,7 +7322,9 @@ if cmd == "continue-conv" {
             requested_tool: requestedTool.isEmpty ? nil : requestedTool,
             requested_mode: requestedMode.isEmpty ? nil : requestedMode,
             tool_applied: toolAppliedCont,
-            mode_applied: modeAppliedCont
+            mode_applied: modeAppliedCont,
+            task_limit_reached: sent.taskLimitReached ? true : nil,
+            limit_hint: sent.limitHint
         ))
     }
 

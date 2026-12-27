@@ -73,17 +73,116 @@ func ReapDeadPoolLeases(pool *PoolState) bool {
 	return changed
 }
 
-// HasBusyPoolConvs returns true when any conversation is leased by an alive process.
-func HasBusyPoolConvs(pool *PoolState) bool {
+// CountBusyPoolConvs returns the number of conversations currently leased by alive processes.
+func CountBusyPoolConvs(pool *PoolState) int {
 	if pool == nil {
-		return false
+		return 0
 	}
+	count := 0
 	for _, entry := range pool.Conversations {
 		if entry != nil && entry.Status == "busy" && PIDAlive(entry.BusyPID) {
-			return true
+			count++
 		}
 	}
-	return false
+	return count
+}
+
+// HasBusyPoolConvs returns true when any conversation is leased by an alive process.
+func HasBusyPoolConvs(pool *PoolState) bool {
+	return CountBusyPoolConvs(pool) > 0
+}
+
+// CountGlobalRunningTasks counts alive busy slots in conv_pool.json and reconciles
+// any alive "running" tasks in tasks/*.json without double-counting by conv_id or task_id.
+func (e *Engine) CountGlobalRunningTasks(pool *PoolState) int {
+	if pool == nil {
+		pool = e.LoadPool()
+		ReapDeadPoolLeases(pool)
+	}
+	seenConv := map[string]struct{}{}
+	seenTask := map[string]struct{}{}
+	count := 0
+	for cid, entry := range pool.Conversations {
+		if entry == nil || entry.Status != "busy" || !PIDAlive(entry.BusyPID) {
+			continue
+		}
+		count++
+		if c := strings.TrimSpace(cid); c != "" {
+			seenConv[c] = struct{}{}
+		}
+		if tid := strings.TrimSpace(entry.TaskID); tid != "" {
+			seenTask[tid] = struct{}{}
+		}
+	}
+	for _, st := range e.ListAllTasks() {
+		if st.Status != "running" || !PIDAlive(st.PID) {
+			continue
+		}
+		if tid := strings.TrimSpace(st.TaskID); tid != "" {
+			if _, ok := seenTask[tid]; ok {
+				continue
+			}
+			seenTask[tid] = struct{}{}
+		}
+		if cid := strings.TrimSpace(st.ConvID); cid != "" {
+			if _, ok := seenConv[cid]; ok {
+				continue
+			}
+			seenConv[cid] = struct{}{}
+		}
+		count++
+	}
+	return count
+}
+
+// DefaultGlobalGatePollInterval is the lock-free polling interval while waiting for a Gemini.app running slot.
+const DefaultGlobalGatePollInterval = 2500 * time.Millisecond
+
+// WaitForGlobalRunningSlot polls lock-free until the global running task count drops below
+// GlobalMaxRunningTasks(), or until ctx is cancelled or deadline is reached.
+// It never holds dispatch.lock while sleeping so high-priority conv-status/stop/cancel remain responsive.
+func (e *Engine) WaitForGlobalRunningSlot(
+	ctx context.Context,
+	deadline time.Time,
+	pollInterval time.Duration,
+	onWait func(running, maxRunning int),
+) (bool, int, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if pollInterval <= 0 {
+		pollInterval = DefaultGlobalGatePollInterval
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, 0, GlobalMaxRunningTasks(), err
+		}
+		maxRunning := GlobalMaxRunningTasks()
+		pool := e.LoadPool()
+		ReapDeadPoolLeases(pool)
+		running := e.CountGlobalRunningTasks(pool)
+		if running < maxRunning {
+			return true, running, maxRunning, nil
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return false, running, maxRunning, nil
+		}
+		if onWait != nil {
+			onWait(running, maxRunning)
+		}
+		waitDur := pollInterval
+		if !deadline.IsZero() {
+			if rem := time.Until(deadline); rem < waitDur {
+				waitDur = rem
+			}
+		}
+		if waitDur <= 0 {
+			return false, running, maxRunning, nil
+		}
+		if !sleepCtx(ctx, waitDur) {
+			return false, running, maxRunning, ctx.Err()
+		}
+	}
 }
 
 // PruneIdlePoolEntries keeps at most limit idle slots per canonical mount_dir.

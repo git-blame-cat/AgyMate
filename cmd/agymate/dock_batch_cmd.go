@@ -240,7 +240,7 @@ func cmdDockBatch() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&specPath, "spec", "", "batch JSON 规格文件路径或 '-'（标准输入）")
-	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 0, "最大并发任务数（默认 4）")
+	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 0, "最大并发任务数（默认 4，上限 15）")
 	cmd.Flags().BoolVar(&watch, "watch", false, "启动后阻塞等待整批任务结束")
 	cmd.Flags().BoolVar(&local, "local", false, "在本进程运行（不经过 Hub；进程退出会中断调度）")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")

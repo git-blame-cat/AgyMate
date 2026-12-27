@@ -51,7 +51,7 @@ func advancedMCPTools() []map[string]any {
 					"topics":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"out_dir":     map[string]any{"type": "string"},
 					"dir":         map[string]any{"type": "string"},
-					"concurrency": map[string]any{"type": "number", "default": 4},
+					"concurrency": map[string]any{"type": "number", "default": 4, "description": "并发数（默认 4，上限 15）"},
 					"timeout_min": map[string]any{"type": "number", "default": 30},
 				},
 				"required": []string{"topics"},

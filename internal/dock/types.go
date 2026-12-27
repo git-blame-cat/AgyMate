@@ -6,7 +6,55 @@
 // ax_helper.swift are adapted from GeminiDock (MIT License, see NOTICE).
 package dock
 
-import "time"
+import (
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// GeminiAppMaxRunningTasks is the empirical hard concurrency ceiling enforced by
+// macOS /Applications/Gemini.app ("当前正在运行的任务过多（上限：15 个）").
+const GeminiAppMaxRunningTasks = 15
+
+// EnvDockMaxRunning overrides the global running-task gate ceiling (clamped to 1..15).
+const EnvDockMaxRunning = "AGYMATE_DOCK_MAX_RUNNING"
+
+// GlobalMaxRunningTasks returns the active global running-task cap for Gemini.app.
+// Defaults to GeminiAppMaxRunningTasks (15) and honors AGYMATE_DOCK_MAX_RUNNING,
+// always clamped within [1, GeminiAppMaxRunningTasks].
+func GlobalMaxRunningTasks() int {
+	raw := strings.TrimSpace(os.Getenv(EnvDockMaxRunning))
+	if raw == "" {
+		return GeminiAppMaxRunningTasks
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return GeminiAppMaxRunningTasks
+	}
+	if v < 1 {
+		return 1
+	}
+	if v > GeminiAppMaxRunningTasks {
+		return GeminiAppMaxRunningTasks
+	}
+	return v
+}
+
+// ClampMaxConcurrent normalizes a requested concurrency value using defaultVal
+// when n <= 0, and clamps the result to [1, GeminiAppMaxRunningTasks].
+func ClampMaxConcurrent(n, defaultVal int) int {
+	if n <= 0 {
+		n = defaultVal
+	}
+	if n <= 0 {
+		n = 1
+	}
+	if n > GeminiAppMaxRunningTasks {
+		return GeminiAppMaxRunningTasks
+	}
+	return n
+}
 
 // Standard exit codes compatible with GeminiDock CLI conventions.
 const (
@@ -152,6 +200,57 @@ type HelperResponse struct {
 	BlockedCount          int                `json:"blocked_count,omitempty"`
 	Approvals             []map[string]any   `json:"approvals,omitempty"`
 	AvailableModels       []string           `json:"available_models,omitempty"`
+	RateLimited           bool               `json:"rate_limited,omitempty"`
+	TaskLimitReached      bool               `json:"task_limit_reached,omitempty"`
+	LimitHint             string             `json:"limit_hint,omitempty"`
+}
+
+// IsTaskLimitReachedError reports whether a helper response or error string indicates
+// macOS Gemini.app rejected starting a new task due to its 15 running-tasks hard cap.
+func IsTaskLimitReachedError(resp HelperResponse, errText string) bool {
+	if resp.TaskLimitReached {
+		return true
+	}
+	candidates := []string{resp.Error, resp.Message, resp.LimitHint, errText}
+	for _, raw := range candidates {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if matchTaskLimitText(s) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchTaskLimitText(s string) bool {
+	zhKeywords := []string{
+		"当前正在运行的任务过多",
+		"上限：15",
+		"上限:15",
+		"上限: 15",
+		"请等待部分任务完成后再启动新任务",
+	}
+	for _, kw := range zhKeywords {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	lower := strings.ToLower(s)
+	enKeywords := []string{
+		"too many running tasks",
+		"limit: 15",
+		"limit:15",
+		"maximum number of running tasks",
+		"task_limit_reached",
+	}
+	for _, kw := range enKeywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // PoolEntry stores lease and reuse metadata for one Gemini.app Task conversation.

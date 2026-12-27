@@ -158,13 +158,7 @@ func (m *Manager) StartBatch(ctx context.Context, spec BatchSpec) (BatchManifest
 			return BatchManifest{}, fmt.Errorf("检测到 %d 个遗留 Python 任务仍在运行；等它们结束，或显式传 allow_legacy/--allow-legacy 后再启动原生 batch", legacy.ActiveCount)
 		}
 	}
-	maxConcurrent := spec.MaxConcurrent
-	if maxConcurrent <= 0 {
-		maxConcurrent = DefaultBatchMaxConcurrent
-	}
-	if maxConcurrent > 32 {
-		maxConcurrent = 32
-	}
+	maxConcurrent := ClampMaxConcurrent(spec.MaxConcurrent, DefaultBatchMaxConcurrent)
 
 	validated := make([]BatchTaskSpec, 0, len(spec.Tasks))
 	for idx, item := range spec.Tasks {

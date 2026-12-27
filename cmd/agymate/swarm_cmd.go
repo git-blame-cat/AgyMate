@@ -142,7 +142,7 @@ func cmdSwarmRun() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&runID, "run-id", "", "指定 run ID（默认时间戳）")
 	cmd.Flags().StringVar(&projectRoot, "project-root", "", "覆盖 plan.project_root")
-	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 0, "覆盖并发上限")
+	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 0, "覆盖并发上限（上限 15）")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只生成状态，不派发")
 	cmd.Flags().BoolVar(&resume, "resume", false, "跳过已完成节点")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
@@ -284,7 +284,7 @@ func cmdSwarmResume() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&projectRoot, "project-root", "", "目标仓库根目录")
-	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 0, "覆盖并发上限")
+	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 0, "覆盖并发上限（上限 15）")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
 	return cmd
 }
