@@ -8835,9 +8835,9 @@ if cmd == "delete-conv" {
     var skippedBusyIds: [String] = []
     var failedIds: [String] = []
 
-    // 单次全量预扫（requestedIds.count > 1）：避免多个 missing ID 各自触发 O(N * 25) 重复滚动
+    // 单次全量预扫：连续 2 步无新增 ID 即早停，避免 missing ID 触发 25 屏无意义滚动
     var presentSet: Set<String>? = nil
-    if requestedIds.count > 1 {
+    if !requestedIds.isEmpty {
         var seenIds = Set(listSidebarConversations(mwReady).map { $0.id })
         var scanInterrupted = false
         if !requestedSet.isSubset(of: seenIds), let origPos = origScrollPos {
@@ -8857,6 +8857,7 @@ if cmd == "delete-conv" {
                     topPos += kSidebarScrollStep
                 }
             }
+            var noNewStreak = 0
             for target in targets {
                 guard let wNow = getMainWindow(axApp) else {
                     scanInterrupted = true
@@ -8869,11 +8870,20 @@ if cmd == "delete-conv" {
                     scanInterrupted = true
                     break
                 }
+                let beforeCount = seenIds.count
                 for item in listSidebarConversations(wAfter) {
                     seenIds.insert(item.id)
                 }
                 if requestedSet.isSubset(of: seenIds) {
                     break
+                }
+                if seenIds.count == beforeCount {
+                    noNewStreak += 1
+                    if noNewStreak >= 2 {
+                        break
+                    }
+                } else {
+                    noNewStreak = 0
                 }
             }
         }
