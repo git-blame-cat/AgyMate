@@ -203,6 +203,12 @@ type HelperResponse struct {
 	RateLimited           bool               `json:"rate_limited,omitempty"`
 	TaskLimitReached      bool               `json:"task_limit_reached,omitempty"`
 	LimitHint             string             `json:"limit_hint,omitempty"`
+	DryRun                bool               `json:"dry_run,omitempty"`
+	Matched               []string           `json:"matched,omitempty"`
+	Missing               []string           `json:"missing,omitempty"`
+	Deleted               []string           `json:"deleted,omitempty"`
+	SkippedBusy           []string           `json:"skipped_busy,omitempty"`
+	Failed                []string           `json:"failed,omitempty"`
 }
 
 // IsTaskLimitReachedError reports whether a helper response or error string indicates

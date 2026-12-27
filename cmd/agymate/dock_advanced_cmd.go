@@ -24,7 +24,7 @@ func cmdDockChat() *cobra.Command {
 		model, tool, notebook, gem                 string
 		attachments                                []string
 		timeoutMin                                 float64
-		newConv, asJSON                            bool
+		newConv, ephemeral, asJSON                 bool
 	)
 	cmd := &cobra.Command{
 		Use:   "chat",
@@ -37,7 +37,7 @@ func cmdDockChat() *cobra.Command {
 			res := eng.RunChat(ctx, dock.ChatOptions{
 				Dir: dir, BriefPath: briefPath, BriefText: text, OutPath: outPath,
 				Model: model, Tool: tool, Notebook: notebook, Gem: gem,
-				Attachments: attachments, TimeoutMin: timeoutMin, NewConv: newConv,
+				Attachments: attachments, TimeoutMin: timeoutMin, NewConv: newConv, Ephemeral: ephemeral,
 			})
 			if asJSON {
 				printJSON(res)
@@ -68,6 +68,7 @@ func cmdDockChat() *cobra.Command {
 	cmd.Flags().StringArrayVar(&attachments, "attach", nil, "附件路径（可重复）")
 	cmd.Flags().Float64Var(&timeoutMin, "timeout", 15, "等待超时（分钟）")
 	cmd.Flags().BoolVar(&newConv, "new-conv", false, "强制新建对话")
+	cmd.Flags().BoolVar(&ephemeral, "ephemeral", false, "成功后自动删除该次新建的 Gemini.app 侧栏会话")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
 	return cmd
 }
@@ -78,7 +79,7 @@ func cmdDockMedia() *cobra.Command {
 		model, tool, notebook, gem        string
 		attachments                       []string
 		timeoutMin                        float64
-		newConv, asJSON                   bool
+		newConv, ephemeral, asJSON        bool
 		batchSpec                         string
 		maxConcurrent                     int
 	)
@@ -90,12 +91,12 @@ func cmdDockMedia() *cobra.Command {
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 			if strings.TrimSpace(batchSpec) != "" {
-				return runMediaBatch(ctx, eng, batchSpec, maxConcurrent, kind, outDir, asJSON)
+				return runMediaBatch(ctx, eng, batchSpec, maxConcurrent, kind, outDir, ephemeral, asJSON)
 			}
 			res := eng.RunMedia(ctx, dock.MediaOptions{
 				Kind: kind, Prompt: prompt, OutDir: outDir, Dir: dir, Aspect: aspect,
 				Model: model, Tool: tool, Notebook: notebook, Gem: gem,
-				Attachments: attachments, TimeoutMin: timeoutMin, NewConv: newConv,
+				Attachments: attachments, TimeoutMin: timeoutMin, NewConv: newConv, Ephemeral: ephemeral,
 			})
 			if asJSON {
 				printJSON(res)
@@ -125,6 +126,7 @@ func cmdDockMedia() *cobra.Command {
 	cmd.Flags().StringArrayVar(&attachments, "attach", nil, "参考图/参考文件（可重复）")
 	cmd.Flags().Float64Var(&timeoutMin, "timeout", 15, "等待超时（分钟）")
 	cmd.Flags().BoolVar(&newConv, "new-conv", false, "强制新建对话")
+	cmd.Flags().BoolVar(&ephemeral, "ephemeral", false, "成功后自动删除该次新建的 Gemini.app 侧栏会话")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
 	cmd.Flags().StringVar(&batchSpec, "batch", "", "媒体批量规格 JSON 文件或 '-'（数组或 {items:[...]}）")
 	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 4, "批量并发数（默认 4，上限 15）")
@@ -144,9 +146,10 @@ type mediaBatchItem struct {
 	Attachments []string `json:"attach,omitempty"`
 	Timeout     float64  `json:"timeout,omitempty"`
 	NewConv     bool     `json:"new_conv,omitempty"`
+	Ephemeral   bool     `json:"ephemeral,omitempty"`
 }
 
-func runMediaBatch(ctx context.Context, eng *dock.Engine, specPath string, maxConcurrent int, defaultKind, defaultOutDir string, asJSON bool) error {
+func runMediaBatch(ctx context.Context, eng *dock.Engine, specPath string, maxConcurrent int, defaultKind, defaultOutDir string, defaultEphemeral, asJSON bool) error {
 	raw, baseDir, err := readBatchSpec(specPath)
 	if err != nil {
 		return err
@@ -205,6 +208,7 @@ func runMediaBatch(ctx context.Context, eng *dock.Engine, specPath string, maxCo
 				Kind: it.Kind, Prompt: it.Prompt, OutDir: it.OutDir, Dir: it.Dir,
 				Aspect: it.Aspect, Model: it.Model, Tool: it.Tool, Notebook: it.Notebook,
 				Gem: it.Gem, Attachments: it.Attachments, TimeoutMin: timeout, NewConv: it.NewConv,
+				Ephemeral: it.Ephemeral || defaultEphemeral,
 			})
 		}(i)
 	}
@@ -372,15 +376,18 @@ func cmdDockGC() *cobra.Command {
 	var (
 		maxAgeHours int
 		keep        int
+		sidebar     bool
 		dryRun      bool
 		asJSON      bool
 	)
 	cmd := &cobra.Command{
 		Use:   "gc",
-		Short: "清理原生 Dock 状态目录的旧任务/batch/日志",
+		Short: "清理原生 Dock 状态目录的旧任务/batch/日志（可选同时清理侧栏受管会话）",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			eng := newDockEngineFromConfig(loadCfg())
-			res, err := eng.GC(dock.GCOptions{MaxAgeHours: maxAgeHours, Keep: keep, DryRun: dryRun})
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			res, err := eng.GCContext(ctx, dock.GCOptions{MaxAgeHours: maxAgeHours, Keep: keep, Sidebar: sidebar, DryRun: dryRun})
 			if err != nil {
 				return err
 			}
@@ -391,12 +398,35 @@ func cmdDockGC() *cobra.Command {
 				for _, f := range res.RemovedFiles {
 					fmt.Printf("  - %s\n", f)
 				}
+				if res.SidebarEnabled {
+					for _, cid := range res.SidebarDeleted {
+						fmt.Printf("  [sidebar deleted] %s\n", cid)
+					}
+					for _, cid := range res.SidebarMissing {
+						fmt.Printf("  [sidebar missing] %s\n", cid)
+					}
+					for _, cid := range res.SidebarSkippedBusy {
+						fmt.Printf("  [sidebar busy] %s\n", cid)
+					}
+					for _, cid := range res.SidebarFailed {
+						fmt.Printf("  [sidebar failed] %s\n", cid)
+					}
+					if res.DryRun {
+						for _, cid := range res.SidebarCandidates {
+							fmt.Printf("  [sidebar candidate] %s\n", cid)
+						}
+					}
+					if res.SidebarError != "" {
+						fmt.Printf("  [sidebar error] %s\n", res.SidebarError)
+					}
+				}
 			}
 			return nil
 		},
 	}
 	cmd.Flags().IntVar(&maxAgeHours, "max-age-hours", 72, "超过多少小时的历史记录可清理")
 	cmd.Flags().IntVar(&keep, "keep", 50, "至少保留最近多少条")
+	cmd.Flags().BoolVar(&sidebar, "sidebar", false, "同时清理 Gemini.app 侧边栏超龄受管会话")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只预览不删除")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
 	return cmd

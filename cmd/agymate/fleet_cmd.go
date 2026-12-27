@@ -47,12 +47,13 @@ func cmdFleet() *cobra.Command {
 	}
 
 	var maxAgeHours, keep int
+	var sidebar bool
 	gcCmd := &cobra.Command{
 		Use:   "gc",
-		Short: "清理原生 Dock 旧任务/batch/日志",
+		Short: "清理原生 Dock 旧任务/batch/日志（可选同时清理侧栏受管会话）",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			mgr := newDockManagerFromConfig(loadCfg())
-			res, err := mgr.Engine().GC(dock.GCOptions{MaxAgeHours: maxAgeHours, Keep: keep, DryRun: dryRun})
+			res, err := mgr.Engine().GCContext(context.Background(), dock.GCOptions{MaxAgeHours: maxAgeHours, Keep: keep, Sidebar: sidebar, DryRun: dryRun})
 			if asJSON {
 				printJSON(map[string]any{"ok": err == nil, "result": res, "error": errString(err)})
 			} else if err == nil {
@@ -63,6 +64,7 @@ func cmdFleet() *cobra.Command {
 	}
 	gcCmd.Flags().IntVar(&maxAgeHours, "max-age-hours", 6, "清理早于多少小时的记录")
 	gcCmd.Flags().IntVar(&keep, "keep", 15, "最少保留最近多少条")
+	gcCmd.Flags().BoolVar(&sidebar, "sidebar", false, "同时清理 Gemini.app 侧边栏超龄受管会话")
 
 	var recipe string
 	nightshiftCmd := &cobra.Command{

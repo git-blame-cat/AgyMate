@@ -165,6 +165,7 @@ func (s *Server) handleGeminiDockGC(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		MaxAgeHours *int `json:"maxAgeHours"`
 		Keep        *int `json:"keep"`
+		Sidebar     bool `json:"sidebar"`
 		DryRun      bool `json:"dryRun"`
 	}
 	if err := decodeOptionalJSON(r, &req); err != nil {
@@ -183,7 +184,7 @@ func (s *Server) handleGeminiDockGC(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "maxAgeHours and keep must be >= 0")
 		return
 	}
-	res, err := s.dockMgr.Engine().GC(dock.GCOptions{MaxAgeHours: maxAgeHours, Keep: keep, DryRun: req.DryRun})
+	res, err := s.dockMgr.Engine().GCContext(r.Context(), dock.GCOptions{MaxAgeHours: maxAgeHours, Keep: keep, Sidebar: req.Sidebar, DryRun: req.DryRun})
 	s.broadcast("dock")
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})

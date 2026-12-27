@@ -383,6 +383,15 @@ func (e *Engine) PreparePool(ctx context.Context, dir string, count int) (int, [
 					LastUsedTS: float64(time.Now().UnixNano()) / 1e9,
 				}
 				_ = e.SavePool(pool)
+				nowISO := time.Now().Format("2006-01-02T15:04:05")
+				_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+					ConvID:     cid,
+					Dir:        mountDir,
+					Mode:       "pool",
+					CreatedAt:  nowISO,
+					FinishedAt: nowISO,
+					Status:     "done",
+				})
 			}
 			lease.Release()
 			created = append(created, PreparePoolResult{
@@ -1584,6 +1593,34 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	state.RestoreSec = resp.RestoreSec
 	touchAliveFile(taskDir, startedTime)
 	saveTaskState(stateFile, state)
+	ledgerStartedAt := state.StartedAt
+	_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+		ConvID:    activeConvID,
+		TaskID:    taskID,
+		Dir:       projectDir,
+		Mode:      firstNonEmptyStr(opts.Mode, "task"),
+		CreatedAt: ledgerStartedAt,
+		Status:    "running",
+		Model:     firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
+	})
+	defer func() {
+		if activeConvID != "" && isTerminalTaskStatus(state.Status) {
+			fin := state.FinishedAt
+			if fin == "" {
+				fin = time.Now().Format("2006-01-02T15:04:05")
+			}
+			_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+				ConvID:     activeConvID,
+				TaskID:     taskID,
+				Dir:        projectDir,
+				Mode:       firstNonEmptyStr(opts.Mode, "task"),
+				CreatedAt:  ledgerStartedAt,
+				FinishedAt: fin,
+				Status:     state.Status,
+				Model:      firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
+			})
+		}
+	}()
 
 	e.emit(Event{
 		Kind:       EventTaskStarted,
@@ -2132,6 +2169,27 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 										state.AppState = "working"
 										state.AppCheckedAt = time.Now().Format("2006-01-02T15:04:05")
 										saveTaskState(stateFile, state)
+										nowRedispatchISO := time.Now().Format("2006-01-02T15:04:05")
+										_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+											ConvID:     oldCID,
+											TaskID:     taskID,
+											Dir:        projectDir,
+											Mode:       firstNonEmptyStr(opts.Mode, "task"),
+											CreatedAt:  ledgerStartedAt,
+											FinishedAt: nowRedispatchISO,
+											Status:     "failed",
+											Model:      firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
+										})
+										ledgerStartedAt = nowRedispatchISO
+										_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+											ConvID:    activeConvID,
+											TaskID:    taskID,
+											Dir:       projectDir,
+											Mode:      firstNonEmptyStr(opts.Mode, "task"),
+											CreatedAt: ledgerStartedAt,
+											Status:    "running",
+											Model:     firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
+										})
 										lastContinueCheck = float64(time.Now().UnixNano()) / 1e9
 										e.logf("任务 %s 在会话 %s 连续 %d 次续跑失败，已改开新对话 %s 重派。", taskID, oldCID, MaxContinueSendFails, activeConvID)
 									} else {

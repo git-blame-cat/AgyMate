@@ -21,6 +21,7 @@ func advancedMCPTools() []map[string]any {
 					"tool":        map[string]any{"type": "string", "description": "工具名"},
 					"attachments": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"timeout_min": map[string]any{"type": "number", "default": 15},
+					"ephemeral":   map[string]any{"type": "boolean", "default": false, "description": "成功后自动删除该次新建的 Gemini.app 侧栏会话"},
 				},
 				"required": []string{"prompt"},
 			},
@@ -38,6 +39,7 @@ func advancedMCPTools() []map[string]any {
 					"model":       map[string]any{"type": "string"},
 					"tool":        map[string]any{"type": "string"},
 					"timeout_min": map[string]any{"type": "number", "default": 15},
+					"ephemeral":   map[string]any{"type": "boolean", "default": false, "description": "成功后自动删除该次新建的 Gemini.app 侧栏会话"},
 				},
 				"required": []string{"kind", "prompt"},
 			},
@@ -59,12 +61,13 @@ func advancedMCPTools() []map[string]any {
 		},
 		{
 			"name":        "gc",
-			"description": "清理原生 Dock 旧任务/batch/日志。",
+			"description": "清理原生 Dock 旧任务/batch/日志，可选同时清理超龄侧栏受管会话。",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"max_age_hours": map[string]any{"type": "number", "default": 72},
 					"keep":          map[string]any{"type": "number", "default": 50},
+					"sidebar":       map[string]any{"type": "boolean", "default": false, "description": "同时清理 Gemini.app 侧边栏超龄受管会话"},
 					"dry_run":       map[string]any{"type": "boolean", "default": false},
 				},
 			},
@@ -156,6 +159,7 @@ func (s *MCPServer) callAdvancedTool(ctx context.Context, name string, args map[
 			Model: mcpStr(args, "model"), Tool: mcpStr(args, "tool"),
 			Attachments: mcpStrings(args, "attachments"),
 			TimeoutMin:  mcpFloat(args, "timeout_min", 15),
+			Ephemeral:   mcpBool(args, "ephemeral"),
 		})
 		return mcpJSONResult(res, res.ExitCode != 0), true
 	case "media":
@@ -164,6 +168,7 @@ func (s *MCPServer) callAdvancedTool(ctx context.Context, name string, args map[
 			OutDir: mcpStr(args, "out_dir"), Dir: mcpStr(args, "dir"),
 			Model: mcpStr(args, "model"), Tool: mcpStr(args, "tool"),
 			TimeoutMin: mcpFloat(args, "timeout_min", 15),
+			Ephemeral:  mcpBool(args, "ephemeral"),
 		})
 		return mcpJSONResult(res, res.ExitCode != 0), true
 	case "research":
@@ -183,9 +188,10 @@ func (s *MCPServer) callAdvancedTool(ctx context.Context, name string, args map[
 		}
 		return mcpJSONResult(final, false), true
 	case "gc":
-		res, err := s.engine.GC(GCOptions{
+		res, err := s.engine.GCContext(ctx, GCOptions{
 			MaxAgeHours: int(mcpFloat(args, "max_age_hours", 72)),
 			Keep:        int(mcpFloat(args, "keep", 50)),
+			Sidebar:     mcpBool(args, "sidebar"),
 			DryRun:      mcpBool(args, "dry_run"),
 		})
 		if err != nil {

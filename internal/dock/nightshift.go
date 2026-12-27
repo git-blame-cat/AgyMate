@@ -21,7 +21,7 @@ type NightshiftRecipe struct {
 
 // NightshiftRecipes is the native recipe catalog.
 var NightshiftRecipes = []NightshiftRecipe{
-	{Name: "sidebar-gc", Title: "Sidebar / State GC", Description: "清理原生 Dock 旧任务、batch 与日志", Schedule: "每 4 小时"},
+	{Name: "sidebar-gc", Title: "Sidebar / State GC", Description: "清理原生 Dock 旧任务、batch、日志与超龄侧栏受管会话", Schedule: "每 4 小时"},
 	{Name: "dotbox-audit", Title: "DotBox Tidy Audit", Description: "执行 dotbox tidy 并输出仓库卫生日报", Schedule: "每日 03:30"},
 	{Name: "vault-digest", Title: "Vault Digest", Description: "汇总 voice/feishu/wechat vault 近期变更", Schedule: "每日 07:00"},
 	{Name: "repo-night-review", Title: "Repo Night Review", Description: "跑 git 状态 + Chat 对抗审阅近期提交", Schedule: "每日 02:30"},
@@ -69,7 +69,7 @@ func (m *Manager) RunNightshift(ctx context.Context, opts NightshiftOptions) (Ni
 
 	switch recipe {
 	case "sidebar-gc":
-		gc, err := eng.GC(GCOptions{MaxAgeHours: 6, Keep: 15, DryRun: opts.DryRun})
+		gc, err := eng.GCContext(ctx, GCOptions{MaxAgeHours: 6, Keep: 15, Sidebar: true, DryRun: opts.DryRun})
 		if err != nil {
 			return finishNightshift(res, start, "", "", err)
 		}

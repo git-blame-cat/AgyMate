@@ -30,15 +30,17 @@ type ChatOptions struct {
 	Attachments []string
 	TimeoutMin  float64
 	NewConv     bool
+	Ephemeral   bool
 }
 
 // ChatResult is the outcome of RunChat.
 type ChatResult struct {
-	ExitCode  int    `json:"exitCode"`
-	ConvID    string `json:"convId,omitempty"`
-	ReplyText string `json:"replyText,omitempty"`
-	OutPath   string `json:"outPath,omitempty"`
-	Error     string `json:"error,omitempty"`
+	ExitCode    int    `json:"exitCode"`
+	ConvID      string `json:"convId,omitempty"`
+	ReplyText   string `json:"replyText,omitempty"`
+	OutPath     string `json:"outPath,omitempty"`
+	ConvDeleted bool   `json:"convDeleted,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 // RunChat dispatches a lightweight chat prompt, waits for completion, and reads
@@ -98,12 +100,43 @@ func (e *Engine) RunChat(ctx context.Context, opts ChatOptions) ChatResult {
 	if convID == "" {
 		return ChatResult{ExitCode: ExitSendFailed, Error: "chat 派发未返回 conv_id"}
 	}
+	createdAt := time.Now().Format("2006-01-02T15:04:05")
+	_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+		ConvID:    convID,
+		Dir:       dir,
+		Mode:      "chat",
+		CreatedAt: createdAt,
+		Status:    "running",
+		Model:     opts.Model,
+	})
+	recordChatTerminal := func(res ChatResult) ChatResult {
+		st := "failed"
+		if res.ExitCode == ExitOK {
+			st = "done"
+		}
+		_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+			ConvID:     convID,
+			Dir:        dir,
+			Mode:       "chat",
+			CreatedAt:  createdAt,
+			FinishedAt: time.Now().Format("2006-01-02T15:04:05"),
+			Status:     st,
+			Model:      opts.Model,
+		})
+		if opts.Ephemeral && targetConv == "" && res.ExitCode == ExitOK && convID != "" {
+			delRes, delErr := e.DeleteConversations(ctx, []string{convID}, false)
+			if delErr == nil && (containsStr(delRes.Deleted, convID) || containsStr(delRes.Missing, convID)) {
+				res.ConvDeleted = true
+			}
+		}
+		return res
+	}
 
 	for time.Now().Before(deadline) {
 		stCode, st := e.RunHelperJSON(ctx, []string{"conv-status", "--conv-id", convID}, e.helperConvStatusTimeout())
 		if stCode == 0 && st.OK && st.ConvFound {
 			if st.NeedsAttention {
-				return ChatResult{ExitCode: ExitNeedsAttention, ConvID: convID, Error: "会话需要人工确认"}
+				return recordChatTerminal(ChatResult{ExitCode: ExitNeedsAttention, ConvID: convID, Error: "会话需要人工确认"})
 			}
 			if !st.InProgress {
 				break
@@ -111,17 +144,17 @@ func (e *Engine) RunChat(ctx context.Context, opts ChatOptions) ChatResult {
 		}
 		select {
 		case <-ctx.Done():
-			return ChatResult{ExitCode: ExitInterrupted, ConvID: convID, Error: ctx.Err().Error()}
+			return recordChatTerminal(ChatResult{ExitCode: ExitInterrupted, ConvID: convID, Error: ctx.Err().Error()})
 		case <-time.After(DefaultPollSec * time.Second):
 		}
 	}
 	if time.Now().After(deadline) {
-		return ChatResult{ExitCode: ExitTimeout, ConvID: convID, Error: fmt.Sprintf("chat 等待超时（%.0f 分钟）", timeoutMin)}
+		return recordChatTerminal(ChatResult{ExitCode: ExitTimeout, ConvID: convID, Error: fmt.Sprintf("chat 等待超时（%.0f 分钟）", timeoutMin)})
 	}
 
 	rc, rr := e.RunHelperJSON(ctx, []string{"read-conv-reply", "--conv-id", convID}, e.helperCallTimeout())
 	if rc != 0 || !rr.OK {
-		return ChatResult{ExitCode: firstNonZero(rc, ExitHelperError), ConvID: convID, Error: firstNonEmptyStr(rr.Error, "读取会话回复失败")}
+		return recordChatTerminal(ChatResult{ExitCode: firstNonZero(rc, ExitHelperError), ConvID: convID, Error: firstNonEmptyStr(rr.Error, "读取会话回复失败")})
 	}
 	reply := strings.TrimSpace(rr.ReplyText)
 	res := ChatResult{ExitCode: ExitOK, ConvID: convID, ReplyText: reply}
@@ -130,16 +163,16 @@ func (e *Engine) RunChat(ctx context.Context, opts ChatOptions) ChatResult {
 		if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
 			res.ExitCode = ExitBadArgs
 			res.Error = err.Error()
-			return res
+			return recordChatTerminal(res)
 		}
 		if err := AtomicWriteFile(out, []byte(reply+"\n"), 0o600); err != nil {
 			res.ExitCode = ExitBadArgs
 			res.Error = err.Error()
-			return res
+			return recordChatTerminal(res)
 		}
 		res.OutPath = out
 	}
-	return res
+	return recordChatTerminal(res)
 }
 
 // MediaOptions configures one native media-generation task.
@@ -156,15 +189,17 @@ type MediaOptions struct {
 	Attachments []string
 	TimeoutMin  float64
 	NewConv     bool
+	Ephemeral   bool
 }
 
 // MediaResult is the outcome of RunMedia.
 type MediaResult struct {
-	ExitCode int      `json:"exitCode"`
-	ConvID   string   `json:"convId,omitempty"`
-	OutDir   string   `json:"outDir,omitempty"`
-	Files    []string `json:"files"`
-	Error    string   `json:"error,omitempty"`
+	ExitCode    int      `json:"exitCode"`
+	ConvID      string   `json:"convId,omitempty"`
+	OutDir      string   `json:"outDir,omitempty"`
+	Files       []string `json:"files"`
+	ConvDeleted bool     `json:"convDeleted,omitempty"`
+	Error       string   `json:"error,omitempty"`
 }
 
 // RunMedia dispatches a Gemini.app media mode, waits for completion, and
@@ -225,12 +260,43 @@ func (e *Engine) RunMedia(ctx context.Context, opts MediaOptions) MediaResult {
 	if convID == "" {
 		return MediaResult{ExitCode: ExitSendFailed, Error: "media 派发未返回 conv_id"}
 	}
+	createdAt := time.Now().Format("2006-01-02T15:04:05")
+	_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+		ConvID:    convID,
+		Dir:       firstNonEmptyStr(dir, outDir),
+		Mode:      "media",
+		CreatedAt: createdAt,
+		Status:    "running",
+		Model:     opts.Model,
+	})
+	recordMediaTerminal := func(res MediaResult) MediaResult {
+		st := "failed"
+		if res.ExitCode == ExitOK {
+			st = "done"
+		}
+		_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+			ConvID:     convID,
+			Dir:        firstNonEmptyStr(dir, outDir),
+			Mode:       "media",
+			CreatedAt:  createdAt,
+			FinishedAt: time.Now().Format("2006-01-02T15:04:05"),
+			Status:     st,
+			Model:      opts.Model,
+		})
+		if opts.Ephemeral && res.ExitCode == ExitOK && len(res.Files) > 0 && convID != "" {
+			delRes, delErr := e.DeleteConversations(ctx, []string{convID}, false)
+			if delErr == nil && (containsStr(delRes.Deleted, convID) || containsStr(delRes.Missing, convID)) {
+				res.ConvDeleted = true
+			}
+		}
+		return res
+	}
 
 	for time.Now().Before(deadline) {
 		stCode, st := e.RunHelperJSON(ctx, []string{"conv-status", "--conv-id", convID}, e.helperConvStatusTimeout())
 		if stCode == 0 && st.OK && st.ConvFound {
 			if st.NeedsAttention {
-				return MediaResult{ExitCode: ExitNeedsAttention, ConvID: convID, Error: "媒体生成需要人工确认"}
+				return recordMediaTerminal(MediaResult{ExitCode: ExitNeedsAttention, ConvID: convID, Error: "媒体生成需要人工确认"})
 			}
 			if !st.InProgress {
 				break
@@ -238,20 +304,20 @@ func (e *Engine) RunMedia(ctx context.Context, opts MediaOptions) MediaResult {
 		}
 		select {
 		case <-ctx.Done():
-			return MediaResult{ExitCode: ExitInterrupted, ConvID: convID, Error: ctx.Err().Error()}
+			return recordMediaTerminal(MediaResult{ExitCode: ExitInterrupted, ConvID: convID, Error: ctx.Err().Error()})
 		case <-time.After(DefaultPollSec * time.Second):
 		}
 	}
 	if time.Now().After(deadline) {
-		return MediaResult{ExitCode: ExitTimeout, ConvID: convID, Error: fmt.Sprintf("media 等待超时（%.0f 分钟）", timeoutMin)}
+		return recordMediaTerminal(MediaResult{ExitCode: ExitTimeout, ConvID: convID, Error: fmt.Sprintf("media 等待超时（%.0f 分钟）", timeoutMin)})
 	}
 
 	dc, dr := e.RunHelperJSON(ctx, []string{"download-conv-media", "--conv-id", convID, "--out-dir", outDir}, e.helperCallTimeout())
 	files := append([]string(nil), dr.DownloadedFiles...)
 	if dc != 0 || (!dr.OK && len(files) == 0) {
-		return MediaResult{ExitCode: firstNonZero(dc, ExitHelperError), ConvID: convID, OutDir: outDir, Files: files, Error: firstNonEmptyStr(dr.Error, "下载媒体失败")}
+		return recordMediaTerminal(MediaResult{ExitCode: firstNonZero(dc, ExitHelperError), ConvID: convID, OutDir: outDir, Files: files, Error: firstNonEmptyStr(dr.Error, "下载媒体失败")})
 	}
-	return MediaResult{ExitCode: ExitOK, ConvID: convID, OutDir: outDir, Files: files}
+	return recordMediaTerminal(MediaResult{ExitCode: ExitOK, ConvID: convID, OutDir: outDir, Files: files})
 }
 
 // RunHelperRawJSON runs an arbitrary helper command and returns its decoded JSON object.
@@ -381,6 +447,15 @@ func errorsAs(err error, target any) bool {
 	case **exec.ExitError:
 		if e, ok := err.(*exec.ExitError); ok {
 			*t = e
+			return true
+		}
+	}
+	return false
+}
+
+func containsStr(slice []string, target string) bool {
+	for _, item := range slice {
+		if item == target {
 			return true
 		}
 	}
