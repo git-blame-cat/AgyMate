@@ -842,11 +842,13 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	if err := os.WriteFile(briefDst, briefContent, 0o600); err != nil {
 		return RunResult{ExitCode: ExitBadArgs, Status: "failed", Error: fmt.Sprintf("写入任务书副本失败：%v", err)}
 	}
+	_ = EnrichBriefWithRouting(briefDst, opts.Profile)
 
+	promptRouting := PromptRoutingForProfile(opts.Profile)
 	targetConvID := strings.TrimSpace(opts.ConvID)
-	prompt := BuildPrompt(projectDir, mountDir, taskID)
+	prompt := BuildPromptWithOptions(projectDir, mountDir, taskID, promptRouting)
 	if targetConvID != "" {
-		prompt = BuildFollowupPrompt(projectDir, mountDir, taskID)
+		prompt = BuildFollowupPromptWithOptions(projectDir, mountDir, taskID, promptRouting)
 	}
 
 	requestedModelTier := DetectBriefModelTier(briefDst)
@@ -1525,7 +1527,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 								e.logf("警告：任务 %s 移除末尾 DONE 失败（%v），跳过追问并降级为 partial 交回。", taskID, serr)
 							} else {
 								qualityFollowupCount++
-								qPrompt := BuildQualityFollowupPrompt(projectDir, actualMount, taskID, qIssues, qualityFollowupCount)
+								qPrompt := BuildQualityFollowupPromptWithOptions(projectDir, actualMount, taskID, qIssues, qualityFollowupCount, promptRouting)
 								qCode, qData := e.ContinueConvLocked(ctx, activeConvID, actualMount, qPrompt)
 								state.QualityFollowups = qualityFollowupCount
 								state.QualityIssues = qIssues
@@ -1610,7 +1612,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 					if steerMsg == "" {
 						_ = os.Rename(pending, consumed)
 					} else {
-						steerPrompt := BuildSteerPrompt(projectDir, actualMount, taskID, steerMsg)
+						steerPrompt := BuildSteerPromptWithOptions(projectDir, actualMount, taskID, steerMsg, promptRouting)
 						if okS, errS, _ := e.SteerConvLocked(ctx, activeConvID, actualMount, steerPrompt); okS {
 							_ = os.Rename(pending, consumed)
 							steeredCount++
@@ -1895,7 +1897,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 					if noProgressContinueCount < MaxContinueCount && continueCount < maxTotalContinue {
 						state.AppState = "stopped_retrying"
 						saveTaskState(stateFile, state)
-						contPrompt := BuildContinuePrompt(projectDir, actualMount, taskID)
+						contPrompt := BuildContinuePromptWithOptions(projectDir, actualMount, taskID, promptRouting)
 						cCode, cData := e.ContinueConvLocked(ctx, activeConvID, actualMount, contPrompt)
 						if cData.BackupSkipped {
 							state.BackupSkipped = true

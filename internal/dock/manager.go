@@ -404,7 +404,7 @@ func (m *Manager) SteerTask(ctx context.Context, taskID, convID, message string)
 	if cid == "" {
 		return fmt.Errorf("任务尚未分配会话 ID")
 	}
-	prompt := BuildSteerPrompt(targetTask.Dir, targetTask.MountDir, targetTask.TaskID, message)
+	prompt := BuildSteerPromptWithOptions(targetTask.Dir, targetTask.MountDir, targetTask.TaskID, message, PromptRoutingForProfile(targetTask.Profile))
 	ok, errMsg, _ := eng.SteerConvLocked(ctx, cid, targetTask.MountDir, prompt)
 	if !ok {
 		return fmt.Errorf("%s", errMsg)

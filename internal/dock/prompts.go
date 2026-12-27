@@ -38,15 +38,26 @@ func sectionRegex(sec string) *regexp.Regexp {
 
 // BuildPrompt generates the isolated new-task handoff opening prompt for Gemini.app.
 func BuildPrompt(projectDir, mountDir, taskID string) string {
+	return BuildPromptWithOptions(projectDir, mountDir, taskID, PromptRoutingForProfile(""))
+}
+
+// BuildPromptWithOptions generates the opening prompt with explicit tool-routing options.
+func BuildPromptWithOptions(projectDir, mountDir, taskID string, opts PromptRoutingOptions) string {
 	projCanon := CanonicalPath(projectDir)
 	mountCanon := projCanon
 	if strings.TrimSpace(mountDir) != "" {
 		mountCanon = CanonicalPath(mountDir)
 	}
+	hint := ""
+	if opts.CloudVM {
+		hint = cloudVMPromptHint
+	} else if opts.PreferLocalMCP {
+		hint = BuildLocalMCPPromptHint()
+	}
 	if mountCanon == projCanon {
 		return fmt.Sprintf(
-			"读 .gemini-task/%s/brief.md 照做（工作目录 %s），分批写同目录 result.md，每做完一项追加，全部做完最后一行写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）",
-			taskID, projCanon,
+			"读 .gemini-task/%s/brief.md 照做（工作目录 %s），分批写同目录 result.md，每做完一项追加，全部做完最后一行写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）%s",
+			taskID, projCanon, hint,
 		)
 	}
 	relDir, err := filepath.Rel(mountCanon, projCanon)
@@ -56,40 +67,62 @@ func BuildPrompt(projectDir, mountDir, taskID string) string {
 	relDir = filepath.ToSlash(relDir)
 	relTask := relDir + "/.gemini-task/" + taskID
 	return fmt.Sprintf(
-		"项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。读 %s/brief.md 照做，分批写同目录 %s/result.md，每做完一项追加，全部做完最后一行写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）",
-		relDir, projCanon, relTask, relTask,
+		"项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。读 %s/brief.md 照做，分批写同目录 %s/result.md，每做完一项追加，全部做完最后一行写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）%s",
+		relDir, projCanon, relTask, relTask, hint,
 	)
 }
 
 // BuildContinuePrompt generates the same-conversation auto-resume prompt when Gemini pauses early.
 func BuildContinuePrompt(projectDir, mountDir, taskID string) string {
+	return BuildContinuePromptWithOptions(projectDir, mountDir, taskID, PromptRoutingForProfile(""))
+}
+
+// BuildContinuePromptWithOptions generates the auto-resume prompt with explicit tool-routing options.
+func BuildContinuePromptWithOptions(projectDir, mountDir, taskID string, opts PromptRoutingOptions) string {
 	projCanon := CanonicalPath(projectDir)
 	mountCanon := projCanon
 	if strings.TrimSpace(mountDir) != "" {
 		mountCanon = CanonicalPath(mountDir)
 	}
+	reminder := ""
+	if opts.CloudVM {
+		reminder = cloudVMReminderHint
+	} else if opts.PreferLocalMCP {
+		reminder = BuildLocalMCPReminderHint()
+	}
 	if mountCanon == projCanon {
-		return fmt.Sprintf("继续按 .gemini-task/%s/brief.md 做完剩下的项，接着往 result.md 追加，全部做完最后一行写 DONE。", taskID)
+		return fmt.Sprintf("继续按 .gemini-task/%s/brief.md 做完剩下的项，接着往 result.md 追加，全部做完最后一行写 DONE。%s", taskID, reminder)
 	}
 	relDir, err := filepath.Rel(mountCanon, projCanon)
 	if err != nil || strings.HasPrefix(relDir, "..") {
 		relDir = projCanon
 	}
 	relTask := filepath.ToSlash(relDir) + "/.gemini-task/" + taskID
-	return fmt.Sprintf("继续按 %s/brief.md 做完剩下的项，接着往 %s/result.md 追加，全部做完最后一行写 DONE。", relTask, relTask)
+	return fmt.Sprintf("继续按 %s/brief.md 做完剩下的项，接着往 %s/result.md 追加，全部做完最后一行写 DONE。%s", relTask, relTask, reminder)
 }
 
 // BuildFollowupPrompt generates a followup prompt preserving existing conversation context.
 func BuildFollowupPrompt(projectDir, mountDir, taskID string) string {
+	return BuildFollowupPromptWithOptions(projectDir, mountDir, taskID, PromptRoutingForProfile(""))
+}
+
+// BuildFollowupPromptWithOptions generates a followup prompt with explicit tool-routing options.
+func BuildFollowupPromptWithOptions(projectDir, mountDir, taskID string, opts PromptRoutingOptions) string {
 	projCanon := CanonicalPath(projectDir)
 	mountCanon := projCanon
 	if strings.TrimSpace(mountDir) != "" {
 		mountCanon = CanonicalPath(mountDir)
 	}
+	hint := ""
+	if opts.CloudVM {
+		hint = cloudVMPromptHint
+	} else if opts.PreferLocalMCP {
+		hint = BuildLocalMCPPromptHint()
+	}
 	if mountCanon == projCanon {
 		return fmt.Sprintf(
-			"【追问】沿用本对话上下文，读 .gemini-task/%s/brief.md 照做（工作目录 %s），把本次追问的结果分批写进新的 .gemini-task/%s/result.md，全部做完最后一行单独写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。",
-			taskID, projCanon, taskID,
+			"【追问】沿用本对话上下文，读 .gemini-task/%s/brief.md 照做（工作目录 %s），把本次追问的结果分批写进新的 .gemini-task/%s/result.md，全部做完最后一行单独写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。%s",
+			taskID, projCanon, taskID, hint,
 		)
 	}
 	relDir, err := filepath.Rel(mountCanon, projCanon)
@@ -99,17 +132,28 @@ func BuildFollowupPrompt(projectDir, mountDir, taskID string) string {
 	relDir = filepath.ToSlash(relDir)
 	relTask := relDir + "/.gemini-task/" + taskID
 	return fmt.Sprintf(
-		"【追问】沿用本对话上下文，项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。读 %s/brief.md 照做，把本次追问的结果分批写进新的 %s/result.md，全部做完最后一行单独写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。",
-		relDir, projCanon, relTask, relTask,
+		"【追问】沿用本对话上下文，项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。读 %s/brief.md 照做，把本次追问的结果分批写进新的 %s/result.md，全部做完最后一行单独写 DONE；回合要结束前先写当前进度（未全部完成不要写 DONE）。%s",
+		relDir, projCanon, relTask, relTask, hint,
 	)
 }
 
 // BuildSteerPrompt generates a mid-flight redirection prompt.
 func BuildSteerPrompt(projectDir, mountDir, taskID, steerMsg string) string {
+	return BuildSteerPromptWithOptions(projectDir, mountDir, taskID, steerMsg, PromptRoutingForProfile(""))
+}
+
+// BuildSteerPromptWithOptions generates a mid-flight redirection prompt with explicit tool-routing options.
+func BuildSteerPromptWithOptions(projectDir, mountDir, taskID, steerMsg string, opts PromptRoutingOptions) string {
 	projCanon := CanonicalPath(projectDir)
 	mountCanon := projCanon
 	if strings.TrimSpace(mountDir) != "" {
 		mountCanon = CanonicalPath(mountDir)
+	}
+	reminder := ""
+	if opts.CloudVM {
+		reminder = cloudVMReminderHint
+	} else if opts.PreferLocalMCP {
+		reminder = BuildLocalMCPReminderHint()
 	}
 	resultAbs := filepath.Join(projCanon, ".gemini-task", taskID, "result.md")
 	relResult := fmt.Sprintf(".gemini-task/%s/result.md", taskID)
@@ -119,17 +163,28 @@ func BuildSteerPrompt(projectDir, mountDir, taskID, steerMsg string) string {
 		}
 	}
 	return fmt.Sprintf(
-		"停下手上的,改做:\n%s\n\n请按新指令继续执行，把最终结果写进 %s（绝对路径 %s），全部做完最后一行单独写 DONE。",
-		strings.TrimSpace(steerMsg), relResult, resultAbs,
+		"停下手上的,改做:\n%s\n\n请按新指令继续执行，把最终结果写进 %s（绝对路径 %s），全部做完最后一行单独写 DONE。%s",
+		strings.TrimSpace(steerMsg), relResult, resultAbs, reminder,
 	)
 }
 
 // BuildQualityFollowupPrompt creates a targeted quality-gate remediation prompt.
 func BuildQualityFollowupPrompt(projectDir, mountDir, taskID string, issues []string, roundIdx int) string {
+	return BuildQualityFollowupPromptWithOptions(projectDir, mountDir, taskID, issues, roundIdx, PromptRoutingForProfile(""))
+}
+
+// BuildQualityFollowupPromptWithOptions creates a quality-gate remediation prompt with explicit routing options.
+func BuildQualityFollowupPromptWithOptions(projectDir, mountDir, taskID string, issues []string, roundIdx int, opts PromptRoutingOptions) string {
 	projCanon := CanonicalPath(projectDir)
 	mountCanon := projCanon
 	if strings.TrimSpace(mountDir) != "" {
 		mountCanon = CanonicalPath(mountDir)
+	}
+	reminder := ""
+	if opts.CloudVM {
+		reminder = cloudVMReminderHint
+	} else if opts.PreferLocalMCP {
+		reminder = BuildLocalMCPReminderHint()
 	}
 	relResult := fmt.Sprintf(".gemini-task/%s/result.md", taskID)
 	if mountCanon != projCanon {
@@ -138,8 +193,8 @@ func BuildQualityFollowupPrompt(projectDir, mountDir, taskID string, issues []st
 		}
 	}
 	return fmt.Sprintf(
-		"【交回自检未过·第 %d/%d 轮追问】请对照 brief.md 修复以下缺失项：%s。请更新 %s（首行必须为「状态: ok|partial|blocked」，含「结果 / 改动 / 验证 / 没做完 / 要我接手」五段），补全后最后一行单独写 DONE。",
-		roundIdx, MaxQualityFollowups, strings.Join(issues, "；"), relResult,
+		"【交回自检未过·第 %d/%d 轮追问】请对照 brief.md 修复以下缺失项：%s。请更新 %s（首行必须为「状态: ok|partial|blocked」，含「结果 / 改动 / 验证 / 没做完 / 要我接手」五段），补全后最后一行单独写 DONE。%s",
+		roundIdx, MaxQualityFollowups, strings.Join(issues, "；"), relResult, reminder,
 	)
 }
 

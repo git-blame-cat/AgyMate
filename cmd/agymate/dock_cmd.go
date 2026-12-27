@@ -124,8 +124,8 @@ func cmdDockRun() *cobra.Command {
 					timeoutMin = dock.DefaultTimeoutMin
 				}
 			}
-			if compatTier != "" || compatProfile != "" || compatLockNeon || compatNoFallback {
-				fmt.Fprintln(os.Stderr, "提示：--tier/--profile/--lock-neon/--no-fallback 仅记录；模型选择请用 --model。")
+			if compatTier != "" || compatLockNeon || compatNoFallback {
+				fmt.Fprintln(os.Stderr, "提示：--tier/--lock-neon/--no-fallback 仅记录；模型选择请用 --model。")
 			}
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
@@ -243,7 +243,7 @@ func cmdDockRun() *cobra.Command {
 	cmd.Flags().BoolVar(&allowFolderMenu, "allow-folder-menu", false, "无空闲槽位时允许短暂弹文件夹菜单建槽")
 	cmd.Flags().BoolVar(&allowOpenPanel, "allow-open-panel", false, "未连目录时允许回退系统文件选择框")
 	cmd.Flags().StringVar(&compatTier, "tier", "", "兼容 GeminiDock：请求档位（记录，不自动切换）")
-	cmd.Flags().StringVar(&compatProfile, "profile", "", "兼容 GeminiDock：能力 Profile（记录）")
+	cmd.Flags().StringVar(&compatProfile, "profile", "", "能力 Profile（code|research|ops|colab|creative|cloud-vm，控制工具路由与引导）")
 	cmd.Flags().StringVar(&model, "model", "", "模型名（透传 helper --model）")
 	cmd.Flags().StringVar(&mode, "mode", "", "task / chat / research / image / video / music")
 	cmd.Flags().StringVar(&tool, "tool", "", "工具名（deep_research / canvas / image / video / music 等）")
