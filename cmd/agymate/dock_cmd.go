@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -38,45 +40,107 @@ func cmdDock() *cobra.Command {
 	}
 
 	root.AddCommand(
+		// 核心高频命令（agymate dock --help 首屏可见）
 		cmdDockRun(),
-		cmdDockFollowup(),
 		cmdDockStatus(),
 		cmdDockCheck(),
-		cmdDockBuildHelper(),
-		cmdDockPreparePool(),
-		cmdDockPoolStatus(),
-		cmdDockPoolFree(),
-		cmdDockResolveMount(),
-		cmdDockConnectFolder(),
-		cmdDockSetupRoots(),
-		cmdDockStop(),
-		cmdDockSteer(),
-		cmdDockResume(),
-		cmdDockConvHealth(),
-		cmdDockConvActivity(),
-		cmdDockRenameConv(),
-		cmdDockReadModel(),
 		cmdDockBatch(),
 		cmdDockWatch(),
+		cmdDockPeek(),
+		cmdDockSteer(),
 		cmdDockCancel(),
-		cmdDockBatches(),
-		cmdDockDismissBackup(),
-		cmdDockDump(),
-		cmdDockMCP(),
-		cmdDockShellMCP(),
-		cmdDockInstallShellMCP(),
-		cmdDockPrintMCPConfig(),
-		cmdDockInstallShim(),
+		cmdDockGC(),
+		cmdDockPerf(),
 		cmdDockChat(),
 		cmdDockMedia(),
 		cmdDockResearch(),
-		cmdDockList(),
-		cmdDockGC(),
+		cmdDockInstallShim(),
+		cmdDockInstallShellMCP(),
 		cmdDockGuardian(),
-		cmdDockPeek(),
-		cmdDockPerf(),
+		cmdDockMCP(),
+		cmdDockShellMCP(),
+		cmdDockDebug(),
+
+		// 底层调试与运维命令（默认隐藏，保持 100% 向后兼容，可通过 agymate dock debug 查阅）
+		hideDockCmd(cmdDockDump()),
+		hideDockCmd(cmdDockDismissBackup()),
+		hideDockCmd(cmdDockConvActivity()),
+		hideDockCmd(cmdDockConvHealth()),
+		hideDockCmd(cmdDockPreparePool()),
+		hideDockCmd(cmdDockPoolFree()),
+		hideDockCmd(cmdDockPoolStatus()),
+		hideDockCmd(cmdDockSetupRoots()),
+		hideDockCmd(cmdDockConnectFolder()),
+		hideDockCmd(cmdDockBuildHelper()),
+		hideDockCmd(cmdDockRenameConv()),
+		hideDockCmd(cmdDockReadModel()),
+		hideDockCmd(cmdDockPrintMCPConfig()),
+		hideDockCmd(cmdDockFollowup()),
+		hideDockCmd(cmdDockStop()),
+		hideDockCmd(cmdDockResume()),
+		hideDockCmd(cmdDockBatches()),
+		hideDockCmd(cmdDockList()),
+		hideDockCmd(cmdDockResolveMount()),
 	)
 	return root
+}
+
+func hideDockCmd(cmd *cobra.Command) *cobra.Command {
+	cmd.Hidden = true
+	return cmd
+}
+
+func cmdDockDebug() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "debug",
+		Short: "只读展示所有已隐藏的底层调试与运维子命令",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			parent := cmd.Parent()
+			if parent == nil {
+				return nil
+			}
+			type hiddenEntry struct {
+				Name    string   `json:"name"`
+				Aliases []string `json:"aliases,omitempty"`
+				Short   string   `json:"short"`
+			}
+			var items []hiddenEntry
+			for _, sub := range parent.Commands() {
+				if !sub.Hidden {
+					continue
+				}
+				items = append(items, hiddenEntry{
+					Name:    sub.Name(),
+					Aliases: sub.Aliases,
+					Short:   sub.Short,
+				})
+			}
+			sort.Slice(items, func(i, j int) bool {
+				return items[i].Name < items[j].Name
+			})
+			out := cmd.OutOrStdout()
+			if asJSON {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(items)
+			}
+			fmt.Fprintf(out, "底层调试与运维命令（共 %d 条，均可直接运行）：\n\n", len(items))
+			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+			for _, it := range items {
+				name := it.Name
+				if len(it.Aliases) > 0 {
+					name += " (" + strings.Join(it.Aliases, ", ") + ")"
+				}
+				fmt.Fprintf(tw, "  agymate dock %s\t%s\n", name, it.Short)
+			}
+			_ = tw.Flush()
+			fmt.Fprintln(out, "\n提示：上述命令在 `agymate dock --help` 中默认折叠以保持首屏精简，全部脚本与自动化调用 100% 向后兼容。")
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 格式输出隐藏命令列表")
+	return cmd
 }
 
 func cmdDockRun() *cobra.Command {
@@ -995,8 +1059,9 @@ func cmdDockReadModel() *cobra.Command {
 
 func cmdDockDismissBackup() *cobra.Command {
 	return &cobra.Command{
-		Use:   "dismiss-backup-prompt",
-		Short: "后台检查并点击 Gemini.app 备份上限提示卡片的「继续」",
+		Use:     "dismiss-backup-prompt",
+		Aliases: []string{"dismiss-backup"},
+		Short:   "后台检查并点击 Gemini.app 备份上限提示卡片的「继续」",
 		Run: func(_ *cobra.Command, _ []string) {
 			eng := newDockEngineFromConfig(loadCfg())
 			_, resp := eng.DismissBackupPrompt(context.Background(), false)

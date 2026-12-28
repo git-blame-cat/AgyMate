@@ -47,6 +47,7 @@ func buildRootCmd() *cobra.Command {
 	}
 
 	root.AddCommand(
+		cmdInit(),
 		cmdSetup(),
 		cmdUninstall(),
 		cmdConfig(),
