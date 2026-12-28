@@ -5,6 +5,7 @@
   const {
     $,
     esc,
+    shellQuote,
     activeLocale,
     isEnglishUI,
     fmtTokens,
@@ -218,7 +219,7 @@ function renderColabRadar(colab) {
 }
 
 // ---- 视图 2：账单与趋势 ----
-let telReqSeq = 0;
+NS.telReqSeq = NS.telReqSeq || 0;
 
 function buildUpdaterCardHtml(mode) {
   const u = getState().updater;
@@ -349,7 +350,7 @@ function buildUpdaterCardHtml(mode) {
 
 
 function renderDockRadar(dockSnap, accounts, fleetSnap) {
-  syncDockNavBadge(dockSnap);
+  if (typeof NS.syncDockNavBadge === 'function') NS.syncDockNavBadge(dockSnap);
   const host = $('dock-radar-host');
   if (!host) return;
   const fl = fleetSnap || getState().fleet || null;

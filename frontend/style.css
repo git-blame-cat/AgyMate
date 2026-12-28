@@ -3318,8 +3318,10 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
   .modal .dialog,
   .pop,
   .tip-pop,
+  .status,
   .status.lift,
   .settings-pane,
+  .chart-pop,
   .text,
   .icon,
   .qf-trigger,
@@ -3329,6 +3331,30 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
     transition-duration: 120ms !important;
     animation-duration: 120ms !important;
   }
+  /* TONE-MOT-004：减弱动效下彻底禁止旋转与空间位移过渡，仅保留瞬切或透明度渐变 */
+  .nav-more-chev,
+  .field .chev,
+  .acct-slots-fold .fold-chev,
+  .doc-item > summary::after,
+  .segs .thumb {
+    transition-duration: 0ms !important;
+    transition-property: none !important;
+  }
+  .switch i {
+    transition-property: background-color, box-shadow !important;
+  }
+  .sidebar {
+    transition-property: border-color !important;
+  }
+  .text,
+  .icon,
+  .qf-trigger,
+  .sidebar-create-btn {
+    transition-property: background-color, border-color, color, box-shadow, opacity !important;
+  }
+  .hm-dot {
+    transition-property: opacity !important;
+  }
   .text:active,
   .icon:active,
   .qf-trigger:active,
@@ -3336,9 +3362,21 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
   .switch:active i {
     transform: none !important;
   }
+  .status,
+  .status.lift {
+    animation-name: fade-in !important;
+    transition-property: opacity !important;
+    left: 0 !important;
+    right: 0 !important;
+    margin-inline: auto !important;
+    width: fit-content !important;
+    transform: none !important;
+  }
   .modal .dialog,
   .pop,
-  .tip-pop {
+  .tip-pop,
+  .chart-pop,
+  .settings-pane {
     animation-name: fade-in !important;
     transform: none !important;
   }

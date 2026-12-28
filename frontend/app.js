@@ -77,6 +77,7 @@
   const NS = (window.__agymate = window.__agymate || {});
   NS.state = state;
   NS.renderFp = renderFp;
+  NS.telReqSeq = NS.telReqSeq || 0;
   const {
     activeLocale,
     isEnglishUI,
@@ -1510,7 +1511,7 @@
   }
 
   async function loadTelemetry() {
-    const seq = ++telReqSeq;
+    const seq = ++NS.telReqSeq;
     try {
       const qsParams = new URLSearchParams({
         preset: state.preset,
@@ -1526,14 +1527,14 @@
         api('/api/telemetry?' + qsStr),
         api('/api/telemetry/heatmap?' + new URLSearchParams({ instance: state.telInst, mode: state.mode, weeks: '26' }).toString()).catch(() => null),
       ]);
-      if (seq !== telReqSeq) return;
+      if (seq !== NS.telReqSeq) return;
       state.telemetry = res;
       if (hm && hm.ok) state.heatmap = hm;
       if (res.pricing) state.usdToCny = res.pricing.usdToCny || state.usdToCny;
       renderTelemetry();
       syncSegThumb($('telemetry-presets'), true);
     } catch (e) {
-      if (seq === telReqSeq) showStatus('加载账单失败：' + humanizeError(e), 'err');
+      if (seq === NS.telReqSeq) showStatus('加载账单失败：' + humanizeError(e), 'err');
     }
   }
 
@@ -2343,6 +2344,7 @@
       badge.hidden = true;
     }
   }
+  NS.syncDockNavBadge = syncDockNavBadge;
 
   function renderOverviewFleet() {
     // 概览页已将子代理舰队关键指标收口至单行 dock-radar-host，完整遥测与控制面保留在「子代理」视图，确保首屏聚焦账号与配额。
@@ -5283,7 +5285,7 @@
 
     // ---- Colab 云算力工作台事件 ----
     $('btn-colab-wb-check')?.addEventListener('click', () => loadColabWorkbench(true));
-    $('btn-colab-wb-login')?.addEventListener('click', (e) => openColabLoginPicker(e.currentTarget));
+    $('btn-colab-wb-login')?.addEventListener('click', (e) => openColabBindPop(e.currentTarget));
     $('btn-colab-vm-start')?.addEventListener('click', () => openColabStartModal());
     $('btn-colab-wb-nuke')?.addEventListener('click', () => {
       openConfirmModal({
