@@ -140,11 +140,13 @@ func LegacyLaunchdPlistPath(homeDir string) string {
 
 // SystemdUnitPath returns the Linux user systemd unit path (~/.config/systemd/user/agymate.service).
 func SystemdUnitPath(homeDir string) string {
-	cfgHome := os.Getenv("XDG_CONFIG_HOME")
-	if cfgHome == "" {
-		cfgHome = filepath.Join(homeDir, ".config")
+	trimmedHome := strings.TrimSpace(homeDir)
+	if trimmedHome == "" || sameResolvedPath(trimmedHome, realUserHome()) {
+		if cfgHome := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); cfgHome != "" {
+			return filepath.Join(cfgHome, "systemd", "user", SystemdUnitName)
+		}
 	}
-	return filepath.Join(cfgHome, "systemd", "user", SystemdUnitName)
+	return filepath.Join(homeDir, ".config", "systemd", "user", SystemdUnitName)
 }
 
 // RenderLaunchdPlist renders a macOS LaunchAgent plist running `<binPath> serve`.
@@ -282,6 +284,9 @@ func Restart() (string, error) {
 		}
 		return fmt.Sprintf("已重启后台服务 %s (launchd)", Label), nil
 	case "linux":
+		if isolated, reason := isHostHomeIsolated(home); isolated {
+			return "", fmt.Errorf("检测到隔离环境（%s），已拒绝操作宿主机 systemd 服务 %s", reason, SystemdUnitName)
+		}
 		if out, err := runServiceCmd("systemctl", "--user", "restart", SystemdUnitName); err != nil {
 			return "", fmt.Errorf("systemctl restart 失败: %w (%s)", err, strings.TrimSpace(string(out)))
 		}
@@ -335,6 +340,17 @@ func Status() (StatusInfo, error) {
 	case "linux":
 		unitPath := SystemdUnitPath(home)
 		_, stErr := os.Stat(unitPath)
+		if isolated, reason := isHostHomeIsolated(home); isolated {
+			return StatusInfo{
+				Supported: true,
+				Manager:   "systemd",
+				Label:     SystemdUnitName,
+				UnitPath:  unitPath,
+				Installed: stErr == nil,
+				Running:   false,
+				Detail:    fmt.Sprintf("检测到隔离环境（%s），已跳过宿主机 systemd 状态探测", reason),
+			}, nil
+		}
 		out, activeErr := runServiceCmd("systemctl", "--user", "is-active", SystemdUnitName)
 		state := strings.TrimSpace(string(out))
 		return StatusInfo{
@@ -453,6 +469,9 @@ func cleanupLegacyLaunchd(domain, home string) bool {
 }
 
 func installSystemd(bin, home string) (string, error) {
+	if isolated, reason := isHostHomeIsolated(home); isolated {
+		return "", fmt.Errorf("检测到隔离环境（%s），已拒绝安装宿主机 systemd 服务 %s", reason, SystemdUnitName)
+	}
 	unitPath := SystemdUnitPath(home)
 	_, prevErr := os.Stat(unitPath)
 	alreadyInstalled := prevErr == nil
@@ -477,6 +496,9 @@ func installSystemd(bin, home string) (string, error) {
 }
 
 func uninstallSystemd(home string) (string, error) {
+	if isolated, reason := isHostHomeIsolated(home); isolated {
+		return "", fmt.Errorf("检测到隔离环境（%s），已拒绝卸载宿主机 systemd 服务 %s", reason, SystemdUnitName)
+	}
 	_, _ = runServiceCmd("systemctl", "--user", "disable", "--now", SystemdUnitName)
 	unitPath := SystemdUnitPath(home)
 	err := os.Remove(unitPath)

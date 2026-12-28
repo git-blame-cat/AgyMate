@@ -28,7 +28,8 @@ func ComputeFileSHA512Base64(filePath string) (string, error) {
 }
 
 // ValidateZipSafe scans every entry in zipPath to reject zip-slip path traversal
-// (absolute paths, ".." segments, drive-letter paths, or symlinks escaping destDir).
+// (absolute paths, ".." segments, drive-letter paths, symlinks escaping destDir,
+// or entries traversing through declared symlink ancestors).
 func ValidateZipSafe(zipPath, destDir string) error {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -37,10 +38,20 @@ func ValidateZipSafe(zipPath, destDir string) error {
 	defer zr.Close()
 
 	cleanDest := filepath.Clean(destDir)
+	declaredSymlinks := make(map[string]struct{})
 	for _, f := range zr.File {
 		targetPath, err := safeJoinZipPath(cleanDest, f.Name)
 		if err != nil {
 			return err
+		}
+
+		relPath, err := filepath.Rel(cleanDest, targetPath)
+		if err != nil {
+			return fmt.Errorf("%w: path %q escapes destination", ErrZipSlip, f.Name)
+		}
+		relSlash := filepath.ToSlash(filepath.Clean(relPath))
+		if anc, ok := matchSymlinkAncestorOrSelf(relSlash, declaredSymlinks); ok {
+			return fmt.Errorf("%w: entry %q traverses declared symlink %q", ErrZipSlip, f.Name, anc)
 		}
 
 		// If the entry is a symlink, inspect its link target to ensure it stays within destDir.
@@ -52,9 +63,26 @@ func ValidateZipSafe(zipPath, destDir string) error {
 			if err := validateSymlinkTarget(cleanDest, targetPath, linkTarget); err != nil {
 				return err
 			}
+			if relSlash != "" && relSlash != "." {
+				declaredSymlinks[relSlash] = struct{}{}
+			}
 		}
 	}
 	return nil
+}
+
+func matchSymlinkAncestorOrSelf(relSlash string, symlinks map[string]struct{}) (string, bool) {
+	if relSlash == "" || relSlash == "." || len(symlinks) == 0 {
+		return "", false
+	}
+	parts := strings.Split(relSlash, "/")
+	for i := 1; i <= len(parts); i++ {
+		prefix := strings.Join(parts[:i], "/")
+		if _, ok := symlinks[prefix]; ok {
+			return prefix, true
+		}
+	}
+	return "", false
 }
 
 // ExtractZipSafe safely extracts zipPath into destDir using pure Go archive/zip,
@@ -94,7 +122,7 @@ func ExtractZipSafe(zipPath, destDir string) error {
 			if err := os.MkdirAll(targetPath, dirPerm); err != nil {
 				return fmt.Errorf("create dir %s: %w", targetPath, err)
 			}
-			if err := ensureWithinRealDest(realDest, targetPath); err != nil {
+			if _, err := resolveWithinRealDest(realDest, targetPath); err != nil {
 				return err
 			}
 			continue
@@ -104,7 +132,8 @@ func ExtractZipSafe(zipPath, destDir string) error {
 		if err := os.MkdirAll(parentDir, 0o755); err != nil {
 			return fmt.Errorf("create parent dir for %s: %w", targetPath, err)
 		}
-		if err := ensureWithinRealDest(realDest, parentDir); err != nil {
+		realParent, err := resolveWithinRealDest(realDest, parentDir)
+		if err != nil {
 			return err
 		}
 
@@ -113,7 +142,8 @@ func ExtractZipSafe(zipPath, destDir string) error {
 			if err != nil {
 				return fmt.Errorf("read symlink %q: %w", f.Name, err)
 			}
-			if err := validateSymlinkTarget(cleanDest, targetPath, linkTarget); err != nil {
+			realLinkPath := filepath.Join(realParent, filepath.Base(targetPath))
+			if err := validateSymlinkTarget(realDest, realLinkPath, linkTarget); err != nil {
 				return err
 			}
 			_ = os.Remove(targetPath)
@@ -134,16 +164,16 @@ func ExtractZipSafe(zipPath, destDir string) error {
 	return nil
 }
 
-func ensureWithinRealDest(realDest, pathToCheck string) error {
+func resolveWithinRealDest(realDest, pathToCheck string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(pathToCheck)
 	if err != nil {
-		return fmt.Errorf("%w: failed to resolve path %q: %v", ErrZipSlip, pathToCheck, err)
+		return "", fmt.Errorf("%w: failed to resolve path %q: %v", ErrZipSlip, pathToCheck, err)
 	}
 	rel, err := filepath.Rel(realDest, resolved)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return fmt.Errorf("%w: resolved path %q escapes destination", ErrZipSlip, pathToCheck)
+		return "", fmt.Errorf("%w: resolved path %q escapes destination", ErrZipSlip, pathToCheck)
 	}
-	return nil
+	return resolved, nil
 }
 
 func extractZipFile(f *zip.File, targetPath string, perm os.FileMode) error {

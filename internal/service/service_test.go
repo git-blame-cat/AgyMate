@@ -32,8 +32,16 @@ func TestRenderLaunchdPlist(t *testing.T) {
 
 func TestRenderSystemdUnitAndPaths(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/tmp/xdg-cfg")
-	if got := SystemdUnitPath("/home/tester"); got != filepath.Join("/tmp/xdg-cfg", "systemd", "user", "agymate.service") {
-		t.Fatalf("unexpected SystemdUnitPath: %q", got)
+	if got := SystemdUnitPath(""); got != filepath.Join("/tmp/xdg-cfg", "systemd", "user", "agymate.service") {
+		t.Fatalf("unexpected SystemdUnitPath(\"\"): %q", got)
+	}
+	if realHome := realUserHome(); realHome != "" {
+		if got := SystemdUnitPath(realHome); got != filepath.Join("/tmp/xdg-cfg", "systemd", "user", "agymate.service") {
+			t.Fatalf("unexpected SystemdUnitPath(realHome): %q", got)
+		}
+	}
+	if got := SystemdUnitPath("/home/tester"); got != filepath.Join("/home/tester", ".config", "systemd", "user", "agymate.service") {
+		t.Fatalf("custom homeDir must ignore XDG_CONFIG_HOME, got: %q", got)
 	}
 	if got := LaunchdPlistPath("/Users/example"); got != filepath.Join("/Users/example", "Library", "LaunchAgents", "io.agymate.hub.plist") {
 		t.Fatalf("unexpected LaunchdPlistPath: %q", got)
@@ -122,5 +130,42 @@ func TestLaunchdRefusesIsolatedHome(t *testing.T) {
 	st, err := Status()
 	if err != nil || st.Running || !strings.Contains(st.Detail, "隔离环境") {
 		t.Fatalf("expected Status to skip host launchd probe under isolated HOME, got st=%+v err=%v", st, err)
+	}
+}
+
+func TestSystemdUnitPathAndIsolationGuard(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_CONFIG_HOME", "/tmp/host-xdg")
+
+	wantUnit := filepath.Join(tmpHome, ".config", "systemd", "user", SystemdUnitName)
+	if got := SystemdUnitPath(tmpHome); got != wantUnit {
+		t.Fatalf("SystemdUnitPath(%q) = %q, want %q", tmpHome, got, wantUnit)
+	}
+
+	if _, err := installSystemd("/nonexistent/agymate", tmpHome); err == nil || !strings.Contains(err.Error(), "隔离环境") {
+		t.Fatalf("expected installSystemd to refuse isolated HOME, got err=%v", err)
+	}
+	if _, err := uninstallSystemd(tmpHome); err == nil || !strings.Contains(err.Error(), "隔离环境") {
+		t.Fatalf("expected uninstallSystemd to refuse isolated HOME, got err=%v", err)
+	}
+	if _, err := os.Stat(wantUnit); !os.IsNotExist(err) {
+		t.Fatalf("installSystemd must not write unit file under isolated HOME, stat err=%v", err)
+	}
+
+	if runtime.GOOS == "linux" {
+		if _, err := Install("/nonexistent/agymate"); err == nil || !strings.Contains(err.Error(), "隔离环境") {
+			t.Fatalf("expected Install to refuse isolated HOME, got err=%v", err)
+		}
+		if _, err := Uninstall(); err == nil || !strings.Contains(err.Error(), "隔离环境") {
+			t.Fatalf("expected Uninstall to refuse isolated HOME, got err=%v", err)
+		}
+		if _, err := Restart(); err == nil || !strings.Contains(err.Error(), "隔离环境") {
+			t.Fatalf("expected Restart to refuse isolated HOME, got err=%v", err)
+		}
+		st, err := Status()
+		if err != nil || st.Running || !strings.Contains(st.Detail, "隔离环境") {
+			t.Fatalf("expected Status to skip host systemd probe under isolated HOME, got st=%+v err=%v", st, err)
+		}
 	}
 }

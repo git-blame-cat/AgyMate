@@ -533,21 +533,7 @@ func ensureNotSymlink(appPath string) error {
 	return nil
 }
 
-func extractArchive(ctx context.Context, zipPath, destDir string, opts ApplyOptions) error {
-	if !opts.PreferPureGoUnzip && opts.RunCommandFunc == nil {
-		if dittoPath, err := exec.LookPath("ditto"); err == nil {
-			cmd := exec.CommandContext(ctx, dittoPath, "-x", "-k", zipPath, destDir)
-			if out, err := cmd.CombinedOutput(); err == nil {
-				return nil
-			} else {
-				// Fall back to pure-Go safe extractor if ditto fails in a restricted env.
-				if goErr := ExtractZipSafe(zipPath, destDir); goErr == nil {
-					return nil
-				}
-				return fmt.Errorf("ditto extract failed: %w (%s)", err, strings.TrimSpace(string(out)))
-			}
-		}
-	}
+func extractArchive(_ context.Context, zipPath, destDir string, _ ApplyOptions) error {
 	return ExtractZipSafe(zipPath, destDir)
 }
 

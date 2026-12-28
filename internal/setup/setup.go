@@ -513,8 +513,15 @@ func Uninstall(ctx context.Context, opts UninstallOptions) Report {
 			Status:  "skipped",
 			Summary: "已通过 --keep-app 保留桌面应用与启动器",
 		})
+	} else if skipHostComponents {
+		rep.Steps = append(rep.Steps, StepResult{
+			ID:      "desktop",
+			Title:   "移除 AgyMate 桌面应用、启动器与日志",
+			Status:  "skipped",
+			Summary: fmt.Sprintf("检测到隔离环境（%s），跳过宿主机桌面应用与日志清理", iso.reason),
+		})
 	} else {
-		targets := desktopCleanupTargets(home)
+		targets := desktopCleanupTargets(home, !iso.any())
 		if len(targets) == 0 {
 			rep.Steps = append(rep.Steps, StepResult{
 				ID:      "desktop",
@@ -799,11 +806,13 @@ func loadConfigFromPath(cfgPath string) (config.Config, error) {
 // desktopCleanupTargets returns only fixed AgyMate-owned desktop app, launcher
 // and log paths. Launcher bundles are accepted only when their Info.plist carries
 // an io.agymate.* bundle id, so unrelated apps are never removed.
-func desktopCleanupTargets(home string) []string {
+func desktopCleanupTargets(home string, includeSystemApp bool) []string {
 	var out []string
-	mainApp := "/Applications/AgyMate.app"
-	if _, err := os.Stat(mainApp); err == nil {
-		out = append(out, mainApp)
+	if includeSystemApp {
+		mainApp := "/Applications/AgyMate.app"
+		if _, err := os.Stat(mainApp); err == nil {
+			out = append(out, mainApp)
+		}
 	}
 	appsDir := filepath.Join(home, "Applications")
 	entries, _ := os.ReadDir(appsDir)
