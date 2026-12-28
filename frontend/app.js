@@ -142,11 +142,11 @@
       onChange: () => renderCache(),
     },
     'cfg-lang': {
-      get: () => state.cfgLang || 'auto',
+      get: () => state.cfgLang || 'zh',
       set: (v) => { state.cfgLang = v; },
       options: [
-        { value: 'auto', label: '跟随系统' },
         { value: 'zh', label: '简体中文' },
+        { value: 'auto', label: '跟随系统' },
         { value: 'en', label: 'English' },
       ],
     },
@@ -1784,7 +1784,7 @@
     renderRecommendStrip(ov);
     refreshQuotaRecommend(false);
     renderColabRadar(ov.colab);
-    renderDockRadar(ov.dock, accounts);
+    renderDockRadar(ov.dock, accounts, ov.geminiDockFleet);
     renderOverviewFleet(ov.geminiDockFleet);
     renderVersionSyncBanner(ov);
 
@@ -2250,6 +2250,8 @@
 
     const showStrip = Boolean(best && (accounts.length >= 2 || hasPressure || isStandby));
     const handoffTarget = pickLatestHandoffTarget(ov);
+    const ovHandoffBtn = $('btn-overview-handoff');
+    if (ovHandoffBtn) ovHandoffBtn.hidden = showStrip || !handoffTarget;
     const fp = showStrip
       ? JSON.stringify([best.instanceId, best.email, Math.round(best.remainingPct), best.windowName, best.running, isStandby, hasPressure, Boolean(handoffTarget)])
       : 'hidden';
@@ -3255,7 +3257,7 @@
     try {
       const cfg = await api('/api/config?masked=1');
       state.config = cfg;
-      state.cfgLang = cfg.language || 'auto';
+      state.cfgLang = cfg.language || window.AgyI18n?.getPref?.() || 'zh';
       if (window.AgyI18n && cfg.language && cfg.language !== 'auto') {
         window.AgyI18n.setPreference(cfg.language, { persist: false });
       }
@@ -3362,6 +3364,50 @@
     return run;
   }
 
+  function localizeUpdaterIssue(it) {
+    if (!it) return { summary: '', hint: '' };
+    const code = String(it.code || '').toLowerCase();
+    const map = {
+      app_running: {
+        summary: 'Antigravity 正在运行',
+        hint: '替换应用包前需退出 Antigravity（点击一键安全更新时将自动优雅退出）。',
+      },
+      ownership_mismatch: {
+        summary: '应用目录属主异常',
+        hint: '当前目录归属其他用户，可能导致自动更新失败，建议先修复属主。',
+      },
+      quarantine_present: {
+        summary: '检测到 macOS 隔离属性',
+        hint: '应用包带有 com.apple.quarantine 标记，建议清除后重新校验签名。',
+      },
+      pending_corrupted: {
+        summary: '待安装包校验异常',
+        hint: '缓存中的更新包不完整或已损坏，建议等待客户端重新下载。',
+      },
+      sha512_missing: {
+        summary: '缺少 SHA-512 校验清单',
+        hint: '未找到更新包校验摘要，已跳过自动安装以确保安全。',
+      },
+      sha512_mismatch: {
+        summary: 'SHA-512 校验不匹配',
+        hint: '待安装包哈希与官方清单不一致，请清理缓存后重新下载。',
+      },
+      plist_parse_error: {
+        summary: '无法读取应用版本信息',
+        hint: 'Antigravity.app 的 Info.plist 异常，请确认应用安装完整。',
+      },
+      app_not_installed: {
+        summary: '未检测到 Antigravity.app',
+        hint: '请确认已将 Antigravity 安装在 /Applications 目录。',
+      },
+    };
+    if (map[code]) return map[code];
+    return {
+      summary: it.summary || '',
+      hint: it.hint || '',
+    };
+  }
+
   function buildUpdaterCardHtml(mode) {
     const u = state.updater;
     const isSettings = mode === 'settings';
@@ -3402,14 +3448,21 @@
     const issues = Array.isArray(u.issues) ? u.issues : [];
     const hasMismatch = !!u.ownershipMismatch;
     const hasUpdate = !!u.updateAvailable && u.sha512Valid && u.state !== 'corrupted_pending';
-    const hasErrorIssue = issues.some((it) => it && (it.severity === 'error' || it.severity === 'critical'));
-    const needsAttention = hasMismatch || hasUpdate || issues.length > 0;
+    const actionableIssues = issues.filter((it) => {
+      if (!it) return false;
+      const sev = String(it.severity || '').toLowerCase();
+      if (sev === 'info' && !hasUpdate && !hasMismatch) return false;
+      return true;
+    });
+    const hasErrorIssue = actionableIssues.some((it) => it.severity === 'error' || it.severity === 'critical');
+    const needsAttention = hasMismatch || hasUpdate || actionableIssues.length > 0;
+    if (!isSettings && !needsAttention) return '';
     const toneCls = (hasMismatch || hasErrorIssue) ? 'is-err' : (needsAttention ? 'is-warn' : 'is-ok');
 
     let statusBadge = '<span class="badge ok">已是最新</span>';
     if (hasMismatch) statusBadge = '<span class="badge err">目录属主异常</span>';
     else if (hasUpdate) statusBadge = '<span class="badge warn">发现新版本</span>';
-    else if (issues.length > 0) statusBadge = `<span class="badge warn">待处理 (${issues.length})</span>`;
+    else if (actionableIssues.length > 0) statusBadge = `<span class="badge warn">待处理 (${actionableIssues.length})</span>`;
 
     const verParts = [];
     if (u.installedVersion) verParts.push(`当前 v${u.installedVersion}`);
@@ -3438,12 +3491,13 @@
         </div>
       `);
     }
-    issues.forEach((it) => {
-      if (!it || (!it.summary && !it.hint)) return;
+    actionableIssues.forEach((it) => {
+      const loc = localizeUpdaterIssue(it);
+      if (!loc.summary && !loc.hint) return;
       issueItems.push(`
         <div class="updater-issue-item">
-          ${it.summary ? `<strong>${esc(it.summary)}</strong>` : ''}
-          ${it.hint ? `<span>${esc(it.hint)}</span>` : ''}
+          ${loc.summary ? `<strong>${esc(loc.summary)}</strong>` : ''}
+          ${loc.hint ? `<span>${esc(loc.hint)}</span>` : ''}
         </div>
       `);
     });
@@ -3632,19 +3686,24 @@
     }
   }
 
-  function renderDockRadar(dockSnap, accounts) {
+  function renderDockRadar(dockSnap, accounts, fleetSnap) {
     syncDockNavBadge(dockSnap);
     const host = $('dock-radar-host');
     if (!host) return;
-    if (!dockSnap || !dockSnap.platform?.supported) {
+    const fl = fleetSnap || state.fleet || null;
+    const fleetActive = Number(fl?.activeCount || 0);
+    const fleetRuns24 = Number(fl?.totalRuns24h || 0);
+    const hasFleetSignal = Boolean(fl && fl.available && (fleetActive > 0 || fleetRuns24 > 0));
+    if ((!dockSnap || !dockSnap.platform?.supported) && !hasFleetSignal) {
       host.innerHTML = '';
       return;
     }
-    const running = (dockSnap.runningTasks || []).length;
-    const queued = (dockSnap.queuedTasks || []).length;
-    const attn = (dockSnap.runningTasks || []).filter((t) => t.app_state === 'needs_attention').length;
-    const paused = !!dockSnap.health?.paused;
-    const idleSlots = Number(dockSnap.pool?.idle || 0);
+    const running = Math.max((dockSnap?.runningTasks || []).length, fleetActive);
+    const queued = (dockSnap?.queuedTasks || []).length;
+    const attn = (dockSnap?.runningTasks || []).filter((t) => t.app_state === 'needs_attention').length;
+    const paused = !!dockSnap?.health?.paused;
+    const idleSlots = Number(dockSnap?.pool?.idle || 0);
+    const totalSlots = Number(dockSnap?.pool?.total || 0);
     const warnPct = Number(state.config?.quotaWarnPct || 20);
     let hasLowQuota = false;
     for (const a of accounts || []) {
@@ -3657,7 +3716,7 @@
       if (hasLowQuota) break;
     }
 
-    if (!paused && running === 0 && queued === 0 && !(hasLowQuota && idleSlots > 0)) {
+    if (!paused && running === 0 && queued === 0 && !hasFleetSignal && !(hasLowQuota && idleSlots > 0)) {
       if (renderFp.dockRadar !== 'off') {
         renderFp.dockRadar = 'off';
         host.innerHTML = '';
@@ -3665,7 +3724,9 @@
       return;
     }
 
-    const dockFp = [paused ? 1 : 0, running, queued, attn, idleSlots, dockSnap.pool?.total || 0, hasLowQuota ? 1 : 0, dockSnap.health?.pause?.reason || ''].join('|');
+    const fleetRate = fleetRuns24 > 0 ? `${Number(fl.successRate || 0).toFixed(0)}%` : '';
+    const fleetLat = Number(fl?.avgLatencySec || 0) > 0 ? fmtDockSec(fl.avgLatencySec) : '';
+    const dockFp = [paused ? 1 : 0, running, queued, attn, idleSlots, totalSlots, hasLowQuota ? 1 : 0, dockSnap?.health?.pause?.reason || '', fleetRuns24, fleetRate, fleetLat].join('|');
     if (renderFp.dockRadar === dockFp) return;
     renderFp.dockRadar = dockFp;
 
@@ -3675,14 +3736,20 @@
     if (paused) {
       cls = ' err';
       pill = `<span class="badge pill err"><i class="b-dot"></i>停工熔断</span>`;
-      msg = `连续同类失败触发保护（${dockSnap.health?.pause?.reason || 'paused'}）`;
+      msg = `连续同类失败触发保护（${dockSnap.health?.pause?.reason || '已暂停'}）`;
     } else if (attn > 0) {
       cls = ' warn';
       pill = `<span class="badge pill warn"><i class="b-dot"></i>等待确认 ${attn}</span>`;
       msg = `有 ${attn} 个后台任务正等待人工确认，请检查 Gemini.app`;
-    } else if (running > 0 || queued > 0) {
-      pill = `<span class="badge pill ok"><i class="b-dot"></i>运行 ${running}${queued ? ` · 排队 ${queued}` : ''}</span>`;
-      msg = `槽位池空闲 ${idleSlots} / 总计 ${dockSnap.pool?.total || 0}`;
+    } else if (running > 0 || queued > 0 || hasFleetSignal) {
+      pill = running > 0
+        ? `<span class="badge pill ok"><i class="b-dot"></i>运行 ${running}${queued ? ` · 排队 ${queued}` : ''}</span>`
+        : `<span class="badge pill ok"><i class="b-dot"></i>空闲</span>`;
+      const parts = [];
+      if (totalSlots > 0) parts.push(`槽位空闲 ${idleSlots}/${totalSlots}`);
+      if (fleetRuns24 > 0) parts.push(`24h ${fleetRuns24} 次${fleetRate ? ` (${fleetRate})` : ''}`);
+      if (fleetLat) parts.push(`均值 ${fleetLat}`);
+      msg = parts.join(' · ') || '子代理就绪';
     }
 
     host.innerHTML = `
@@ -3736,127 +3803,59 @@
     return `<span class="badge pill err">失败${exitCode ? ` (${exitCode})` : ''}</span>`;
   }
 
-  function renderFleetModelSplit(dist, labelText) {
+  function renderFleetModelSplit(dist, labelText, profileDist) {
     const d = dist || {};
     const he = Number(d.Helium || 0);
     const ne = Number(d.Neon || 0);
     const ca = Number(d.Carbon || 0);
     const sum = he + ne + ca;
-    const pct = (v) => (sum > 0 ? ((v * 100) / sum).toFixed(1) : '0');
-    const barHtml = sum > 0
-      ? `<div class="fleet-split-bar" role="img" aria-label="Helium ${he}, Neon ${ne}, Carbon ${ca}">
-          ${he > 0 ? `<span class="fleet-seg-helium" style="width:${pct(he)}%"></span>` : ''}
-          ${ne > 0 ? `<span class="fleet-seg-neon" style="width:${pct(ne)}%"></span>` : ''}
-          ${ca > 0 ? `<span class="fleet-seg-carbon" style="width:${pct(ca)}%"></span>` : ''}
-        </div>`
-      : '<div class="fleet-split-bar" aria-hidden="true"></div>';
-
+    if (sum > 0) {
+      const pct = (v) => ((v * 100) / sum).toFixed(1);
+      return `
+        <div class="fleet-split-wrap">
+          <div class="fleet-split-head">
+            <span>${esc(labelText || '模型分布 (24h)')}</span>
+            <div class="fleet-split-legend">
+              <span class="fleet-legend-item"><i class="fleet-legend-dot helium"></i><span data-no-i18n>Helium</span> ${he}</span>
+              <span class="fleet-legend-item"><i class="fleet-legend-dot neon"></i><span data-no-i18n>Neon</span> ${ne}</span>
+              <span class="fleet-legend-item"><i class="fleet-legend-dot carbon"></i><span data-no-i18n>Carbon</span> ${ca}</span>
+            </div>
+          </div>
+          <div class="fleet-split-bar" role="img" aria-label="Helium ${he}, Neon ${ne}, Carbon ${ca}">
+            ${he > 0 ? `<span class="fleet-seg-helium" style="width:${pct(he)}%"></span>` : ''}
+            ${ne > 0 ? `<span class="fleet-seg-neon" style="width:${pct(ne)}%"></span>` : ''}
+            ${ca > 0 ? `<span class="fleet-seg-carbon" style="width:${pct(ca)}%"></span>` : ''}
+          </div>
+        </div>
+      `;
+    }
+    const profEntries = Object.entries(profileDist || {}).filter(([, v]) => Number(v || 0) > 0);
+    if (profEntries.length === 0) return '';
+    const pSum = profEntries.reduce((acc, [, v]) => acc + Number(v || 0), 0);
+    const pTitle = String(labelText || '').includes('7d') ? '任务画像 (7d)' : '任务画像 (24h)';
     return `
       <div class="fleet-split-wrap">
         <div class="fleet-split-head">
-          <span>${esc(labelText || '模型分布 (24h)')}</span>
+          <span>${esc(pTitle)}</span>
           <div class="fleet-split-legend">
-            <span class="fleet-legend-item"><i class="fleet-legend-dot helium"></i><span data-no-i18n>Helium</span> ${he}</span>
-            <span class="fleet-legend-item"><i class="fleet-legend-dot neon"></i><span data-no-i18n>Neon</span> ${ne}</span>
-            <span class="fleet-legend-item"><i class="fleet-legend-dot carbon"></i><span data-no-i18n>Carbon</span> ${ca}</span>
+            ${profEntries.map(([k, v], i) => `<span class="fleet-legend-item"><i class="fleet-legend-dot ${i === 0 ? 'neon' : i === 1 ? 'helium' : 'carbon'}"></i><span data-no-i18n>${esc(k)}</span> ${Number(v)}</span>`).join('')}
           </div>
         </div>
-        ${barHtml}
+        <div class="fleet-split-bar" aria-hidden="true">
+          ${profEntries.map(([, v], i) => `<span class="${i === 0 ? 'fleet-seg-neon' : i === 1 ? 'fleet-seg-helium' : 'fleet-seg-carbon'}" style="width:${((Number(v) * 100) / pSum).toFixed(1)}%"></span>`).join('')}
+        </div>
       </div>
     `;
   }
 
-  function renderOverviewFleet(fleet) {
+  function renderOverviewFleet() {
+    // 概览页已将子代理舰队关键指标收口至单行 dock-radar-host，完整遥测与控制面保留在「子代理」视图，确保首屏聚焦账号与配额。
     const host = $('geminidock-fleet-host');
     if (!host) return;
-    if (!fleet || !fleet.available || (Number(fleet.activeCount || 0) === 0 && Number(fleet.totalRuns24h || 0) === 0 && Number(fleet.totalRuns7d || 0) === 0)) {
-      if (renderFp.fleetOverview !== 'off') {
-        renderFp.fleetOverview = 'off';
-        host.innerHTML = '';
-      }
-      return;
+    if (renderFp.fleetOverview !== 'compact') {
+      renderFp.fleetOverview = 'compact';
+      host.innerHTML = '';
     }
-
-    const dist = fleet.modelDistribution || {};
-    const recent = (fleet.recentTasks || []).slice(0, 3);
-    const fp = JSON.stringify([
-      fleet.activeCount || 0,
-      fleet.totalRuns24h || 0,
-      fleet.totalRuns7d || 0,
-      fleet.successRate || 0,
-      fleet.avgLatencySec || 0,
-      fleet.fallbackCount || 0,
-      dist.Helium || 0,
-      dist.Neon || 0,
-      dist.Carbon || 0,
-      (fleet.activeBatches || []).length,
-      recent.map((t) => [t.taskId, t.status, t.actualModel, Math.round(t.elapsedSec || 0)]),
-    ]);
-    if (renderFp.fleetOverview === fp) return;
-    renderFp.fleetOverview = fp;
-
-    const active = Number(fleet.activeCount || 0);
-    const runs24 = Number(fleet.totalRuns24h || 0);
-    const runs7d = Number(fleet.totalRuns7d || 0);
-    const rate = runs24 > 0 ? `${Number(fleet.successRate || 0).toFixed(1)}%` : '--';
-    const lat = Number(fleet.avgLatencySec || 0) > 0 ? fmtDockSec(fleet.avgLatencySec) : '--';
-    const fb = Number(fleet.fallbackCount || 0);
-    const statusPill = active > 0
-      ? `<span class="badge pill accent"><i class="b-dot"></i>运行 ${active}</span>`
-      : '<span class="badge pill ok"><i class="b-dot"></i>空闲</span>';
-    const fbBadge = fb > 0 ? `<span class="badge warn">回退 ${fb}</span>` : '';
-
-    const miniRows = recent.length > 0
-      ? `<div class="fleet-mini-list">${recent.map((t) => `
-          <div class="fleet-mini-row">
-            <div class="fleet-mini-left">
-              ${fleetStatusBadge(t.status, t.exitCode)}
-              ${fleetModelBadge(t.actualModel)}
-              <span class="fleet-mini-dir" data-no-i18n title="${esc(t.dir || '')}">${esc(fmtFleetDir(t.dir))}</span>
-              ${t.fallbackFrom ? `<span class="badge warn" data-no-i18n>← ${esc(t.fallbackFrom)}</span>` : ''}
-            </div>
-            <span class="mono">${esc(fmtDockSec(t.elapsedSec))}</span>
-          </div>`).join('')}</div>`
-      : '';
-
-    host.innerHTML = `
-      <div class="fleet-card">
-        <div class="fleet-head">
-          <div class="fleet-head-left">
-            <b>Dock Fleet 遥测</b>
-            ${statusPill}
-            ${fbBadge}
-          </div>
-          <div class="acts">
-            <button type="button" class="text ghost" data-fleet-act="open">查看详情</button>
-          </div>
-        </div>
-        <div class="fleet-metrics">
-          <div class="fleet-metric">
-            <span class="fleet-metric-label">舰队负载</span>
-            <span class="fleet-metric-val">${active}</span>
-            <span class="fleet-metric-sub">${(fleet.activeBatches || []).length > 0 ? `活跃批次 ${(fleet.activeBatches || []).length}` : '当前并行'}</span>
-          </div>
-          <div class="fleet-metric">
-            <span class="fleet-metric-label">24h 运行</span>
-            <span class="fleet-metric-val">${runs24}</span>
-            <span class="fleet-metric-sub">7d 累计 ${runs7d}</span>
-          </div>
-          <div class="fleet-metric">
-            <span class="fleet-metric-label">成功率</span>
-            <span class="fleet-metric-val">${rate}</span>
-            <span class="fleet-metric-sub">完成 ${fleet.window24h?.doneCount || 0} / 失败 ${fleet.window24h?.failedCount || 0}</span>
-          </div>
-          <div class="fleet-metric">
-            <span class="fleet-metric-label">平均耗时</span>
-            <span class="fleet-metric-val">${lat}</span>
-            <span class="fleet-metric-sub">${fb > 0 ? `模型回退 ${fb} 次` : '无降级回退'}</span>
-          </div>
-        </div>
-        ${renderFleetModelSplit(dist, '模型分布 (24h)')}
-        ${miniRows}
-      </div>
-    `;
   }
 
   async function loadGeminiDockFleet(refresh = false) {
@@ -3900,21 +3899,24 @@
     const lat = Number(fl.avgLatencySec || 0) > 0 ? fmtDockSec(fl.avgLatencySec) : '--';
     const fb = Number(fl.fallbackCount || 0);
     const dist = runs24 > 0 ? fl.modelDistribution : (fl.window7d?.modelDistribution || fl.modelDistribution || {});
+    const profDist = runs24 > 0 ? (fl.window24h?.profileDistribution || fl.profileDistribution) : (fl.window7d?.profileDistribution || fl.profileDistribution);
     const splitLabel = runs24 > 0 ? '模型分布 (24h)' : '模型分布 (7d)';
 
     if (metaHost) {
       const pill = active > 0
-        ? `<span class="badge pill accent"><i class="b-dot"></i>运行 ${active}</span>`
-        : '<span class="badge pill ok"><i class="b-dot"></i>空闲</span>';
-      metaHost.innerHTML = `${pill}${fl.stateDir ? `<span class="badge mono" data-no-i18n>${esc(fl.stateDir)}</span>` : ''}<button type="button" class="text ghost" data-fleet-act="refresh">刷新遥测</button>`;
+        ? `<span class="badge pill accent"${fl.stateDir ? ` data-tip="${esc(fl.stateDir)}"` : ''}><i class="b-dot"></i>运行 ${active}</span>`
+        : `<span class="badge pill ok"${fl.stateDir ? ` data-tip="${esc(fl.stateDir)}"` : ''}><i class="b-dot"></i>空闲</span>`;
+      metaHost.innerHTML = `${pill}<button type="button" class="text ghost" data-fleet-act="refresh">刷新遥测</button>`;
     }
 
     const activeBatches = fl.activeBatches || [];
+    const recentBatches = (fl.recentBatches || []).slice(0, 3);
     const activeSwarms = (fl.activeSwarms || []).filter((sw) => sw.activeNodes > 0 || sw.status === 'running');
-    const batchesHtml = (activeBatches.length > 0 || activeSwarms.length > 0)
+    const batchesHtml = (activeBatches.length > 0 || activeSwarms.length > 0 || recentBatches.length > 0)
       ? `<div class="fleet-batches-bar">
           ${activeBatches.map((b) => `<span class="badge accent mono" data-no-i18n>${esc(b.batchId)} · ${b.done}/${b.total}</span>`).join('')}
           ${activeSwarms.map((sw) => `<span class="badge accent mono" data-no-i18n>swarm:${esc(sw.runId)} · ${sw.doneNodes}/${sw.totalNodes}</span>`).join('')}
+          ${activeBatches.length === 0 ? recentBatches.map((b) => `<span class="badge mono" data-no-i18n>${esc(b.batchId || b.id || 'batch')} · ${b.done ?? b.completed ?? 0}/${b.total ?? 0}</span>`).join('') : ''}
         </div>`
       : '';
 
@@ -3942,7 +3944,7 @@
             <span class="fleet-metric-sub">${fb > 0 ? `模型回退 ${fb} 次` : '无降级回退'}</span>
           </div>
         </div>
-        ${renderFleetModelSplit(dist, splitLabel)}
+        ${renderFleetModelSplit(dist, splitLabel, profDist)}
         ${batchesHtml}
       </div>
     `;
@@ -4103,7 +4105,11 @@
     const gd = state.dockGuardian || fl.guardian || null;
 
     const tcInstalled = !!tc?.installed;
-    const tcCmds = Array.isArray(tc?.commands) ? tc.commands : [];
+    const tcCmds = Array.isArray(tc?.commands)
+      ? tc.commands.map((c) => ({ name: String(c), tag: '' }))
+      : (tc?.commands && typeof tc.commands === 'object'
+        ? Object.entries(tc.commands).map(([k, v]) => ({ name: k, tag: v === 'native' ? '原生' : String(v || '') }))
+        : []);
     const tcHtml = `
       <div class="dock-cp-card">
         <div class="dock-cp-head">
@@ -4113,31 +4119,44 @@
             ${tc?.binDir ? `<span class="badge mono" data-no-i18n>${esc(tc.binDir)}</span>` : ''}
           </div>
           <div class="dock-cp-chips">
-            ${tcCmds.length > 0 ? tcCmds.map((c) => `<span class="badge mono" data-no-i18n>${esc(c)}</span>`).join('') : '<span class="dock-cp-sub">暂无已注册 CLI 命令</span>'}
+            ${tcCmds.length > 0 ? tcCmds.map((c) => `<span class="badge mono" data-no-i18n>${esc(c.name)}${c.tag ? ` · ${esc(c.tag)}` : ''}</span>`).join('') : '<span class="dock-cp-sub">暂无已注册 CLI 命令</span>'}
           </div>
         </div>
       </div>
     `;
 
     if (!gd && state.dockGuardianErr) {
-      host.innerHTML = tcHtml + renderEmptyState('Guardian 接口暂不可用', state.dockGuardianErr);
+      host.innerHTML = tcHtml + renderEmptyState('自动审批接口暂不可用', state.dockGuardianErr);
       return;
     }
-    const installed = !!gd?.installed;
+    const installed = Boolean(gd?.launchAgentInstalled ?? gd?.installed);
     const running = !!gd?.running;
     const mode = String(gd?.mode || 'balanced').toLowerCase();
-    const approved24 = Number(gd?.approvedCount24h || 0);
-    const blocked24 = Number(gd?.blockedCount24h || 0);
+    const approved24 = Number(gd?.approvedCount ?? gd?.approvedCount24h ?? 0);
+    const blocked24 = Number(gd?.blockedCount ?? gd?.blockedCount24h ?? 0);
     const approvals = Array.isArray(gd?.recentApprovals) ? gd.recentApprovals : [];
+    const axObserverOn = Boolean(gd?.axObserverActive);
+
+    const modeLabels = {
+      strict: '严格',
+      balanced: '均衡',
+      auto: '自动',
+      all: '全部放行',
+      managed: '仅托管',
+      pause: '暂停',
+      off: '已关闭',
+    };
+    const modeLabel = modeLabels[mode] || mode;
 
     let statusBadge = '<span class="badge">未安装</span>';
     if (installed && running) statusBadge = '<span class="badge pill ok"><i class="b-dot"></i>运行中</span>';
     else if (installed) statusBadge = '<span class="badge warn">已停止</span>';
 
     const modes = [
-      { id: 'strict', label: '严格 (strict)' },
-      { id: 'balanced', label: '均衡 (balanced)' },
-      { id: 'auto', label: '自动 (auto)' },
+      { id: 'strict', label: '严格' },
+      { id: 'balanced', label: '均衡' },
+      { id: 'auto', label: '自动' },
+      { id: 'all', label: '全部放行' },
     ];
 
     const gc = state.dockGcResult;
@@ -4181,39 +4200,40 @@
       <div class="dock-cp-card">
         <div class="dock-cp-head">
           <div class="dock-cp-head-left">
-            <b>Guardian 守护进程</b>
+            <b>自动审批守护 (Guardian)</b>
             ${statusBadge}
-            <span class="badge mono" data-no-i18n>mode: ${esc(mode)}</span>
+            ${running && axObserverOn ? '<span class="badge pill ok"><i class="b-dot"></i>事件驱动已启</span>' : ''}
+            ${running && gd?.pid ? `<span class="badge mono" data-no-i18n>PID ${esc(gd.pid)}</span>` : ''}
           </div>
           <div class="dock-cp-toolbar-right">
-            <div class="dock-cp-mode-group" role="group" aria-label="Guardian 审批模式">
+            <div class="dock-cp-mode-group" role="group" aria-label="自动审批模式">
               ${modes.map((m) => `<button type="button" class="dock-cp-mode-btn ${mode === m.id ? 'on' : ''}" data-guardian-act="mode" data-mode="${m.id}">${m.label}</button>`).join('')}
             </div>
             ${installed
-              ? '<button type="button" class="text danger-outline" data-guardian-act="uninstall">卸载 Guardian</button>'
-              : '<button type="button" class="text primary" data-guardian-act="install">安装 Guardian</button>'}
+              ? '<button type="button" class="text danger-outline" data-guardian-act="uninstall">卸载守护</button>'
+              : '<button type="button" class="text primary" data-guardian-act="install">安装守护</button>'}
           </div>
         </div>
         <div class="fleet-metrics">
           <div class="fleet-metric">
             <span class="fleet-metric-label">守护状态</span>
             <span class="fleet-metric-val">${running ? '运行中' : (installed ? '已停止' : '未安装')}</span>
-            <span class="fleet-metric-sub">模式 ${esc(mode)}</span>
+            <span class="fleet-metric-sub">策略：${esc(modeLabel)}</span>
           </div>
           <div class="fleet-metric">
-            <span class="fleet-metric-label">24h 自动审批</span>
+            <span class="fleet-metric-label">自动审批</span>
             <span class="fleet-metric-val">${approved24}</span>
-            <span class="fleet-metric-sub">放行安全操作</span>
+            <span class="fleet-metric-sub">${axObserverOn ? 'AXObserver 实时监听' : '放行安全操作'}</span>
           </div>
           <div class="fleet-metric">
-            <span class="fleet-metric-label">24h 拦截次数</span>
+            <span class="fleet-metric-label">拦截次数</span>
             <span class="fleet-metric-val">${blocked24}</span>
             <span class="fleet-metric-sub">高危卡片阻断</span>
           </div>
           <div class="fleet-metric">
             <span class="fleet-metric-label">审计记录</span>
             <span class="fleet-metric-val">${approvals.length}</span>
-            <span class="fleet-metric-sub">最近审批流水</span>
+            <span class="fleet-metric-sub">${gd?.lastSweepAt ? `最近巡检 ${esc(fmtCpTime(gd.lastSweepAt))}` : '最近审批流水'}</span>
           </div>
         </div>
         <div class="dock-cp-toolbar">
@@ -4513,6 +4533,13 @@
         : (snap.activeUserAlias ? `<span>账号</span> <span data-no-i18n>${esc(snap.activeUserAlias)}</span>` : '派活时纯后台拉起');
       const attnCount = running.filter((t) => t.app_state === 'needs_attention').length;
       const medSec = Number(health.convStatusMedianSec || 0);
+      const medLabel = medSec > 0
+        ? (medSec < 1 ? `${Math.round(medSec * 1000)}ms` : `${medSec.toFixed(1)}s`)
+        : '--';
+      const perfTip = [
+        health.sampleCount ? `采样 ${health.sampleCount} 次` : '',
+        health.lastRestartReason ? `上次自愈：${health.lastRestartReason}` : '',
+      ].filter(Boolean).join(' · ');
       kpiHost.innerHTML = `
         <div class="kpi">
           <div class="kpi-head"><span class="kpi-label">Gemini.app</span></div>
@@ -4529,10 +4556,10 @@
           <div class="kpi-val"><b>${running.length}</b>${queued.length ? `<span class="u">+${queued.length}</span>` : ''}</div>
           <span class="kpi-sub">${attnCount > 0 ? `等待确认 ${attnCount} 件` : `最近记录 ${recent.length} 件`}</span>
         </div>
-        <div class="kpi">
-          <div class="kpi-head"><span class="kpi-label">AX 健康度</span></div>
-          <div class="kpi-val"><b>${medSec > 0 ? medSec.toFixed(1) + 's' : '--'}</b></div>
-          <span class="kpi-sub">${health.slow ? '响应偏慢' : '状态正常'} · 自动重启 ${health.restartCount || 0} 次</span>
+        <div class="kpi"${perfTip ? ` data-tip="${esc(perfTip)}"` : ''}>
+          <div class="kpi-head"><span class="kpi-label">AX 性能</span></div>
+          <div class="kpi-val"><b>${esc(medLabel)}</b></div>
+          <span class="kpi-sub">${health.slow ? '响应偏慢' : '响应正常'}${health.sampleCount ? ` · ${health.sampleCount} 次采样` : ''} · 自愈 ${health.restartCount || 0} 次</span>
         </div>
       `;
     }
@@ -4562,7 +4589,7 @@
     // 槽位池
     const poolMeta = $('dock-pool-meta');
     if (poolMeta) {
-      poolMeta.innerHTML = `<span class="badge mono">${esc(snap.stateDir || '')}</span>`;
+      poolMeta.innerHTML = `<span class="badge mono"${snap.stateDir ? ` data-tip="状态目录：${esc(snap.stateDir)}"` : ''}>空闲 ${pool.idle || 0} / 总计 ${pool.total || 0}</span>`;
     }
     const poolHost = $('dock-pool-list');
     if (poolHost) {
@@ -5549,9 +5576,11 @@
       })
       .filter((it) => it.instanceId && it.cascadeId);
     if (!items.length) {
-      showStatus('请先选择要导出的会话', 'warn');
+      showStatus('请先勾选要导出的会话', 'warn');
       return;
     }
+    const triggerBtn = mode === 'handoff' ? $('session-export-handoff') : $('session-export-digest');
+    if (triggerBtn) setBtnBusy(triggerBtn, true, '导出中…');
     try {
       const res = await fetch('/api/sessions/export', {
         method: 'POST',
@@ -5579,9 +5608,11 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showStatus(`已导出 ${items.length} 条会话`, 'ok');
+      showStatus(`已打包导出 ${items.length} 条脱敏会话`, 'ok');
     } catch (e) {
       showStatus('批量导出失败：' + humanizeError(e), 'err');
+    } finally {
+      if (triggerBtn) setBtnBusy(triggerBtn, false);
     }
   }
 
@@ -7155,9 +7186,24 @@
       switchView(parsed.view, { fromHash: true });
     });
 
-    // 会话检索提交
+    // 总览页单账号快捷复制交接简报
+    $('btn-overview-handoff')?.addEventListener('click', (e) => {
+      copyLatestHandoff(e.currentTarget);
+    });
+
+    // 会话检索提交（防中文 IME 组字误提交）
+    let sessionSearchComposing = false;
+    const sessionSearchInput = $('session-search-input');
+    sessionSearchInput?.addEventListener('compositionstart', () => { sessionSearchComposing = true; });
+    sessionSearchInput?.addEventListener('compositionend', () => { sessionSearchComposing = false; });
+    sessionSearchInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (sessionSearchComposing || e.isComposing || e.keyCode === 229)) {
+        e.preventDefault();
+      }
+    });
     $('session-search-form').addEventListener('submit', (e) => {
       e.preventDefault();
+      if (sessionSearchComposing) return;
       loadSessions(true);
     });
     $('session-load-more')?.addEventListener('click', () => loadSessions(false));
@@ -7578,6 +7624,12 @@
       }
     });
     $('dock-cp-skills')?.addEventListener('input', (e) => {
+      if (e.target && e.target.id === 'dock-skills-search' && !e.isComposing) {
+        state.dockSkillsQuery = e.target.value || '';
+        renderDockSkillsListOnly();
+      }
+    });
+    $('dock-cp-skills')?.addEventListener('compositionend', (e) => {
       if (e.target && e.target.id === 'dock-skills-search') {
         state.dockSkillsQuery = e.target.value || '';
         renderDockSkillsListOnly();

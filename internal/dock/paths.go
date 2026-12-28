@@ -100,6 +100,163 @@ func CanonicalPath(raw string) string {
 	return filepath.Clean(s)
 }
 
+// ResolveContainedPath joins relParts under baseDir and guarantees the resulting path
+// (including after symlink resolution of any existing ancestor/target) stays strictly
+// inside baseDir.
+func ResolveContainedPath(baseDir string, relParts ...string) (string, error) {
+	base := strings.TrimSpace(baseDir)
+	if base == "" || strings.ContainsRune(base, '\x00') {
+		return "", fmt.Errorf("基础目录无效")
+	}
+	absBase, err := filepath.Abs(config.ExpandPath(base))
+	if err != nil {
+		return "", fmt.Errorf("解析基础目录失败：%w", err)
+	}
+	absBase = filepath.Clean(absBase)
+	if len(relParts) == 0 {
+		return "", fmt.Errorf("目标相对路径不能为空")
+	}
+	joinedParts := make([]string, 0, len(relParts)+1)
+	joinedParts = append(joinedParts, absBase)
+	for _, part := range relParts {
+		if part == "" || strings.ContainsRune(part, '\x00') {
+			return "", fmt.Errorf("目标路径片段无效")
+		}
+		if filepath.IsAbs(part) || strings.ContainsAny(part, `/\`) || part == "." || part == ".." || strings.Contains(part, "..") {
+			return "", fmt.Errorf("目标路径片段越界：%q", part)
+		}
+		joinedParts = append(joinedParts, part)
+	}
+	target := filepath.Clean(filepath.Join(joinedParts...))
+	return EnsurePathWithin(absBase, target)
+}
+
+// EnsurePathWithin verifies target stays strictly inside baseDir, both lexically and
+// after resolving symlinks on baseDir and the nearest existing ancestor of target.
+func EnsurePathWithin(baseDir, target string) (string, error) {
+	if strings.TrimSpace(baseDir) == "" || strings.TrimSpace(target) == "" ||
+		strings.ContainsRune(baseDir, '\x00') || strings.ContainsRune(target, '\x00') {
+		return "", fmt.Errorf("路径不能为空或包含空字节")
+	}
+	absBase, err := filepath.Abs(config.ExpandPath(baseDir))
+	if err != nil {
+		return "", fmt.Errorf("解析基础目录失败：%w", err)
+	}
+	absTarget, err := filepath.Abs(config.ExpandPath(target))
+	if err != nil {
+		return "", fmt.Errorf("解析目标路径失败：%w", err)
+	}
+	absBase = filepath.Clean(absBase)
+	absTarget = filepath.Clean(absTarget)
+
+	if !isStrictSubpath(absBase, absTarget) {
+		return "", fmt.Errorf("路径逃逸出允许边界：%s", target)
+	}
+
+	realBase := resolveExistingPrefix(absBase)
+	realTarget := resolveExistingPrefix(absTarget)
+	if !isStrictSubpath(realBase, realTarget) {
+		return "", fmt.Errorf("路径（解析符号链接后）逃逸出允许边界：%s", target)
+	}
+	return absTarget, nil
+}
+
+func isStrictSubpath(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || filepath.IsAbs(rel) {
+		return false
+	}
+	if strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
+}
+
+func resolveExistingPrefix(p string) string {
+	cur := filepath.Clean(p)
+	var suffix []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(suffix)+1)
+			parts = append(parts, resolved)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p)
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// ValidateWritableOutputDir ensures an output directory is safe to create/write into,
+// rejecting filesystem roots, user home itself, ancestors of home, and system directories.
+func ValidateWritableOutputDir(rawDir string) (string, error) {
+	trimmed := strings.TrimSpace(rawDir)
+	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("输出目录路径无效")
+	}
+	expanded := config.ExpandPath(trimmed)
+	abs, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", fmt.Errorf("解析输出目录失败：%w", err)
+	}
+	abs = filepath.Clean(abs)
+	if abs == filepath.Dir(abs) {
+		return "", fmt.Errorf("拒绝使用文件系统根目录作为输出目录：%s", abs)
+	}
+	realTarget := resolveExistingPrefix(abs)
+	if realTarget == filepath.Dir(realTarget) {
+		return "", fmt.Errorf("拒绝使用文件系统根目录作为输出目录：%s", realTarget)
+	}
+
+	home := hostHome()
+	if home != "" {
+		realHome := resolveExistingPrefix(home)
+		if realTarget == realHome || isStrictSubpath(realTarget, realHome) {
+			return "", fmt.Errorf("拒绝使用用户主目录或其父目录作为输出目录：%s", abs)
+		}
+	}
+
+	tempRoot := resolveExistingPrefix(os.TempDir())
+	if realTarget == tempRoot {
+		return "", fmt.Errorf("拒绝直接使用系统临时根目录作为输出目录：%s", abs)
+	}
+
+	blockedRoots := []string{
+		"/etc", "/private/etc",
+		"/var", "/private/var",
+		"/usr", "/bin", "/sbin",
+		"/System", "/Library", "/Applications", "/opt",
+		"/tmp", "/private/tmp", "/private",
+		"/Users", "/home", "/root",
+	}
+	for _, b := range blockedRoots {
+		if strings.EqualFold(abs, b) || strings.EqualFold(realTarget, b) {
+			return "", fmt.Errorf("拒绝使用系统目录作为输出目录：%s", abs)
+		}
+	}
+
+	if fi, serr := os.Lstat(abs); serr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			st, err2 := os.Stat(abs)
+			if err2 != nil || !st.IsDir() {
+				return "", fmt.Errorf("输出目录符号链接无效或不是目录：%s", abs)
+			}
+		} else if !fi.IsDir() {
+			return "", fmt.Errorf("输出路径已存在且不是目录：%s", abs)
+		}
+	}
+	return abs, nil
+}
+
 // AtomicWriteFile writes data to path via a temp file in the same directory and atomic rename.
 func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)

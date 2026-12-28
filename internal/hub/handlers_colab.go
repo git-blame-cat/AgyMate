@@ -47,6 +47,9 @@ func (s *Server) handleColabWorkbenchEvent(ev colab.WorkbenchEvent) {
 func (s *Server) handleColabWorkbenchGet(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh") == "1"
 	if refresh {
+		if !s.requireMutationAuth(w, r) {
+			return
+		}
 		_ = s.colabCollector.Probe(r.Context(), s.Config().Colab, true)
 	}
 	snap := s.colabWB.Snapshot(r.Context(), refresh)

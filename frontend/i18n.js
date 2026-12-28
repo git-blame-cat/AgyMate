@@ -134,6 +134,27 @@
     '体检': 'Doctor',
     '缓存': 'Storage',
     '设置': 'Settings',
+    '舰队遥测与性能': 'Fleet Telemetry & Perf',
+    '守护与控制平面': 'Guardian & Control Plane',
+    '子代理控制平面分页': 'Subagent control plane tabs',
+    '自动审批与运维': 'Auto-Approve & Ops',
+    '对话台账与归档': 'Conversations & Archive',
+    '本机技能清单': 'Local Skills',
+    '自动审批守护 (Guardian)': 'Auto-Approve Guardian',
+    '全部放行': 'Allow All',
+    '严格': 'Strict',
+    '均衡': 'Balanced',
+    '自动': 'Auto',
+    '仅托管': 'Managed',
+    '暂停': 'Paused',
+    '已关闭': 'Off',
+    '事件驱动已启': 'AXObserver Active',
+    '轮询兜底': 'Polling Fallback',
+    '原生': 'Native',
+    '任务画像 (24h)': 'Task Profiles (24h)',
+    '任务画像 (7d)': 'Task Profiles (7d)',
+    'AX 性能': 'AX Perf',
+    '导出中…': 'Exporting…',
     '检测环境': 'Check Env',
     '预建槽位': 'Prepare Pool',
     '+ 派发任务': '+ Dispatch',
@@ -1349,8 +1370,8 @@
   let flushScheduled = false;
 
   function detectSystemLang() {
-    const nav = (navigator.language || navigator.userLanguage || 'en').toLowerCase();
-    return nav.startsWith('zh') ? 'zh' : 'en';
+    const nav = (navigator.language || navigator.userLanguage || 'zh').toLowerCase();
+    return nav.startsWith('en') ? 'en' : 'zh';
   }
 
   function resolveLang(pref) {

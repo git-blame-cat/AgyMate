@@ -1,6 +1,7 @@
 package dock
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,8 +10,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
+
+var swarmBoardMu sync.Mutex
 
 // SwarmTask is one DAG node in a native swarm plan. The field names mirror
 // GeminiDock's plan.json so existing plans keep working.
@@ -101,16 +105,31 @@ func ValidateSwarmPlan(plan SwarmPlan) error {
 	if len(plan.Tasks) == 0 {
 		return fmt.Errorf("plan.tasks 不能为空")
 	}
-	if strings.TrimSpace(plan.ProjectRoot) == "" {
-		return fmt.Errorf("plan.project_root 不能为空")
+	if strings.TrimSpace(plan.ProjectRoot) == "" || strings.ContainsRune(plan.ProjectRoot, '\x00') {
+		return fmt.Errorf("plan.project_root 不能为空或包含空字节")
+	}
+	if strings.ContainsRune(plan.BaseBranch, '\x00') {
+		return fmt.Errorf("plan.base_branch 包含非法空字节")
 	}
 	ids := map[string]bool{}
 	for _, t := range plan.Tasks {
-		if strings.TrimSpace(t.ID) == "" {
-			return fmt.Errorf("task.id 不能为空")
+		if err := ValidateSwarmTaskID(t.ID); err != nil {
+			return err
 		}
 		if ids[t.ID] {
 			return fmt.Errorf("task.id 重复：%s", t.ID)
+		}
+		if strings.ContainsRune(t.Brief, '\x00') {
+			return fmt.Errorf("task %s 的 brief 路径包含非法空字节", t.ID)
+		}
+		for _, op := range t.OwnedPaths {
+			if strings.ContainsRune(op, '\x00') {
+				return fmt.Errorf("task %s 的 owned_paths 包含非法空字节", t.ID)
+			}
+			clean := filepath.ToSlash(strings.TrimSpace(op))
+			if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") || strings.HasSuffix(clean, "/..") {
+				return fmt.Errorf("task %s 的 owned_paths 包含越界路径：%q", t.ID, op)
+			}
 		}
 		ids[t.ID] = true
 	}
@@ -255,6 +274,21 @@ func SwarmStateDir(projectRoot, runID string) string {
 	return filepath.Join(projectRoot, ".gemini-swarm", runID)
 }
 
+// SwarmStateDirSafe validates runID and guarantees the returned state directory
+// stays strictly inside <projectRoot>/.gemini-swarm without symlink escapes.
+func SwarmStateDirSafe(projectRoot, runID string) (string, error) {
+	root := CanonicalPath(projectRoot)
+	if root == "" || strings.ContainsRune(root, '\x00') {
+		return "", fmt.Errorf("project_root 无效")
+	}
+	runID = strings.TrimSpace(runID)
+	if err := ValidateSwarmRunID(runID); err != nil {
+		return "", err
+	}
+	base := filepath.Join(root, ".gemini-swarm")
+	return ResolveContainedPath(base, runID)
+}
+
 // NewSwarmRunID returns a timestamped run id.
 func NewSwarmRunID() string {
 	return time.Now().Format("20060102-150405")
@@ -269,10 +303,14 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 	if st, err := os.Stat(root); err != nil || !st.IsDir() {
 		return SwarmRunState{}, fmt.Errorf("project_root 不存在：%s", root)
 	}
+	runID = strings.TrimSpace(runID)
 	if runID == "" {
 		runID = NewSwarmRunID()
 	}
-	runDir := SwarmStateDir(root, runID)
+	runDir, err := SwarmStateDirSafe(root, runID)
+	if err != nil {
+		return SwarmRunState{}, err
+	}
 	if err := os.MkdirAll(filepath.Join(runDir, "worktrees"), 0o700); err != nil {
 		return SwarmRunState{}, err
 	}
@@ -347,7 +385,16 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 			wtPath := ""
 			if t.Worktree {
 				branch = fmt.Sprintf("swarm/%s/%s", runID, id)
-				wtPath = filepath.Join(runDir, "worktrees", id)
+				var wtErr error
+				wtPath, wtErr = ResolveContainedPath(filepath.Join(runDir, "worktrees"), id)
+				if wtErr != nil {
+					state.Nodes[id].Status = "failed"
+					state.Nodes[id].Error = wtErr.Error()
+					state.Nodes[id].FinishedAt = time.Now().Format("2006-01-02T15:04:05")
+					appendSwarmBoard(runDir, SwarmBoardEntry{Author: "agymate", Kind: "worktree_failed", Message: wtErr.Error(), TaskID: id})
+					_ = writeSwarmState(runDir, state)
+					return state, wtErr
+				}
 				if err := createSwarmWorktree(ctx, root, wtPath, branch, baseRef); err != nil {
 					state.Nodes[id].Status = "failed"
 					state.Nodes[id].Error = err.Error()
@@ -439,7 +486,14 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 
 // LoadSwarmRun reads .gemini-swarm/<run>/state.json.
 func LoadSwarmRun(projectRoot, runID string) (SwarmRunState, error) {
-	path := filepath.Join(SwarmStateDir(projectRoot, runID), "state.json")
+	runDir, err := SwarmStateDirSafe(projectRoot, runID)
+	if err != nil {
+		return SwarmRunState{}, err
+	}
+	path, err := ResolveContainedPath(runDir, "state.json")
+	if err != nil {
+		return SwarmRunState{}, err
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return SwarmRunState{}, err
@@ -456,7 +510,14 @@ func LoadSwarmRun(projectRoot, runID string) (SwarmRunState, error) {
 
 // ReadSwarmBoard reads board.jsonl entries.
 func ReadSwarmBoard(projectRoot, runID string, tail int) ([]SwarmBoardEntry, error) {
-	path := filepath.Join(SwarmStateDir(projectRoot, runID), "board.jsonl")
+	runDir, err := SwarmStateDirSafe(projectRoot, runID)
+	if err != nil {
+		return nil, err
+	}
+	path, err := ResolveContainedPath(runDir, "board.jsonl")
+	if err != nil {
+		return nil, err
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -480,7 +541,12 @@ func ReadSwarmBoard(projectRoot, runID string, tail int) ([]SwarmBoardEntry, err
 
 // MergeSwarmRun squash-merges done node branches in topological order.
 func MergeSwarmRun(ctx context.Context, state SwarmRunState, dryRun bool, verifyCmd string, cleanup bool) (SwarmRunState, error) {
-	root := state.ProjectRoot
+	runDir, err := SwarmStateDirSafe(state.ProjectRoot, state.RunID)
+	if err != nil {
+		return state, err
+	}
+	worktreesBase := filepath.Join(runDir, "worktrees")
+	root := CanonicalPath(state.ProjectRoot)
 	if dirty, err := gitDirty(ctx, root); err != nil {
 		return state, err
 	} else if dirty {
@@ -497,7 +563,9 @@ func MergeSwarmRun(ctx context.Context, state SwarmRunState, dryRun bool, verify
 				continue
 			}
 			if !dryRun && n.WorktreePath != "" {
-				_ = autoCommitSwarmWorktree(ctx, n.WorktreePath, state.RunID, id)
+				if safeWT, werr := EnsurePathWithin(worktreesBase, n.WorktreePath); werr == nil {
+					_ = autoCommitSwarmWorktree(ctx, safeWT, state.RunID, id)
+				}
 			}
 			if dryRun {
 				continue
@@ -522,13 +590,24 @@ func MergeSwarmRun(ctx context.Context, state SwarmRunState, dryRun bool, verify
 	return state, nil
 }
 
-// CleanSwarmRun removes worktrees and branches.
+// CleanSwarmRun removes worktrees and branches strictly contained in the swarm run's worktrees dir.
 func CleanSwarmRun(ctx context.Context, state SwarmRunState) {
+	runDir, err := SwarmStateDirSafe(state.ProjectRoot, state.RunID)
+	if err != nil {
+		return
+	}
+	worktreesBase := filepath.Join(runDir, "worktrees")
+	expectedBranchPrefix := fmt.Sprintf("swarm/%s/", state.RunID)
 	for _, n := range state.Nodes {
-		if n.WorktreePath != "" {
-			_ = runGit(ctx, state.ProjectRoot, "worktree", "remove", "--force", n.WorktreePath)
+		if n == nil {
+			continue
 		}
-		if n.Branch != "" {
+		if n.WorktreePath != "" {
+			if safeWT, werr := EnsurePathWithin(worktreesBase, n.WorktreePath); werr == nil {
+				_ = runGit(ctx, state.ProjectRoot, "worktree", "remove", "--force", safeWT)
+			}
+		}
+		if n.Branch != "" && strings.HasPrefix(n.Branch, expectedBranchPrefix) {
 			_ = runGit(ctx, state.ProjectRoot, "branch", "-D", n.Branch)
 		}
 	}
@@ -641,9 +720,21 @@ func writeSwarmState(runDir string, state SwarmRunState) error {
 }
 
 func appendSwarmBoard(runDir string, entry SwarmBoardEntry) {
+	swarmBoardMu.Lock()
+	defer swarmBoardMu.Unlock()
 	path := filepath.Join(runDir, "board.jsonl")
-	entries, _ := ReadSwarmBoard(filepath.Dir(filepath.Dir(runDir)), filepath.Base(runDir), 0)
-	entry.Seq = len(entries) + 1
+	seq := 1
+	if rf, err := os.Open(path); err == nil {
+		sc := bufio.NewScanner(rf)
+		sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
+		for sc.Scan() {
+			if strings.TrimSpace(sc.Text()) != "" {
+				seq++
+			}
+		}
+		_ = rf.Close()
+	}
+	entry.Seq = seq
 	entry.TS = time.Now().Format("2006-01-02T15:04:05")
 	raw, _ := json.Marshal(entry)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)

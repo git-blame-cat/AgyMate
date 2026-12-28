@@ -4,6 +4,26 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-28
+
+### 新增
+- **全中文顶级开源文档体系与实机截图**：全面重写主 `README.md`（并同步 `README_ZH.md`）为简体中文项目首页，归档保留英文文档 `README_EN.md`，新增中文参考资料导航 `docs/README.md`、系统架构与安全原理文档 `docs/architecture.md`、常见问题与排障速查 `docs/faq.md`，并随仓提供 4 张 1440×900 脱敏真实界面截图（`docs/assets/*.png`）。
+
+### 优化
+- **Tone UI v1.3 100/100 全面交互与视觉打磨**：
+  - Web 控制台与原生 MCP App 默认语言收敛为简体中文，清除粉彩状态框与字重失衡，浅/深双主题及 4 视口（含 390px 移动端与 404px 侧栏）均达 `100/100`（`0 Error / 0 Warning`、动效 `≤250ms`、`0px` 溢出）。
+  - 优化首屏信息密度：合并总览冗余子代理状态条使账号配额环首屏直出，单账号场景直达「复制交接」，健康态更新助手在总览静默隐藏。
+  - 修复并强化子代理中枢 `Guardian` 控制面、4 档中文策略切换、`AXObserver` 事件驱动徽章与毫秒级 AX 性能可视化，并为会话/技能检索补齐中文 IME `isComposing` 防误提交。
+- **后端热路径与一步自愈体验升级**：升级 `agymate dock check/status/perf/install-shell-mcp/setup` 中文排障提示，缺 Xcode CLT、辅助功能权限、`gemini-shell-mcp` 或父目录授权时直接给出一条命令修复指引；引入任务列表 `mtime+size` 缓存、批次单次索引扫描与有界环形台账读取。
+
+### 修复
+- **5 项 P1 安全与健壮性闭环**：
+  - **batch / swarm 路径穿越防护**：新增严格 ID 与路径/符号链接包含校验（`ValidateSafeID` / `ResolveContainedPath`），覆盖 `StartBatch`/`ReadBatch`/`WatchBatch`/`CancelBatch`、Swarm 状态/工作树/分支操作与 HTTP/CLI 入口。
+  - **ProfilesDir 与实例删除边界校验**：禁止危险目录作为 `profilesDir`，校验实例目录及 `home`/`data` 非符号链接逃逸，强化 `DeleteProfile` 布局标记与 launcher 软链检查。
+  - **research 输出与主题文件边界防护**：限制主题文件大小/行数并阻断篡改 `brief.md` 越界写盘。
+  - **Guardian fail-closed 闭环**：策略文件损坏、缺省、符号链接或权限过宽时默认降级为 `pause`（禁止自动审批），堵住 `ax_helper` 默认 `managed` 越权路径。
+  - **GET 路由只读边界与鉴权收敛**：禁止只读快照刷新时编译 `swiftc` 助手，对 `GET /api/dock|perks|colab/workbench?refresh=1` 强制校验 `X-AgyMate-Token`，收敛批量等待上限与 `launchctl` 超时。
+
 ## [0.12.0] - 2026-12-28
 
 ### Added

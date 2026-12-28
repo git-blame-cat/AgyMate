@@ -219,3 +219,83 @@ func TestGeminiDockFleetHTTPRoute(t *testing.T) {
 		t.Fatalf("expected Overview.GeminiDockFleet populated, got %+v", ov.GeminiDockFleet)
 	}
 }
+
+func TestGETRefreshSideEffectAuthAndPathGuards(t *testing.T) {
+	isolateHubTestEnv(t)
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = "127.0.0.1:3778"
+	cfg.Dock.Enabled = true
+	cfg.Dock.StateDir = t.TempDir()
+	cfg.Colab.Enabled = false
+
+	srv := NewServer(cfg, nil)
+	h := srv.Handler()
+	tok := srv.AuthToken()
+
+	// 1. GET ?refresh=1 endpoints with subprocess/disk side-effects must reject unauthenticated requests with 401.
+	for _, p := range []string{
+		"/api/dock?refresh=1",
+		"/api/perks?refresh=1",
+		"/api/colab/workbench?refresh=1",
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, p, nil, ""))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("GET %s without token expected 401, got %d: %s", p, rec.Code, rec.Body.String())
+		}
+		recAuth := httptest.NewRecorder()
+		h.ServeHTTP(recAuth, newLoopbackReq(http.MethodGet, p, nil, tok))
+		if recAuth.Code != http.StatusOK {
+			t.Fatalf("GET %s with token expected 200, got %d: %s", p, recAuth.Code, recAuth.Body.String())
+		}
+	}
+
+	// 2. Traversal IDs on batch & task routes must return 400 Bad Request.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/dock/batches/..%2Fsecret"},
+		{http.MethodGet, "/api/dock/batches/bad..id"},
+		{http.MethodPost, "/api/dock/batches/bad..id/cancel"},
+		{http.MethodGet, "/api/dock/tasks/bad..id"},
+		{http.MethodPost, "/api/dock/tasks/bad..id/stop"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, newLoopbackReq(tc.method, tc.path, []byte(`{}`), tok))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s %s expected 400, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. PUT /api/config must reject unsafe paths.profilesDir.
+	for _, badDir := range []string{"/", "~", "/etc"} {
+		body, _ := json.Marshal(map[string]any{
+			"paths": map[string]any{"profilesDir": badDir},
+		})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, newLoopbackReq(http.MethodPut, "/api/config", body, tok))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("PUT /api/config with profilesDir=%q expected 400, got %d: %s", badDir, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestReadConversationLedgerRingBufferBound(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "conv_ledger.jsonl")
+	var b bytes.Buffer
+	for i := 1; i <= 120; i++ {
+		b.WriteString(`{"conv_id":"c_` + strconv.Itoa(i) + `","task_id":"t_` + strconv.Itoa(i) + `","status":"done"}` + "\n")
+	}
+	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	items, total := readConversationLedger(path, 10)
+	if total != 120 || len(items) != 10 {
+		t.Fatalf("expected total=120 len=10, got total=%d len=%d", total, len(items))
+	}
+	if items[0].ConvID != "c_120" || items[9].ConvID != "c_111" {
+		t.Fatalf("unexpected ring buffer order: first=%s last=%s", items[0].ConvID, items[9].ConvID)
+	}
+}

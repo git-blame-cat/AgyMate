@@ -385,15 +385,31 @@ func (e *Engine) ListHelper(ctx context.Context, command string) (map[string]any
 	return data, nil
 }
 
-// ApproveAll runs the full helper's approve-all sweep.
+// ApproveAll runs the full helper's approve-all sweep with fail-closed policy enforcement.
 func (e *Engine) ApproveAll(ctx context.Context, scope, policyPath string, dryRun bool) (map[string]any, error) {
 	scope = strings.TrimSpace(scope)
 	if scope == "" {
 		scope = "managed"
 	}
-	args := []string{"approve-all", "--scope", scope, "--state-dir", e.StateDir()}
+	if err := ValidateGuardianScope(scope); err != nil {
+		return nil, err
+	}
+	polState := ResolveEffectiveGuardianPolicy(policyPath)
+	if polState.FailClosed {
+		return nil, fmt.Errorf("拒绝执行 approve-all：%s", polState.Reason)
+	}
+	if !dryRun && !polState.AllowAutoApprove {
+		return nil, fmt.Errorf("当前 Guardian 策略为 %q，已禁止自动批量批准（如需恢复请执行 agymate dock guardian mode managed）", polState.EffectiveMode)
+	}
+	effectiveScope := scope
+	if !polState.AllowAutoApprove {
+		effectiveScope = "pause"
+	}
+	args := []string{"approve-all", "--scope", effectiveScope, "--state-dir", e.StateDir()}
 	if p := strings.TrimSpace(policyPath); p != "" {
 		args = append(args, "--policy", configExpandPath(p))
+	} else if polState.Path != "" {
+		args = append(args, "--policy", polState.Path)
 	}
 	if dryRun {
 		args = append(args, "--dry-run")

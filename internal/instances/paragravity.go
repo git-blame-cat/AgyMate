@@ -194,10 +194,156 @@ func ValidateProfileName(name string) error {
 	if name == "all" || name == "custom" {
 		return fmt.Errorf("保留实例名称 %q 不可用于隔离沙盒", name)
 	}
+	if strings.ContainsRune(name, '\x00') || strings.ContainsAny(name, `/\:`) || strings.Contains(name, "..") {
+		return fmt.Errorf("实例名称 %q 包含非法路径字符或相对路径片段", name)
+	}
 	if !validProfileNameRe.MatchString(name) {
 		return fmt.Errorf("实例名称 %q 格式无效（需以字母或数字开头，仅允许字母、数字、点、下划线或连字符，长度不超过 64）", name)
 	}
 	return nil
+}
+
+// ValidateProfilesDir verifies that ProfilesDir points to a safe, dedicated container
+// directory and never to a filesystem root, user home directory (or its ancestors),
+// system directory, or OS temp root.
+func ValidateProfilesDir(rawDir string) (string, error) {
+	trimmed := strings.TrimSpace(rawDir)
+	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("隔离实例目录（profilesDir）不能为空或包含空字节")
+	}
+	expanded := config.ExpandPath(trimmed)
+	abs, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", fmt.Errorf("解析隔离实例目录失败: %w", err)
+	}
+	abs = filepath.Clean(abs)
+	if abs == filepath.Dir(abs) {
+		return "", fmt.Errorf("拒绝将文件系统根目录设为隔离实例目录: %s", abs)
+	}
+
+	realDir := resolveExistingPrefixPath(abs)
+	if realDir == filepath.Dir(realDir) {
+		return "", fmt.Errorf("拒绝将文件系统根目录设为隔离实例目录: %s", realDir)
+	}
+
+	if hostHome := ResolveHostHome(); hostHome != "" {
+		realHome := resolveExistingPrefixPath(hostHome)
+		if realDir == realHome || isStrictSubpathInst(realDir, realHome) {
+			return "", fmt.Errorf("拒绝将用户主目录或其父目录设为隔离实例目录: %s", abs)
+		}
+	}
+	if curHome, herr := os.UserHomeDir(); herr == nil && strings.TrimSpace(curHome) != "" {
+		realCurHome := resolveExistingPrefixPath(curHome)
+		if realDir == realCurHome || isStrictSubpathInst(realDir, realCurHome) {
+			return "", fmt.Errorf("拒绝将用户主目录或其父目录设为隔离实例目录: %s", abs)
+		}
+	}
+
+	tempRoot := resolveExistingPrefixPath(os.TempDir())
+	if realDir == tempRoot {
+		return "", fmt.Errorf("拒绝直接将系统临时根目录设为隔离实例目录: %s", abs)
+	}
+
+	blockedRoots := []string{
+		"/etc", "/private/etc",
+		"/var", "/private/var",
+		"/usr", "/bin", "/sbin",
+		"/System", "/Library", "/Applications", "/opt",
+		"/tmp", "/private/tmp", "/private",
+		"/Users", "/home", "/root",
+	}
+	for _, b := range blockedRoots {
+		if strings.EqualFold(abs, b) || strings.EqualFold(realDir, b) {
+			return "", fmt.Errorf("拒绝将系统目录设为隔离实例目录: %s", abs)
+		}
+	}
+
+	if info, serr := os.Lstat(abs); serr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			st, err2 := os.Stat(abs)
+			if err2 != nil || !st.IsDir() {
+				return "", fmt.Errorf("隔离实例目录符号链接无效或不是目录: %s", abs)
+			}
+		} else if !info.IsDir() {
+			return "", fmt.Errorf("隔离实例路径不是目录: %s", abs)
+		}
+	}
+	return abs, nil
+}
+
+func isStrictSubpathInst(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || filepath.IsAbs(rel) {
+		return false
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func resolveExistingPrefixPath(p string) string {
+	cur := filepath.Clean(p)
+	var suffix []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(suffix)+1)
+			parts = append(parts, resolved)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p)
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// resolveProfileDir validates both ProfilesDir and name, and ensures the resulting
+// profile directory is a direct, non-symlink child strictly contained inside ProfilesDir.
+func resolveProfileDir(cfg config.Config, name string) (profilesRoot, profileDir string, err error) {
+	if err := ValidateProfileName(name); err != nil {
+		return "", "", err
+	}
+	profilesRoot, err = ValidateProfilesDir(cfg.Paths.ProfilesDir)
+	if err != nil {
+		return "", "", err
+	}
+	profileDir = filepath.Clean(filepath.Join(profilesRoot, name))
+	if filepath.Dir(profileDir) != profilesRoot || filepath.Base(profileDir) != name {
+		return "", "", fmt.Errorf("不安全的实例目录路径 %q", name)
+	}
+
+	realRoot := resolveExistingPrefixPath(profilesRoot)
+	if linfo, lerr := os.Lstat(profileDir); lerr == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			return "", "", fmt.Errorf("拒绝操作符号链接实例目录 %q", name)
+		}
+		if !linfo.IsDir() {
+			return "", "", fmt.Errorf("实例路径不是目录 %q", name)
+		}
+		realProfile := resolveExistingPrefixPath(profileDir)
+		if filepath.Dir(realProfile) != realRoot || filepath.Base(realProfile) != name {
+			return "", "", fmt.Errorf("实例目录解析后逃逸出 ProfilesDir 边界: %q", name)
+		}
+		for _, sub := range []string{"home", "data"} {
+			subPath := filepath.Join(profileDir, sub)
+			if sinfo, serr := os.Lstat(subPath); serr == nil && sinfo.Mode()&os.ModeSymlink != 0 {
+				return "", "", fmt.Errorf("拒绝操作含符号链接子目录 %s 的实例 %q", sub, name)
+			}
+		}
+	}
+	return profilesRoot, profileDir, nil
+}
+
+func hasProfileLayoutMarker(profileDir string) bool {
+	return fileExists(filepath.Join(profileDir, "profile.json")) ||
+		dirExists(filepath.Join(profileDir, "data")) ||
+		dirExists(filepath.Join(profileDir, "home"))
 }
 
 // ExtractAccountInfo reads google_accounts.json and Antigravity standalone OAuth token
@@ -774,7 +920,10 @@ func HealProfileWithOptions(cfg config.Config, name string, opts HealOptions) (H
 }
 
 func healProfileUnlocked(cfg config.Config, name string, opts HealOptions, procs []procEntry) (HealReport, error) {
-	profileDir := filepath.Join(config.ExpandPath(cfg.Paths.ProfilesDir), name)
+	_, profileDir, err := resolveProfileDir(cfg, name)
+	if err != nil {
+		return HealReport{}, err
+	}
 	if !dirExists(profileDir) {
 		return HealReport{}, fmt.Errorf("未找到隔离实例 %q (%s)", name, profileDir)
 	}
@@ -1295,7 +1444,10 @@ func LaunchProfile(cfg config.Config, name, workspace string, forceHeal bool) (i
 	unlock := lockProfile(name)
 	defer unlock()
 
-	profileDir := filepath.Join(config.ExpandPath(cfg.Paths.ProfilesDir), name)
+	_, profileDir, err := resolveProfileDir(cfg, name)
+	if err != nil {
+		return 0, err
+	}
 	if !dirExists(profileDir) {
 		return 0, fmt.Errorf("隔离实例 %q 不存在", name)
 	}
@@ -1510,7 +1662,10 @@ func StopProfile(cfg config.Config, name string, force bool) error {
 }
 
 func stopProfileUnlocked(cfg config.Config, name string, force bool) error {
-	profileDir := filepath.Join(config.ExpandPath(cfg.Paths.ProfilesDir), name)
+	_, profileDir, err := resolveProfileDir(cfg, name)
+	if err != nil {
+		return err
+	}
 	if !dirExists(profileDir) {
 		return fmt.Errorf("隔离实例 %q 不存在", name)
 	}
@@ -1538,13 +1693,15 @@ func DeleteProfile(cfg config.Config, name string, forceStop bool) error {
 	unlock := lockProfile(name)
 	defer unlock()
 
-	profilesDir := filepath.Clean(config.ExpandPath(cfg.Paths.ProfilesDir))
-	profileDir := filepath.Join(profilesDir, name)
-	if filepath.Dir(profileDir) != profilesDir {
-		return fmt.Errorf("不安全的实例目录路径 %q", name)
+	_, profileDir, err := resolveProfileDir(cfg, name)
+	if err != nil {
+		return err
 	}
 	if !dirExists(profileDir) {
 		return fmt.Errorf("隔离实例 %q 不存在", name)
+	}
+	if !hasProfileLayoutMarker(profileDir) {
+		return fmt.Errorf("拒绝删除非 AgyMate 隔离实例目录 %q（缺少 profile.json / data / home 标记）", name)
 	}
 
 	procs := processLister()
@@ -1563,11 +1720,13 @@ func DeleteProfile(cfg config.Config, name string, forceStop bool) error {
 	invalidateProfileInspectCache(profileDir)
 	if runtime.GOOS == "darwin" {
 		realHome := ResolveHostHome()
-		appsDir := filepath.Join(realHome, "Applications")
-		stubPath := filepath.Join(appsDir, fmt.Sprintf("Antigravity (%s).app", name))
-		if filepath.Dir(stubPath) == appsDir {
-			if _, lerr := os.Lstat(stubPath); lerr == nil {
-				_ = os.RemoveAll(stubPath)
+		if realHome != "" {
+			appsDir := filepath.Clean(filepath.Join(realHome, "Applications"))
+			stubPath := filepath.Clean(filepath.Join(appsDir, fmt.Sprintf("Antigravity (%s).app", name)))
+			if filepath.Dir(stubPath) == appsDir {
+				if linfo, lerr := os.Lstat(stubPath); lerr == nil && linfo.Mode()&os.ModeSymlink == 0 {
+					_ = os.RemoveAll(stubPath)
+				}
 			}
 		}
 	}
@@ -1578,11 +1737,10 @@ func DeleteProfile(cfg config.Config, name string, forceStop bool) error {
 // and a macOS ~/Applications/Antigravity (<name>).app launcher bundle.
 func CreateProfile(cfg config.Config, opts CreateProfileOpts) (ProfileMeta, error) {
 	name := strings.TrimSpace(opts.Name)
-	if err := ValidateProfileName(name); err != nil {
+	_, profileDir, err := resolveProfileDir(cfg, name)
+	if err != nil {
 		return ProfileMeta{}, err
 	}
-	profilesDir := config.ExpandPath(cfg.Paths.ProfilesDir)
-	profileDir := filepath.Join(profilesDir, name)
 	if dirExists(profileDir) {
 		return ProfileMeta{}, fmt.Errorf("隔离实例 %q 已存在", name)
 	}

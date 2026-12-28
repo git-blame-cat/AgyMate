@@ -94,8 +94,14 @@ func TestStartBatchValidation(t *testing.T) {
 	if _, err := mgr.StartBatch(nil, BatchSpec{Tasks: []BatchTaskSpec{{Dir: dir}}}); err == nil {
 		t.Fatalf("expected missing brief error")
 	}
-	if got := sanitizeBatchID("my batch/2026"); got != "my-batch-2026" {
-		t.Fatalf("sanitizeBatchID = %q", got)
+	if _, err := resolveStartBatchID("my batch/2026"); err == nil {
+		t.Fatalf("expected resolveStartBatchID to reject unsafe characters and path separators")
+	}
+	if _, err := resolveStartBatchID("../escape"); err == nil {
+		t.Fatalf("expected resolveStartBatchID to reject path traversal")
+	}
+	if got, err := resolveStartBatchID("my-batch-2026"); err != nil || got != "my-batch-2026" {
+		t.Fatalf("resolveStartBatchID(valid) = %q, %v", got, err)
 	}
 }
 

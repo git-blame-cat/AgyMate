@@ -347,7 +347,16 @@ func readConversationLedger(path string, limit int) ([]ConversationLedgerItem, i
 	}
 	defer f.Close()
 
-	var all []ConversationLedgerItem
+	if limit <= 0 {
+		limit = defaultConversationLedgerLimit
+	}
+	if limit > maxConversationLedgerLimit {
+		limit = maxConversationLedgerLimit
+	}
+
+	// Keep only the newest `limit` entries in a bounded ring buffer to avoid O(total) memory growth.
+	ring := make([]ConversationLedgerItem, limit)
+	total := 0
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 	for scanner.Scan() {
@@ -371,7 +380,7 @@ func readConversationLedger(path string, limit int) ([]ConversationLedgerItem, i
 			owned = *raw.OwnedByGeminiDockCamel
 		}
 		dir := strings.TrimSpace(raw.Dir)
-		item := ConversationLedgerItem{
+		ring[total%limit] = ConversationLedgerItem{
 			ConvID:            convID,
 			TaskID:            taskID,
 			Dir:               dir,
@@ -381,23 +390,20 @@ func readConversationLedger(path string, limit int) ([]ConversationLedgerItem, i
 			Model:             firstNonEmpty(raw.Model, raw.ActualModel, raw.ModelTier),
 			OwnedByGeminiDock: owned,
 		}
-		all = append(all, item)
+		total++
 	}
 
-	total := len(all)
 	if total == 0 {
 		return []ConversationLedgerItem{}, 0
-	}
-	if limit <= 0 {
-		limit = defaultConversationLedgerLimit
 	}
 	count := total
 	if count > limit {
 		count = limit
 	}
 	out := make([]ConversationLedgerItem, 0, count)
-	for i := total - 1; i >= 0 && len(out) < count; i-- {
-		it := all[i]
+	for offset := 1; offset <= count; offset++ {
+		idx := (total - offset) % limit
+		it := ring[idx]
 		if it.Dir != "" && it.TaskID != "" {
 			it.ResultPreview = readSafeResultPreview(it.Dir, it.TaskID, maxResultPreviewBytes)
 		}

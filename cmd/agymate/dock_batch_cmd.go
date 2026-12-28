@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,15 +131,19 @@ func startBatchViaHub(cfg config.Config, spec dock.BatchSpec) (dock.BatchManifes
 }
 
 func fetchBatchViaHub(cfg config.Config, batchID string, wait bool, timeout time.Duration) (dock.BatchStatus, error) {
-	url := "http://" + cfg.ListenAddr + "/api/dock/batches/" + batchID
+	batchID = strings.TrimSpace(batchID)
+	if err := dock.ValidateBatchID(batchID); err != nil {
+		return dock.BatchStatus{}, err
+	}
+	endpoint := "http://" + cfg.ListenAddr + "/api/dock/batches/" + url.PathEscape(batchID)
 	if wait {
 		secs := int(timeout.Seconds())
 		if secs <= 0 {
 			secs = 1800
 		}
-		url += fmt.Sprintf("?wait=1&timeout=%d", secs)
+		endpoint += fmt.Sprintf("?wait=1&timeout=%d", secs)
 	}
-	resp, err := hubRequest(http.MethodGet, url, nil, timeout+15*time.Second)
+	resp, err := hubRequest(http.MethodGet, endpoint, nil, timeout+15*time.Second)
 	if err != nil {
 		return dock.BatchStatus{}, fmt.Errorf("Hub 不可达：%w", err)
 	}
@@ -367,7 +372,11 @@ func cmdDockCancel() *cobra.Command {
 			cfg := loadCfg()
 			switch {
 			case strings.TrimSpace(batchID) != "":
-				resp, err := hubRequest(http.MethodPost, "http://"+cfg.ListenAddr+"/api/dock/batches/"+strings.TrimSpace(batchID)+"/cancel", []byte("{}"), 15*time.Second)
+				bid := strings.TrimSpace(batchID)
+				if err := dock.ValidateBatchID(bid); err != nil {
+					return err
+				}
+				resp, err := hubRequest(http.MethodPost, "http://"+cfg.ListenAddr+"/api/dock/batches/"+url.PathEscape(bid)+"/cancel", []byte("{}"), 15*time.Second)
 				if err != nil {
 					return fmt.Errorf("Hub 不可达：%w", err)
 				}
@@ -379,11 +388,15 @@ func cmdDockCancel() *cobra.Command {
 				if asJSON {
 					fmt.Println(string(raw))
 				} else {
-					fmt.Printf("batch %s 取消请求已发送\n", batchID)
+					fmt.Printf("batch %s 取消请求已发送\n", bid)
 				}
 				return nil
 			case strings.TrimSpace(taskID) != "":
-				resp, err := hubRequest(http.MethodPost, "http://"+cfg.ListenAddr+"/api/dock/tasks/"+strings.TrimSpace(taskID)+"/cancel", []byte("{}"), 15*time.Second)
+				tid := strings.TrimSpace(taskID)
+				if err := dock.ValidateTaskID(tid); err != nil {
+					return err
+				}
+				resp, err := hubRequest(http.MethodPost, "http://"+cfg.ListenAddr+"/api/dock/tasks/"+url.PathEscape(tid)+"/cancel", []byte("{}"), 15*time.Second)
 				if err != nil {
 					return fmt.Errorf("Hub 不可达：%w", err)
 				}

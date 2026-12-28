@@ -228,6 +228,7 @@
             <div class="row-head">
               <span class="label">账号与配额</span>
               <div class="acts">
+                <button type="button" class="text ghost" id="btn-overview-handoff" hidden data-tip="导出最近活跃会话的脱敏交接简报到剪贴板">复制交接</button>
                 <button type="button" class="text" id="btn-open-create-top">+ 实例</button>
               </div>
             </div>
@@ -393,7 +394,7 @@
 
           <div class="section-block" id="dock-fleet-section">
             <div class="row-head">
-              <span class="label">Dock Fleet 遥测</span>
+              <span class="label">舰队遥测与性能</span>
               <div class="acts" id="dock-fleet-meta"></div>
             </div>
             <div id="dock-fleet-summary"></div>
@@ -402,15 +403,15 @@
 
           <div class="section-block" id="dock-control-plane">
             <div class="row-head">
-              <span class="label">Dock 控制平面</span>
+              <span class="label">守护与控制平面</span>
               <div class="acts" id="dock-cp-meta">
                 <button type="button" class="text ghost" id="btn-dock-cp-refresh">刷新控制面</button>
               </div>
             </div>
-            <div class="settings-tabs dock-cp-tabs" id="dock-cp-tabs" role="tablist" aria-label="Dock 控制平面分页">
-              <button type="button" class="settings-tab on" role="tab" aria-selected="true" data-dcptab="guardian">Guardian &amp; 运维总控</button>
-              <button type="button" class="settings-tab" role="tab" aria-selected="false" data-dcptab="conversations">Gemini.app 对话台账 &amp; 归档</button>
-              <button type="button" class="settings-tab" role="tab" aria-selected="false" data-dcptab="skills">本机 Skills 可视化清单</button>
+            <div class="settings-tabs dock-cp-tabs" id="dock-cp-tabs" role="tablist" aria-label="子代理控制平面分页">
+              <button type="button" class="settings-tab on" role="tab" aria-selected="true" data-dcptab="guardian">自动审批与运维</button>
+              <button type="button" class="settings-tab" role="tab" aria-selected="false" data-dcptab="conversations">对话台账与归档</button>
+              <button type="button" class="settings-tab" role="tab" aria-selected="false" data-dcptab="skills">本机技能清单</button>
             </div>
             <div class="dock-cp-pane" data-dcppane="guardian" id="dock-cp-guardian"></div>
             <div class="dock-cp-pane" data-dcppane="conversations" id="dock-cp-conversations" hidden></div>
@@ -699,7 +700,7 @@
 
           <div class="qt-wrap">
             <table class="qt">
-              <thead><tr><th>账号</th><th>会话</th><th class="num">Brain</th><th class="num">对话库</th><th class="num">总计</th><th>状态</th></tr></thead>
+              <thead><tr><th>账号</th><th>会话</th><th class="num">推理缓存</th><th class="num">对话库</th><th class="num">总计</th><th>状态</th></tr></thead>
               <tbody id="cache-body"></tbody>
             </table>
           </div>
@@ -727,7 +728,7 @@
                       <div class="name">语言</div>
                     </div>
                     <button type="button" class="field" data-select="cfg-lang" id="cfg-lang">
-                      <span class="v">跟随系统</span>
+                      <span class="v">简体中文</span>
                       <span class="chev"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 3.75 5 6.25 7.5 3.75" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
                     </button>
                   </div>

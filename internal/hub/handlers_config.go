@@ -158,6 +158,11 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	if next.Paths.ProfilesDir == "" {
 		next.Paths.ProfilesDir = cur.Paths.ProfilesDir
 	}
+	if _, err := instances.ValidateProfilesDir(next.Paths.ProfilesDir); err != nil {
+		s.cfgSaveMu.Unlock()
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	next.Colab.CLIPath = strings.TrimSpace(next.Colab.CLIPath)
 	if next.Colab.PollIntervalSec < 15 {
 		next.Colab.PollIntervalSec = 60

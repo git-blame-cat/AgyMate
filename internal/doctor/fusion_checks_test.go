@@ -157,4 +157,17 @@ func TestBuildGeminiDockFusionCheck(t *testing.T) {
 	if c.Status != "warn" || !strings.Contains(c.Summary, "等待辅助功能权限") {
 		t.Fatalf("expected warn when guardian waiting_tcc, got %+v", c)
 	}
+
+	// 5. Guardian fail-closed -> warn with remediation
+	guardianStatusFn = func() *dock.FleetGuardianSnapshot {
+		return &dock.FleetGuardianSnapshot{
+			Mode:        "pause",
+			FailClosed:  true,
+			PolicyError: "审批策略文件 JSON 损坏",
+		}
+	}
+	c = buildGeminiDockFusionCheck()
+	if c.Status != "warn" || !strings.Contains(c.Summary, "fail-closed") || !strings.Contains(c.Detail, "JSON 损坏") {
+		t.Fatalf("expected warn for fail-closed guardian, got %+v", c)
+	}
 }

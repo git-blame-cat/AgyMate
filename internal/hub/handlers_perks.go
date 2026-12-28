@@ -67,6 +67,11 @@ func (s *Server) perksLiveInputs() perks.LiveInputs {
 func (s *Server) handlePerksGet(w http.ResponseWriter, r *http.Request) {
 	inputs := s.perksLiveInputs()
 	if r.URL.Query().Get("refresh") == "1" {
+		// ProbeAll executes gcloud subprocesses, external API key verification, and persists perks state;
+		// require the local token so unauthenticated GET cannot trigger write/process side-effects.
+		if !s.requireMutationAuth(w, r) {
+			return
+		}
 		snap := s.perksMgr.ProbeAll(r.Context(), inputs)
 		s.broadcast("perks")
 		writeJSON(w, http.StatusOK, snap)

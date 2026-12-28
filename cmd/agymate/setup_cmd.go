@@ -16,7 +16,9 @@ import (
 
 	agymate "github.com/realchendahuang/AgyMate"
 	"github.com/realchendahuang/AgyMate/internal/config"
+	"github.com/realchendahuang/AgyMate/internal/dock"
 	"github.com/realchendahuang/AgyMate/internal/doctor"
+	"github.com/realchendahuang/AgyMate/internal/instances"
 	"github.com/realchendahuang/AgyMate/internal/setup"
 	"github.com/realchendahuang/AgyMate/internal/telemetry"
 	"github.com/realchendahuang/AgyMate/internal/version"
@@ -44,10 +46,20 @@ func cmdSetup() *cobra.Command {
 			}
 			printSetupReport(rep, "部署")
 			if !rep.OK {
-				return fmt.Errorf("部分步骤执行失败，请查看上方提示或运行 `agymate doctor`")
+				return fmt.Errorf("部分步骤执行失败，可执行一键自愈：agymate doctor --fix（或运行 agymate doctor 查看详情）")
 			}
 			if !rep.DryRun {
 				fmt.Printf("\n==> 完成！Web 控制台: http://%s | 插件 MCP App: agymate_hub | CLI: %s\n", rep.ListenAddr, rep.BinPath)
+				if plat := dock.ProbePlatform(""); plat.Supported && plat.AppInstalled {
+					switch {
+					case !plat.HelperBuilt && plat.SwiftcPath == "":
+						fmt.Println("提示：检测到本机已安装 Gemini.app，缺少 Xcode CLT；运行 `xcode-select --install && agymate dock check` 即可启用多路后台子代理。")
+					case !plat.HelperBuilt:
+						fmt.Println("提示：检测到本机已安装 Gemini.app，运行 `agymate dock check && agymate dock install-shell-mcp` 即可启用多路后台子代理。")
+					case !dock.LocalMCPBridgeAvailable():
+						fmt.Println("提示：检测到本机已安装 Gemini.app，运行 `agymate dock install-shell-mcp` 即可开启零弹窗高速终端通道。")
+					}
+				}
 			}
 			return nil
 		},
@@ -493,6 +505,9 @@ func applyConfigKeyValue(cfg *config.Config, key, val string) error {
 	case "paths.ideapppath":
 		cfg.Paths.IDEAppPath = val
 	case "paths.profilesdir":
+		if _, err := instances.ValidateProfilesDir(val); err != nil {
+			return err
+		}
 		cfg.Paths.ProfilesDir = val
 	default:
 		return fmt.Errorf("不支持的配置键 %q（可用 `agymate config show` 查看结构）", key)

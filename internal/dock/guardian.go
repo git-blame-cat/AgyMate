@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,41 +18,206 @@ import (
 	"github.com/realchendahuang/AgyMate/internal/config"
 )
 
+// GuardianPolicyState is the fail-closed evaluation of approve-policy.json.
+// Whenever a policy file exists but is unreadable, corrupted, has overly permissive
+// permissions on Unix, or declares an unknown/missing mode, FailClosed is true and
+// EffectiveMode / HelperMode force "pause" with AllowAutoApprove = false.
+type GuardianPolicyState struct {
+	Path             string
+	Exists           bool
+	RawMode          string
+	EffectiveMode    string
+	HelperMode       string // all | managed | pause
+	AllowAutoApprove bool
+	FailClosed       bool
+	Reason           string
+	Policy           map[string]any
+}
+
 // GuardianPolicyPath returns the AgyMate-owned approval policy path.
 func GuardianPolicyPath() string {
 	return filepath.Join(filepath.Dir(config.ConfigPath()), "approve-policy.json")
 }
 
+// ResolveEffectiveGuardianPolicy loads and validates approve-policy.json with strict
+// fail-closed semantics: corrupted JSON, unknown/missing modes, unreadable files,
+// non-regular files, or group/world-writable Unix permissions never silently widen
+// privileges and always degrade to "pause" (no auto-approval).
+func ResolveEffectiveGuardianPolicy(overridePath string) GuardianPolicyState {
+	var candidates []string
+	if p := strings.TrimSpace(overridePath); p != "" {
+		candidates = []string{configExpandPath(p)}
+	} else {
+		primary := GuardianPolicyPath()
+		legacy := filepath.Join(hostHome(), ".config", "geminidock", "approve-policy.json")
+		candidates = []string{primary}
+		if filepath.Clean(legacy) != filepath.Clean(primary) {
+			candidates = append(candidates, legacy)
+		}
+	}
+
+	for _, path := range candidates {
+		linfo, lerr := os.Lstat(path)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				continue
+			}
+			return GuardianPolicyState{
+				Path:             path,
+				Exists:           true,
+				EffectiveMode:    "pause",
+				HelperMode:       "pause",
+				AllowAutoApprove: false,
+				FailClosed:       true,
+				Reason:           fmt.Sprintf("无法检查审批策略文件权限（%v），已按安全优先降级为 pause", lerr),
+			}
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			return GuardianPolicyState{
+				Path:             path,
+				Exists:           true,
+				EffectiveMode:    "pause",
+				HelperMode:       "pause",
+				AllowAutoApprove: false,
+				FailClosed:       true,
+				Reason:           "拒绝读取符号链接审批策略文件，已按安全优先降级为 pause；请执行 agymate dock guardian policy init 重建",
+			}
+		}
+		if !linfo.Mode().IsRegular() {
+			return GuardianPolicyState{
+				Path:             path,
+				Exists:           true,
+				EffectiveMode:    "pause",
+				HelperMode:       "pause",
+				AllowAutoApprove: false,
+				FailClosed:       true,
+				Reason:           "审批策略路径不是普通文件，已按安全优先降级为 pause",
+			}
+		}
+		if runtime.GOOS != "windows" && linfo.Mode().Perm()&0o022 != 0 {
+			return GuardianPolicyState{
+				Path:             path,
+				Exists:           true,
+				EffectiveMode:    "pause",
+				HelperMode:       "pause",
+				AllowAutoApprove: false,
+				FailClosed:       true,
+				Reason:           fmt.Sprintf("审批策略文件权限过于宽松（%04o，存在篡改风险），已按安全优先降级为 pause；请执行 chmod 600 %s", linfo.Mode().Perm(), path),
+			}
+		}
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return GuardianPolicyState{
+				Path:             path,
+				Exists:           true,
+				EffectiveMode:    "pause",
+				HelperMode:       "pause",
+				AllowAutoApprove: false,
+				FailClosed:       true,
+				Reason:           fmt.Sprintf("读取审批策略文件失败（%v），已按安全优先降级为 pause", rerr),
+			}
+		}
+		var policy map[string]any
+		if jerr := json.Unmarshal(raw, &policy); jerr != nil || policy == nil {
+			return GuardianPolicyState{
+				Path:             path,
+				Exists:           true,
+				EffectiveMode:    "pause",
+				HelperMode:       "pause",
+				AllowAutoApprove: false,
+				FailClosed:       true,
+				Reason:           "审批策略文件 JSON 损坏，已按安全优先降级为 pause；请执行 agymate dock guardian policy init 修复",
+			}
+		}
+		rawModeVal, ok := policy["mode"].(string)
+		mode := strings.TrimSpace(rawModeVal)
+		if !ok || mode == "" {
+			return GuardianPolicyState{
+				Path:             path,
+				Exists:           true,
+				EffectiveMode:    "pause",
+				HelperMode:       "pause",
+				AllowAutoApprove: false,
+				FailClosed:       true,
+				Reason:           "审批策略文件缺少有效 mode 字段，已按安全优先降级为 pause；请执行 agymate dock guardian policy init 修复",
+				Policy:           policy,
+			}
+		}
+		if ValidateGuardianMode(mode) != nil {
+			return GuardianPolicyState{
+				Path:             path,
+				Exists:           true,
+				RawMode:          mode,
+				EffectiveMode:    "pause",
+				HelperMode:       "pause",
+				AllowAutoApprove: false,
+				FailClosed:       true,
+				Reason:           fmt.Sprintf("审批策略包含未知模式 %q，已按安全优先降级为 pause；请执行 agymate dock guardian mode managed 修复", mode),
+				Policy:           policy,
+			}
+		}
+
+		helperMode, allow := mapGuardianModeToHelper(mode)
+		return GuardianPolicyState{
+			Path:             path,
+			Exists:           true,
+			RawMode:          mode,
+			EffectiveMode:    mode,
+			HelperMode:       helperMode,
+			AllowAutoApprove: allow,
+			FailClosed:       false,
+			Policy:           policy,
+		}
+	}
+
+	// No policy file configured yet: default managed baseline (scoped only to managed tasks).
+	return GuardianPolicyState{
+		Path:             candidates[0],
+		Exists:           false,
+		EffectiveMode:    "managed",
+		HelperMode:       "managed",
+		AllowAutoApprove: true,
+		FailClosed:       false,
+	}
+}
+
+func mapGuardianModeToHelper(mode string) (helperMode string, allowAutoApprove bool) {
+	switch mode {
+	case "off", "pause", "strict":
+		// ax_helper.swift only recognizes all|managed|pause and would fail open to managed
+		// if given off/strict; force helper to pause so no card is auto-approved.
+		return "pause", false
+	case "all", "auto":
+		return "all", true
+	case "managed", "balanced":
+		return "managed", true
+	default:
+		return "pause", false
+	}
+}
+
 // GuardianStatusSnapshot reads policy + approvals + LaunchAgent state.
 func GuardianStatusSnapshot() *FleetGuardianSnapshot {
 	out := &FleetGuardianSnapshot{RecentApprovals: []FleetApprovalEvent{}}
-	policyPaths := []string{GuardianPolicyPath(), filepath.Join(hostHome(), ".config", "geminidock", "approve-policy.json")}
-	for _, path := range policyPaths {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		var policy map[string]any
-		if json.Unmarshal(raw, &policy) == nil {
-			out.PolicyExists = true
-			out.PolicyPath = path
-			out.Policy = policy
-			if mode, ok := policy["mode"].(string); ok {
-				out.Mode = mode
-			}
-		}
-		break
-	}
-	if out.Mode == "" {
-		out.Mode = "managed"
-	}
+	polState := ResolveEffectiveGuardianPolicy("")
+	out.PolicyExists = polState.Exists
+	out.PolicyPath = polState.Path
+	out.Policy = polState.Policy
+	out.Mode = polState.EffectiveMode
+	out.FailClosed = polState.FailClosed
+	out.PolicyError = polState.Reason
+
 	home := hostHome()
 	label := "com.agymate.dock.guardian"
 	out.LaunchAgentPath = filepath.Join(home, "Library", "LaunchAgents", label+".plist")
 	if _, err := os.Stat(out.LaunchAgentPath); err == nil {
 		out.LaunchAgentInstalled = true
 	}
-	out.Running = exec.Command("launchctl", "print", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Run() == nil
+	if runtime.GOOS == "darwin" {
+		lctx, lcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		out.Running = exec.CommandContext(lctx, "launchctl", "print", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Run() == nil
+		lcancel()
+	}
 
 	// Read live runtime telemetry from guardian.json (native dock state dir first).
 	statusPaths := []string{
@@ -76,8 +242,10 @@ func GuardianStatusSnapshot() *FleetGuardianSnapshot {
 		if rt.PID > 0 && PIDAlive(rt.PID) {
 			out.Running = true
 		}
-		if out.Mode == "" && strings.TrimSpace(rt.Mode) != "" {
-			out.Mode = strings.TrimSpace(rt.Mode)
+		if !polState.FailClosed && out.Mode == "" {
+			if rtMode := strings.TrimSpace(rt.Mode); rtMode != "" && ValidateGuardianMode(rtMode) == nil {
+				out.Mode = rtMode
+			}
 		}
 		break
 	}
@@ -96,6 +264,7 @@ func GuardianStatusSnapshot() *FleetGuardianSnapshot {
 		approved, blocked, total := 0, 0, 0
 		var recent []FleetApprovalEvent
 		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 		for sc.Scan() {
 			var row map[string]any
 			if json.Unmarshal(sc.Bytes(), &row) != nil {
@@ -106,7 +275,7 @@ func GuardianStatusSnapshot() *FleetGuardianSnapshot {
 				continue
 			}
 			total++
-			decision := fmt.Sprint(row["decision"])
+			decision := stringField(row, "decision")
 			switch decision {
 			case "approved":
 				approved++
@@ -115,13 +284,13 @@ func GuardianStatusSnapshot() *FleetGuardianSnapshot {
 			}
 			recent = append(recent, FleetApprovalEvent{
 				Timestamp:    ts,
-				ISOTimestamp: fmt.Sprint(row["ts"]),
+				ISOTimestamp: stringField(row, "ts"),
 				Decision:     decision,
-				Category:     firstNonEmptyStr(fmt.Sprint(row["card_kind"]), fmt.Sprint(row["category"])),
-				Tool:         firstNonEmptyStr(fmt.Sprint(row["tool"]), fmt.Sprint(row["subject"])),
-				Title:        fmt.Sprint(row["card_title"]),
-				Reason:       fmt.Sprint(row["reason"]),
-				ConvID:       firstNonEmptyStr(fmt.Sprint(row["conv_id"]), fmt.Sprint(row["convId"])),
+				Category:     firstNonEmptyStr(stringField(row, "card_kind"), stringField(row, "category")),
+				Tool:         firstNonEmptyStr(stringField(row, "tool"), stringField(row, "subject")),
+				Title:        stringField(row, "card_title"),
+				Reason:       stringField(row, "reason"),
+				ConvID:       firstNonEmptyStr(stringField(row, "conv_id"), stringField(row, "convId")),
 			})
 		}
 		_ = f.Close()
@@ -159,11 +328,20 @@ func approvalTimestamp(row map[string]any) int64 {
 
 // InstallGuardianLaunchAgent writes and bootstraps the guardian LaunchAgent.
 func InstallGuardianLaunchAgent(interval, scope string) (string, error) {
-	if strings.TrimSpace(interval) == "" {
+	interval = strings.TrimSpace(interval)
+	if interval == "" {
 		interval = "2s"
 	}
-	if strings.TrimSpace(scope) == "" {
+	dur, err := time.ParseDuration(interval)
+	if err != nil || dur < 500*time.Millisecond || dur > 10*time.Minute {
+		return "", fmt.Errorf("无效的扫描间隔 %q（期望如 2s / 4s，范围 500ms..10m）", interval)
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
 		scope = "managed"
+	}
+	if err := ValidateGuardianScope(scope); err != nil {
+		return "", err
 	}
 	bin := config.ResolveCLIBinary("", "")
 	home := hostHome()
@@ -186,7 +364,15 @@ func InstallGuardianLaunchAgent(interval, scope string) (string, error) {
 <key>StandardOutPath</key><string>%s</string>
 <key>StandardErrorPath</key><string>%s</string>
 </dict></plist>
-`, label, bin, interval, scope, GuardianPolicyPath(), filepath.Join(logDir, "guardian.stdout.log"), filepath.Join(logDir, "guardian.stderr.log"))
+`,
+		html.EscapeString(label),
+		html.EscapeString(bin),
+		html.EscapeString(interval),
+		html.EscapeString(scope),
+		html.EscapeString(GuardianPolicyPath()),
+		html.EscapeString(filepath.Join(logDir, "guardian.stdout.log")),
+		html.EscapeString(filepath.Join(logDir, "guardian.stderr.log")),
+	)
 	if err := os.WriteFile(path, []byte(plist), 0o644); err != nil {
 		return "", err
 	}
@@ -210,7 +396,8 @@ func UninstallGuardianLaunchAgent() error {
 	return nil
 }
 
-// SetGuardianMode writes the approval mode into the AgyMate policy file.
+// SetGuardianMode writes the approval mode into the AgyMate policy file, ensuring
+// restrictive modes (off/pause/strict) clear any leftover auto_session overrides.
 func SetGuardianMode(mode string) (string, error) {
 	mode = strings.TrimSpace(mode)
 	if err := ValidateGuardianMode(mode); err != nil {
@@ -220,9 +407,22 @@ func SetGuardianMode(mode string) (string, error) {
 	policy := map[string]any{"mode": mode, "sweep_interval_sec": 2.0, "debounce_ms": 50, "allow_tools": []string{}, "deny_patterns": []string{}}
 	if raw, err := os.ReadFile(path); err == nil {
 		var existing map[string]any
-		if json.Unmarshal(raw, &existing) == nil {
+		if json.Unmarshal(raw, &existing) == nil && existing != nil {
 			existing["mode"] = mode
 			policy = existing
+		}
+	}
+	switch mode {
+	case "off", "pause", "strict":
+		policy["tool_run"] = "ask_human"
+		policy["permission_card"] = "ask_human"
+		policy["remote_network"] = "ask_human"
+	case "managed", "balanced":
+		// Drop full-auto session overrides when downgrading back to managed/balanced.
+		for _, k := range []string{"tool_run", "permission_card", "remote_network"} {
+			if v, ok := policy[k].(string); ok && v == "auto_session" {
+				delete(policy, k)
+			}
 		}
 	}
 	raw, _ := json.MarshalIndent(policy, "", "  ")
@@ -235,6 +435,7 @@ func SetGuardianMode(mode string) (string, error) {
 // SetGuardianAuto toggles full-auto approval. When enabled the helper skips
 // every redline, hard-deny and ask-human branch and always clicks Allow.
 // The setting is an explicit local opt-in; fresh installs keep it false.
+// Disabling clears all auto_session overrides so no full-auto privilege lingers.
 func SetGuardianAuto(enabled bool) (string, error) {
 	path := GuardianPolicyPath()
 	policy := map[string]any{}
@@ -252,6 +453,9 @@ func SetGuardianAuto(enabled bool) (string, error) {
 		}
 	} else {
 		policy["mode"] = "managed"
+		delete(policy, "tool_run")
+		delete(policy, "permission_card")
+		delete(policy, "remote_network")
 	}
 	raw, err := json.MarshalIndent(policy, "", "  ")
 	if err != nil {
@@ -319,9 +523,17 @@ func (e *Engine) guardianHelperArgs(interval time.Duration, scope, policyPath st
 		"--state-dir", e.StateDir(),
 		"--sweep-sec", strconv.FormatFloat(sweepSec, 'f', -1, 64),
 	}
-	switch strings.TrimSpace(scope) {
-	case "all", "managed", "pause":
-		args = append(args, "--mode", strings.TrimSpace(scope))
+
+	// Fail-closed policy check: if the policy file exists and is corrupted, insecure,
+	// unknown, or restrictive (off/pause/strict), force --mode pause regardless of scope.
+	polState := ResolveEffectiveGuardianPolicy(pol)
+	if polState.FailClosed || (polState.Exists && !polState.AllowAutoApprove) {
+		args = append(args, "--mode", "pause")
+	} else {
+		switch strings.TrimSpace(scope) {
+		case "all", "managed", "pause":
+			args = append(args, "--mode", strings.TrimSpace(scope))
+		}
 	}
 	if exitIfLocked {
 		args = append(args, "--exit-if-locked")
@@ -335,6 +547,11 @@ func (e *Engine) guardianHelperArgs(interval time.Duration, scope, policyPath st
 func (e *Engine) RunGuardianDaemon(ctx context.Context, interval time.Duration, scope, policyPath string) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if s := strings.TrimSpace(scope); s != "" {
+		if err := ValidateGuardianScope(s); err != nil {
+			return err
+		}
 	}
 	if err := e.ensureStateDirs(); err != nil {
 		return err
@@ -397,6 +614,10 @@ func (e *Engine) RunGuardianDaemon(ctx context.Context, interval time.Duration, 
 // Callers must invoke the returned stop function on exit.
 func (e *Engine) StartSessionGuardian(ctx context.Context) (func(), bool) {
 	if runtime.GOOS != "darwin" {
+		return nil, false
+	}
+	polState := ResolveEffectiveGuardianPolicy(GuardianPolicyPath())
+	if polState.FailClosed || !polState.AllowAutoApprove {
 		return nil, false
 	}
 	if IsTrustedGuardianActive(e.StateDir(), 30*time.Second) {

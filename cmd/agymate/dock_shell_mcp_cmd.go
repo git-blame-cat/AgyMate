@@ -75,14 +75,19 @@ func cmdDockInstallShellMCP() *cobra.Command {
 
 			if !noTest {
 				if err := smokeTestShellMCPWrapper(outPath); err != nil {
-					return fmt.Errorf("握手自检失败：%w", err)
+					return fmt.Errorf("握手自检失败：%w（可检查 %s 是否可执行，或重试：agymate dock install-shell-mcp --native-bin \"$(which agymate)\"）", err, nativeBin)
 				}
-				fmt.Println("握手自检通过：host_exec / read_log / read_files / edit_file / rg_search 均已就绪。")
+				fmt.Println("✓ 握手自检通过：host_exec / read_log / read_files / edit_file / rg_search 均已就绪。")
 			}
-			fmt.Println("\n下一步（一次性在 Gemini.app UI 绑定）：")
-			fmt.Println("  1. 打开 Gemini.app -> 自定义 -> 关联应用（连接器）-> 自定义 -> 本地 MCP")
-			fmt.Printf("  2. 名称填 gemini-shell-mcp，路径填：%s\n", outPath)
-			fmt.Println("  3. 开启后运行 `agymate dock check` 或 `grun check` 确认零弹窗高速通道生效。")
+			if det, ok := dock.DetectRegisteredLocalShellMCP(); ok {
+				fmt.Printf("✓ 检测到 Gemini.app 已注册本地 MCP：%s（工具：%s），无需重复绑定。\n", det.ServerName, det.ToolName)
+				fmt.Println("  验证通道命令：agymate dock check")
+			} else {
+				fmt.Println("\n下一步（一次性在 Gemini.app UI 绑定）：")
+				fmt.Println("  1. 打开 Gemini.app -> 自定义 -> 关联应用（连接器）-> 自定义 -> 本地 MCP")
+				fmt.Printf("  2. 名称填 gemini-shell-mcp，路径填：%s\n", outPath)
+				fmt.Println("  3. 绑定后一键校验：agymate dock check")
+			}
 			return nil
 		},
 	}

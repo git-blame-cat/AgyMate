@@ -115,6 +115,8 @@ type FleetGuardianSnapshot struct {
 	PolicyExists         bool                 `json:"policyExists"`
 	PolicyPath           string               `json:"policyPath,omitempty"`
 	Policy               map[string]any       `json:"policy,omitempty"`
+	FailClosed           bool                 `json:"failClosed,omitempty"`
+	PolicyError          string               `json:"policyError,omitempty"`
 	LaunchAgentInstalled bool                 `json:"launchAgentInstalled"`
 	LaunchAgentPath      string               `json:"launchAgentPath,omitempty"`
 	Running              bool                 `json:"running"`
@@ -1198,19 +1200,17 @@ func (c *FleetCollector) collectGuardian(stateDir string, now time.Time) *FleetG
 		RecentApprovals: []FleetApprovalEvent{},
 	}
 
-	// 1. Read ~/.config/geminidock/approve-policy.json (read-only, degrade safely if absent).
+	// 1. Read ~/.config/geminidock/approve-policy.json (read-only, fail-closed on corruption/invalid mode).
 	if home != "" {
 		policyPath := filepath.Join(home, ".config", "geminidock", "approve-policy.json")
 		g.PolicyPath = policyPath
-		if raw, err := os.ReadFile(policyPath); err == nil {
-			var policy map[string]any
-			if json.Unmarshal(raw, &policy) == nil && policy != nil {
-				g.PolicyExists = true
-				g.Policy = policy
-				if m, ok := policy["mode"].(string); ok {
-					g.Mode = strings.TrimSpace(m)
-				}
-			}
+		polState := ResolveEffectiveGuardianPolicy(policyPath)
+		g.PolicyExists = polState.Exists
+		g.Policy = polState.Policy
+		g.FailClosed = polState.FailClosed
+		g.PolicyError = polState.Reason
+		if polState.Exists {
+			g.Mode = polState.EffectiveMode
 		}
 
 		// 2. Check LaunchAgent plist installation.
@@ -1241,8 +1241,10 @@ func (c *FleetCollector) collectGuardian(stateDir string, now time.Time) *FleetG
 		g.AXObserverActive = rt.AXObserverActive
 		g.LastSweepAt = strings.TrimSpace(rt.LastSweepAt)
 		g.UpdatedAt = strings.TrimSpace(rt.UpdatedAt)
-		if g.Mode == "" {
-			g.Mode = strings.TrimSpace(rt.Mode)
+		if !g.FailClosed && g.Mode == "" {
+			if rtMode := strings.TrimSpace(rt.Mode); rtMode != "" && ValidateGuardianMode(rtMode) == nil {
+				g.Mode = rtMode
+			}
 		}
 		break
 	}

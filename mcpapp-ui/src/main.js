@@ -10,7 +10,7 @@ const state = {
   view: "dashboard",
   tab: "overview",
   currency: "USD",
-  lang: "auto",
+  lang: "zh",
   preset: "today",
   mode: "std",
   source: "all",
@@ -91,11 +91,11 @@ if (window.matchMedia) {
 }
 
 function resolveActiveLang() {
-  const pref = String(state.lang || "auto").toLowerCase();
+  const pref = String(state.lang || "zh").toLowerCase();
   if (pref === "zh" || pref.startsWith("zh-")) return "zh";
   if (pref === "en" || pref.startsWith("en-")) return "en";
-  const nav = (navigator.language || "en").toLowerCase();
-  return nav.startsWith("zh") ? "zh" : "en";
+  const nav = (navigator.language || "zh").toLowerCase();
+  return nav.startsWith("en") ? "en" : "zh";
 }
 
 const EN_EXACT = {

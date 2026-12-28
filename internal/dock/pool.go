@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -541,7 +542,19 @@ func (e *Engine) RemovePoolSlot(ctx context.Context, convID string) error {
 	return nil
 }
 
+type cachedTaskFile struct {
+	mtimeNano int64
+	size      int64
+	state     TaskState
+}
+
+var (
+	taskFileCacheMu sync.Mutex
+	taskFileCache   = make(map[string]cachedTaskFile)
+)
+
 // ListAllTasks loads all task state files sorted by modification time descending.
+// Uses an mtime+size keyed in-memory cache to avoid redundant JSON parsing on hot paths.
 func (e *Engine) ListAllTasks() []TaskState {
 	dir := e.tasksDirPath()
 	entries, err := os.ReadDir(dir)
@@ -549,34 +562,98 @@ func (e *Engine) ListAllTasks() []TaskState {
 		return nil
 	}
 	type fileMeta struct {
-		path  string
-		mtime time.Time
+		path      string
+		mtime     time.Time
+		mtimeNano int64
+		size      int64
 	}
 	files := make([]fileMeta, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
 	for _, ent := range entries {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
+		name := ent.Name()
+		if ent.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		info, err := ent.Info()
 		if err != nil {
 			continue
 		}
+		p := filepath.Join(dir, name)
+		seen[p] = struct{}{}
 		files = append(files, fileMeta{
-			path:  filepath.Join(dir, ent.Name()),
-			mtime: info.ModTime(),
+			path:      p,
+			mtime:     info.ModTime(),
+			mtimeNano: info.ModTime().UnixNano(),
+			size:      info.Size(),
 		})
 	}
 	sort.Slice(files, func(i, j int) bool {
 		return files[i].mtime.After(files[j].mtime)
 	})
+
 	out := make([]TaskState, 0, len(files))
-	for _, f := range files {
+	taskFileCacheMu.Lock()
+	var missed []int
+	for idx, f := range files {
+		if ent, ok := taskFileCache[f.path]; ok && ent.mtimeNano == f.mtimeNano && ent.size == f.size {
+			out = append(out, ent.state)
+		} else {
+			out = append(out, TaskState{})
+			missed = append(missed, idx)
+		}
+	}
+	// Prune deleted files under this tasks dir to keep cache bounded.
+	prefix := dir + string(filepath.Separator)
+	for cachedPath := range taskFileCache {
+		if strings.HasPrefix(cachedPath, prefix) {
+			if _, ok := seen[cachedPath]; !ok {
+				delete(taskFileCache, cachedPath)
+			}
+		}
+	}
+	taskFileCacheMu.Unlock()
+
+	if len(missed) == 0 {
+		return out
+	}
+
+	updates := make(map[string]cachedTaskFile, len(missed))
+	validMask := make([]bool, len(files))
+	for i := range validMask {
+		validMask[i] = true
+	}
+	for _, idx := range missed {
+		f := files[idx]
 		var st TaskState
 		if !ReadJSONFile(f.path, &st) {
+			validMask[idx] = false
 			continue
 		}
 		st.StateFile = f.path
-		out = append(out, st)
+		out[idx] = st
+		updates[f.path] = cachedTaskFile{
+			mtimeNano: f.mtimeNano,
+			size:      f.size,
+			state:     st,
+		}
 	}
-	return out
+	if len(updates) > 0 {
+		taskFileCacheMu.Lock()
+		for k, v := range updates {
+			taskFileCache[k] = v
+		}
+		// Hard cap cache size against tests/long-running hubs across many dirs.
+		if len(taskFileCache) > 2048 {
+			taskFileCache = updates
+		}
+		taskFileCacheMu.Unlock()
+	}
+
+	filtered := out[:0]
+	for i, st := range out {
+		if validMask[i] {
+			filtered = append(filtered, st)
+		}
+	}
+	return filtered
 }

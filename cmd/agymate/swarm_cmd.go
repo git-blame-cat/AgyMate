@@ -304,6 +304,8 @@ func loadSwarmStateArg(args []string, projectRoot string) (dock.SwarmRunState, e
 			return dock.SwarmRunState{}, err
 		}
 		runID = latest
+	} else if err := dock.ValidateSwarmRunID(runID); err != nil {
+		return dock.SwarmRunState{}, err
 	}
 	return dock.LoadSwarmRun(root, runID)
 }
@@ -320,7 +322,7 @@ func latestSwarmRun(root string) (string, error) {
 	}
 	var runs []run
 	for _, ent := range entries {
-		if !ent.IsDir() {
+		if !ent.IsDir() || dock.ValidateSwarmRunID(ent.Name()) != nil {
 			continue
 		}
 		info, err := ent.Info()

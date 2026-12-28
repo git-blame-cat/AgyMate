@@ -149,6 +149,16 @@ func buildGeminiDockFusionCheck() CheckResult {
 	} else if !guardianInstalled {
 		guardianLabel = "未安装"
 	}
+	if g != nil && g.FailClosed {
+		c.Status = "warn"
+		c.Summary = "原生 Dock 引擎就绪 · Guardian 策略异常，已按 fail-closed 降级为 pause"
+		detail := strings.TrimSpace(g.PolicyError)
+		if detail == "" {
+			detail = "请执行 agymate dock guardian policy init 重建审批策略"
+		}
+		c.Detail = detail
+		return c
+	}
 	if guardianInstalled && !guardianRunning {
 		c.Status = "warn"
 		c.Summary = fmt.Sprintf("原生 Dock 引擎就绪 · Guardian 已安装但未运行（模式: %s）", guardianMode)

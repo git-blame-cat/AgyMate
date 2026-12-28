@@ -444,7 +444,10 @@ func (e *Engine) TryCheckConvStatus(ctx context.Context, convID string, allowToo
 	defer lease.Release()
 	argv := []string{"conv-status", "--conv-id", convID, "--state-dir", e.StateDir()}
 	if allowTool {
-		argv = append(argv, "--allow-tool-confirmation", "--policy", GuardianPolicyPath())
+		polState := ResolveEffectiveGuardianPolicy(GuardianPolicyPath())
+		if !polState.FailClosed && polState.AllowAutoApprove {
+			argv = append(argv, "--allow-tool-confirmation", "--policy", polState.Path)
+		}
 	}
 	code, resp := e.RunHelperJSON(ctx, argv, e.helperConvStatusTimeout())
 	return code == 0 && resp.OK, resp

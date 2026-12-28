@@ -1103,17 +1103,21 @@ func generatePerfRecommendations(rep PerfReport) []PerfRecommendation {
 			Area:     "task",
 			Title:    "当前时间窗口内暂无性能样本",
 			Evidence: fmt.Sprintf("统计窗口（%s）内任务、锁、Helper 与 MCP 指标均为 0", rep.WindowLabel),
-			Action:   "可传 `--hours 0` 查看全量历史数据，或执行一次 `agymate dock run` 后再运行 `agymate dock perf`。",
+			Action:   "可传 `--hours 0` 查看全量历史；首次使用请先执行 `agymate dock check` 与 `agymate dock install-shell-mcp` 完成环境自检。",
 		}}
 	}
 
+	healthyAction := "保持当前配置；如需进一步压缩端到端耗时，可关注 `mcp_tool_metrics.jsonl` 中的复合工具占比与 `CODEBASE_MAP.md` 覆盖率。"
+	if rep.MCP.TotalCalls == 0 {
+		healthyAction = "保持当前配置；若尚未绑定本地终端高速通道，可执行 `agymate dock install-shell-mcp` 减少内置弹窗并提速。"
+	}
 	return []PerfRecommendation{{
 		Priority: "info",
 		Area:     "task",
 		Title:    "全链路运行健康，暂无高优瓶颈",
 		Evidence: fmt.Sprintf("任务 %d 个（成功率 %.1f%%），锁 >5s 等待 %d 次，Helper 超时 %d 次",
 			rep.Tasks.Total, rep.Tasks.SuccessRate, rep.Lock.WaitOver5sCount, rep.Helper.TimeoutCount),
-		Action: "保持当前配置；如需进一步压缩端到端耗时，可关注 `mcp_tool_metrics.jsonl` 中的复合工具占比与 `CODEBASE_MAP.md` 覆盖率。",
+		Action: healthyAction,
 	}}
 }
 

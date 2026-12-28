@@ -57,6 +57,13 @@ func (s *Server) handleDockEvent(ev dock.Event) {
 
 func (s *Server) handleDockGet(w http.ResponseWriter, r *http.Request) {
 	refresh := r.URL.Query().Get("refresh") == "1"
+	if refresh {
+		// Active refresh invokes the local AX helper subprocess and broadcasts SSE;
+		// require the local token so unauthenticated GET callers cannot trigger side-effects.
+		if !s.requireMutationAuth(w, r) {
+			return
+		}
+	}
 	snap := s.dockMgr.Snapshot(r.Context(), refresh)
 	if refresh {
 		s.broadcast("dock")
@@ -78,7 +85,7 @@ func (s *Server) handleGeminiDockFleet(w http.ResponseWriter, r *http.Request) {
 	legacy := s.fleetCollector.Collect(refresh, limit)
 	native := dock.NativeSnapshotToFleet(s.dockMgr.Snapshot(r.Context(), false), time.Now())
 	snap := dock.MergeFleetSnapshots(native, legacy)
-	if refresh {
+	if refresh && s.hasValidAuthToken(r) {
 		s.broadcast("dock")
 	}
 	writeJSON(w, http.StatusOK, snap)
@@ -86,6 +93,10 @@ func (s *Server) handleGeminiDockFleet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDockTaskDetail(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimSpace(r.PathValue("id"))
+	if err := dock.ValidateTaskID(taskID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	art, err := s.dockMgr.ReadTaskArtifacts(taskID)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, err.Error())
@@ -142,6 +153,10 @@ func (s *Server) handleDockDispatch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDockTaskStop(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimSpace(r.PathValue("id"))
+	if err := dock.ValidateTaskID(taskID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	var req struct {
 		ConvID string `json:"convId"`
 	}
@@ -164,6 +179,10 @@ func (s *Server) handleDockTaskStop(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDockTaskSteer(w http.ResponseWriter, r *http.Request) {
 	taskID := strings.TrimSpace(r.PathValue("id"))
+	if err := dock.ValidateTaskID(taskID); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	var req struct {
 		ConvID  string `json:"convId"`
 		Message string `json:"message"`

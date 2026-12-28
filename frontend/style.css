@@ -609,7 +609,7 @@ html.embed-magpie #btn-theme { display: none; }
   font-variant-numeric: tabular-nums;
 }
 .opt-badge.warn {
-  background: var(--tone-warning-soft);
+  background: var(--tone-bg-subtle);
   border-color: var(--tone-warning-border);
   color: var(--tone-warning-ink);
 }
@@ -1871,10 +1871,35 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
   background: var(--tone-bg-subtle);
   color: var(--tone-ink-secondary);
 }
-.badge.ok { background: var(--tone-success-soft); color: var(--tone-success-ink); }
-.badge.warn { background: var(--tone-warning-soft); color: var(--tone-warning-ink); }
-.badge.err { background: var(--tone-danger-soft); color: var(--tone-danger-ink); }
-.badge.accent { background: var(--tone-accent-soft); color: var(--tone-accent-ink); }
+.badge.ok,
+.badge.warn,
+.badge.err,
+.badge.accent {
+  background: var(--tone-bg-subtle);
+  border: 1px solid var(--tone-border);
+  color: var(--tone-ink-secondary);
+}
+.badge.ok::before,
+.badge.warn::before,
+.badge.err::before,
+.badge.accent::before {
+  content: "";
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  flex: none;
+}
+.badge.ok::before { background: var(--tone-success); }
+.badge.warn::before { background: var(--tone-warning); }
+.badge.err::before { background: var(--tone-danger); }
+.badge.accent::before { background: var(--tone-accent); }
+.badge.err { color: var(--tone-danger-ink); }
+.badge.pill.ok::before,
+.badge.pill.warn::before,
+.badge.pill.err::before,
+.badge.pill.accent::before {
+  display: none;
+}
 .badge.pill.ok,
 .badge.pill.warn,
 .badge.pill.accent,
@@ -2417,7 +2442,7 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
   align-items: center;
   gap: 6px;
   font-size: var(--tone-text-caption);
-  font-weight: 500;
+  font-weight: 400;
   color: var(--tone-ink);
   white-space: normal;
 }
@@ -2978,15 +3003,18 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
 }
 .forensics-banner.tone-watch {
   border-color: var(--tone-warning-border);
-  background: var(--tone-warning-soft);
+  background: var(--tone-bg-surface);
+  box-shadow: inset 3px 0 0 var(--tone-warning), var(--tone-shadow-xs);
 }
 .forensics-banner.tone-critical {
   border-color: var(--tone-danger-border);
-  background: var(--tone-danger-soft);
+  background: var(--tone-bg-surface);
+  box-shadow: inset 3px 0 0 var(--tone-danger), var(--tone-shadow-xs);
 }
 .forensics-banner.tone-healthy {
   border-color: var(--tone-success-border);
-  background: var(--tone-success-soft);
+  background: var(--tone-bg-surface);
+  box-shadow: inset 3px 0 0 var(--tone-success), var(--tone-shadow-xs);
 }
 .forensics-banner-main {
   display: flex;
@@ -3487,11 +3515,13 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
 }
 .dock-alert.warn {
   border-color: var(--tone-warning-border);
-  background: var(--tone-warning-soft);
+  background: var(--tone-bg-surface);
+  box-shadow: inset 3px 0 0 var(--tone-warning), var(--tone-shadow-xs);
 }
 .dock-alert.err {
   border-color: var(--tone-danger-border);
-  background: var(--tone-danger-soft);
+  background: var(--tone-bg-surface);
+  box-shadow: inset 3px 0 0 var(--tone-danger), var(--tone-shadow-xs);
 }
 .dock-alert-text {
   display: flex;
@@ -3617,6 +3647,7 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
 .dock-radar-meta {
   font-size: var(--tone-text-xs);
   color: var(--tone-ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 .dock-pre {
   margin-top: 8px;
@@ -4384,7 +4415,8 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
 }
 .recommend-strip.is-urgent {
   border-color: var(--tone-warning-border);
-  background: var(--tone-warning-soft);
+  background: var(--tone-bg-surface);
+  box-shadow: inset 3px 0 0 var(--tone-warning), var(--tone-shadow-xs);
 }
 .recommend-strip-main {
   display: flex;
@@ -4466,15 +4498,18 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
   color: var(--tone-ink-secondary);
 }
 .ws-eff-badge.good {
-  background: var(--tone-success-soft);
+  background: var(--tone-bg-subtle);
+  border: 1px solid var(--tone-border);
   color: var(--tone-success-ink);
 }
 .ws-eff-badge.warn {
-  background: var(--tone-warning-soft);
+  background: var(--tone-bg-subtle);
+  border: 1px solid var(--tone-warning-border);
   color: var(--tone-warning-ink);
 }
 .ws-eff-badge.bad {
-  background: var(--tone-danger-soft);
+  background: var(--tone-bg-subtle);
+  border: 1px solid var(--tone-danger-border);
   color: var(--tone-danger-ink);
 }
 .ws-bound-tag {
@@ -4513,12 +4548,14 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
 }
 .tel-insight-item.warn {
   border-color: var(--tone-warning-border);
-  background: var(--tone-warning-soft);
+  background: var(--tone-bg-surface);
+  box-shadow: inset 3px 0 0 var(--tone-warning);
 }
 .tel-insight-item.critical,
 .tel-insight-item.error {
   border-color: var(--tone-danger-border);
-  background: var(--tone-danger-soft);
+  background: var(--tone-bg-surface);
+  box-shadow: inset 3px 0 0 var(--tone-danger);
 }
 .tel-insight-main {
   display: flex;
@@ -4563,11 +4600,13 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
 }
 .updater-card.is-warn {
   border-color: var(--tone-warning-border);
-  background: var(--tone-warning-soft);
+  background: var(--tone-bg-surface);
+  box-shadow: inset 3px 0 0 var(--tone-warning), var(--tone-shadow-xs);
 }
 .updater-card.is-err {
   border-color: var(--tone-danger-border);
-  background: var(--tone-danger-soft);
+  background: var(--tone-bg-surface);
+  box-shadow: inset 3px 0 0 var(--tone-danger), var(--tone-shadow-xs);
 }
 .updater-head {
   display: flex;
@@ -4851,10 +4890,10 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 8px 12px;
-  border-top: 1px solid var(--line-2);
-  color: var(--muted);
-  font-size: 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--tone-border-subtle);
+  color: var(--tone-ink-muted);
+  font-size: var(--tone-text-xs);
 }
 .session-batch-bar[hidden] {
   display: none;
@@ -4863,6 +4902,7 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  color: var(--tone-ink-secondary);
   cursor: pointer;
   user-select: none;
 }
@@ -4874,9 +4914,9 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
   flex: 1;
 }
 .session-hit-check {
-  width: 14px;
-  height: 14px;
-  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  accent-color: var(--tone-accent);
   flex: none;
   cursor: pointer;
 }

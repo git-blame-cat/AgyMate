@@ -346,6 +346,12 @@ func runDockStatus(showAll, asJSON, fleetMode bool) error {
 		}
 		fmt.Printf("⚠️  停工熔断生效中（原因：%s），运行 `agymate dock resume` 恢复。\n", reason)
 	}
+	if hints := formatDockStatusHints(snap, dock.LocalMCPBridgeAvailable(), dock.GuardianStatusSnapshot()); len(hints) > 0 {
+		fmt.Println("\n建议与一键自愈：")
+		for _, h := range hints {
+			fmt.Printf("  → %s\n", h)
+		}
+	}
 	if len(snap.QueuedTasks) > 0 {
 		fmt.Printf("\n排队任务（%d）：\n", len(snap.QueuedTasks))
 		for i, st := range snap.QueuedTasks {
@@ -423,6 +429,9 @@ func cmdDockPeek() *cobra.Command {
 		RunE: func(_ *cobra.Command, args []string) error {
 			mgr := newDockManagerFromConfig(loadCfg())
 			taskID := strings.TrimSpace(args[0])
+			if err := dock.ValidateTaskID(taskID); err != nil {
+				return err
+			}
 			art, err := mgr.ReadTaskArtifacts(taskID)
 			if err != nil {
 				return err
@@ -477,7 +486,10 @@ func cmdDockCheck() *cobra.Command {
 		Short: "自检 macOS 辅助功能权限、Gemini.app 状态、激活账号与已连目录（首次自动编译内置 Swift 助手）",
 		Run: func(_ *cobra.Command, _ []string) {
 			eng := newDockEngineFromConfig(loadCfg())
+			plat := dock.ProbePlatform("")
 			code, resp := eng.Check(context.Background())
+			shellMCPReady := dock.LocalMCPBridgeAvailable()
+			guardianSnap := dock.GuardianStatusSnapshot()
 			if asJSON {
 				printJSON(resp)
 				if code != 0 || !resp.OK {
@@ -496,18 +508,104 @@ func cmdDockCheck() *cobra.Command {
 				if resp.ActiveUserAlias != "" {
 					fmt.Printf("  当前账号: %s\n", resp.ActiveUserAlias)
 				}
+				if det, ok := dock.DetectRegisteredLocalShellMCP(); ok {
+					fmt.Printf("  本地终端 MCP: 已绑定 %s (%s)\n", det.ServerName, det.ToolName)
+				} else if shellMCPReady {
+					fmt.Println("  本地终端 MCP: 入口脚本已生成（请在 Gemini.app 本地 MCP 确认启用）")
+				} else {
+					fmt.Println("  本地终端 MCP: 未安装/未绑定")
+				}
 				fmt.Printf("  已连接目录数: %d\n", len(resp.ConnectedFolders))
 				for _, f := range resp.ConnectedFolders {
 					fmt.Printf("    - %s\n", f)
 				}
+				if hints := formatDockCheckRemediation(plat, code, resp, shellMCPReady, guardianSnap); len(hints) > 0 {
+					fmt.Println("\n建议与一键自愈：")
+					for _, h := range hints {
+						fmt.Printf("  → %s\n", h)
+					}
+				}
 				return
 			}
 			fmt.Fprintf(os.Stderr, "检查未通过（退出码 %d）：%s\n", code, firstStr(resp.Error, "未知错误"))
+			if hints := formatDockCheckRemediation(plat, code, resp, shellMCPReady, guardianSnap); len(hints) > 0 {
+				fmt.Fprintln(os.Stderr, "\n一键修复指引：")
+				for _, h := range hints {
+					fmt.Fprintf(os.Stderr, "  → %s\n", h)
+				}
+			}
 			os.Exit(maxExit(code, 1))
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 格式输出")
 	return cmd
+}
+
+func formatDockCheckRemediation(plat dock.PlatformInfo, code int, resp dock.HelperResponse, shellMCPReady bool, guardian *dock.FleetGuardianSnapshot) []string {
+	var hints []string
+	errLower := strings.ToLower(resp.Error + " " + resp.Message)
+
+	if !plat.Supported {
+		if plat.UnsupportedMsg != "" {
+			hints = append(hints, plat.UnsupportedMsg)
+		}
+		return hints
+	}
+
+	if code != 0 || !resp.OK {
+		if plat.SwiftcPath == "" || strings.Contains(errLower, "swiftc") || strings.Contains(errLower, "xcode-select") {
+			hints = append(hints, "缺少 Xcode Command Line Tools，一键安装并重试：xcode-select --install && agymate dock check")
+		}
+		if !plat.AppInstalled || strings.Contains(errLower, "gemini.app") && strings.Contains(errLower, "未安装") {
+			hints = append(hints, "未检测到 /Applications/Gemini.app，请先安装 macOS 官方 Gemini 客户端（Apple Silicon macOS 15+）后再运行：agymate dock check")
+		}
+		if (resp.Trusted != nil && !*resp.Trusted) || strings.Contains(errLower, "辅助功能") || strings.Contains(errLower, "accessibility") || strings.Contains(errLower, "tcc") {
+			hints = append(hints, "缺少 macOS 辅助功能权限：执行 open \"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\"，勾选当前终端及 ~/.local/share/agymate/dock/gemini-ax-helper 后重跑：agymate dock check")
+		}
+		if len(hints) == 0 {
+			hints = append(hints, "可先重建内置助手并复查：agymate dock build-helper && agymate dock check")
+		}
+		return hints
+	}
+
+	if len(resp.ConnectedFolders) == 0 {
+		hints = append(hints, "尚未连接任何父目录（派活可能触发选框），一键预连常用目录：agymate dock setup-roots（或 agymate dock connect-folder --dir ~/Projects）")
+	}
+	if !shellMCPReady {
+		hints = append(hints, "未启用 gemini-shell-mcp 零弹窗高速终端通道，一键生成入口：agymate dock install-shell-mcp")
+	}
+	if guardian != nil && guardian.FailClosed {
+		hints = append(hints, fmt.Sprintf("Guardian 审批策略异常（已安全降级为 pause：%s），一键重建：agymate dock guardian policy init", firstStr(guardian.PolicyError, "策略无效")))
+	}
+	return hints
+}
+
+func formatDockStatusHints(snap dock.Snapshot, shellMCPReady bool, guardian *dock.FleetGuardianSnapshot) []string {
+	var hints []string
+	if !snap.Platform.Supported {
+		return hints
+	}
+	if !snap.Platform.AppInstalled {
+		hints = append(hints, "未检测到 /Applications/Gemini.app，安装后运行：agymate dock check")
+		return hints
+	}
+	if !snap.Platform.HelperBuilt {
+		if snap.Platform.SwiftcPath == "" {
+			hints = append(hints, "缺少 swiftc（Xcode CLT），一键安装并编译助手：xcode-select --install && agymate dock check")
+		} else {
+			hints = append(hints, "内置助手尚未编译，一键初始化与自检：agymate dock build-helper && agymate dock check")
+		}
+	}
+	if !shellMCPReady {
+		hints = append(hints, "未配置 gemini-shell-mcp 本地终端通道，一键安装：agymate dock install-shell-mcp")
+	}
+	if snap.Platform.HelperBuilt && snap.Pool.Total == 0 {
+		hints = append(hints, "会话复用池为空，可一键预连目录并预热槽位：agymate dock setup-roots && agymate dock prepare-pool --dir ~/Projects --count 2")
+	}
+	if guardian != nil && guardian.FailClosed {
+		hints = append(hints, "Guardian 审批策略异常（已降级 pause），一键修复：agymate dock guardian policy init")
+	}
+	return hints
 }
 
 func cmdDockBuildHelper() *cobra.Command {

@@ -11,12 +11,16 @@ import (
 	"time"
 )
 
-const managerSnapshotCacheTTL = 2500 * time.Millisecond
+const (
+	managerSnapshotCacheTTL = 2500 * time.Millisecond
+	minHelperProbeInterval  = 2 * time.Second
+)
 
 // Manager coordinates background GeminiDock tasks, low-overhead cached snapshots,
 // cancellation, mid-flight steering, and result inspection for AgyMate Hub.
 type Manager struct {
 	mu              sync.RWMutex
+	probeMu         sync.Mutex
 	cfg             EngineConfig
 	engine          *Engine
 	enabled         bool
@@ -138,33 +142,41 @@ func (m *Manager) Snapshot(ctx context.Context, probeHelper bool) Snapshot {
 		Health:          eng.HealthSummary(),
 	}
 
-	// Invoke helper check only when explicitly requested (e.g. GET /api/dock?refresh=1 or Hub async boot probe)
-	// so regular /api/overview and /api/dock reads stay millisecond-fast with zero subprocess spawning.
-	shouldProbe := probeHelper && plat.Supported && plat.AppInstalled
+	// Invoke helper check only when explicitly requested AND helper is already compiled.
+	// Never trigger swiftc compilation or disk writes from read-only Snapshot() calls;
+	// explicit compilation must go through POST /api/dock/build-helper or CLI commands.
+	shouldProbe := probeHelper && plat.Supported && plat.AppInstalled && plat.HelperBuilt
 	if shouldProbe {
-		pctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		code, resp := eng.Check(pctx)
-		cancel()
-		m.mu.Lock()
-		m.lastCheckAt = time.Now()
-		if code == 0 && resp.OK {
-			cp := resp
-			m.lastCheckResp = &cp
-			m.lastCheckErr = ""
-			lastCheck = &cp
-			lastCheckErr = ""
-		} else {
-			cp := resp
-			m.lastCheckResp = &cp
-			m.lastCheckErr = firstNonEmptyStr(resp.Error, fmt.Sprintf("check exit %d", code))
-			lastCheck = &cp
+		m.probeMu.Lock()
+		m.mu.RLock()
+		recentCheck := !m.lastCheckAt.IsZero() && time.Since(m.lastCheckAt) < minHelperProbeInterval && m.lastCheckResp != nil
+		if recentCheck {
+			lastCheck = m.lastCheckResp
 			lastCheckErr = m.lastCheckErr
 		}
-		m.mu.Unlock()
-		// Re-check HelperBuilt in case EnsureHelperBinary just compiled it.
-		if !plat.HelperBuilt {
-			snap.Platform = ProbePlatform(helperOverride)
+		m.mu.RUnlock()
+		if !recentCheck {
+			pctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			code, resp := eng.Check(pctx)
+			cancel()
+			m.mu.Lock()
+			m.lastCheckAt = time.Now()
+			if code == 0 && resp.OK {
+				cp := resp
+				m.lastCheckResp = &cp
+				m.lastCheckErr = ""
+				lastCheck = &cp
+				lastCheckErr = ""
+			} else {
+				cp := resp
+				m.lastCheckResp = &cp
+				m.lastCheckErr = firstNonEmptyStr(resp.Error, fmt.Sprintf("check exit %d", code))
+				lastCheck = &cp
+				lastCheckErr = m.lastCheckErr
+			}
+			m.mu.Unlock()
 		}
+		m.probeMu.Unlock()
 	}
 
 	if lastCheck != nil {
@@ -339,6 +351,11 @@ func (m *Manager) StartAsyncTask(parentCtx context.Context, opts RunOptions) (st
 func (m *Manager) StopTask(ctx context.Context, taskID, convID string) (bool, error) {
 	taskID = strings.TrimSpace(taskID)
 	convID = strings.TrimSpace(convID)
+	if taskID != "" {
+		if err := ValidateTaskID(taskID); err != nil {
+			return false, err
+		}
+	}
 
 	m.mu.RLock()
 	cancelFn := m.runningCancels[taskID]
@@ -374,6 +391,11 @@ func (m *Manager) SteerTask(ctx context.Context, taskID, convID, message string)
 	}
 	taskID = strings.TrimSpace(taskID)
 	convID = strings.TrimSpace(convID)
+	if taskID != "" {
+		if err := ValidateTaskID(taskID); err != nil {
+			return err
+		}
+	}
 
 	m.mu.RLock()
 	steerFile := m.runningSteerMap[taskID]
@@ -428,6 +450,9 @@ func (m *Manager) ReadTaskArtifacts(taskID string) (TaskArtifacts, error) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return TaskArtifacts{}, fmt.Errorf("缺少 taskId")
+	}
+	if err := ValidateTaskID(taskID); err != nil {
+		return TaskArtifacts{}, err
 	}
 	eng := m.Engine()
 	for _, st := range eng.ListAllTasks() {

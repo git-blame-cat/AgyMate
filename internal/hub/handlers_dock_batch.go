@@ -41,10 +41,17 @@ func (s *Server) handleDockBatchGet(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "缺少 batch ID")
 		return
 	}
+	if err := dock.ValidateBatchID(id); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if r.URL.Query().Get("wait") == "1" {
 		timeout := 30 * time.Minute
 		if raw := strings.TrimSpace(r.URL.Query().Get("timeout")); raw != "" {
 			if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+				if secs > 1800 {
+					secs = 1800
+				}
 				timeout = time.Duration(secs) * time.Second
 			}
 		}
@@ -86,6 +93,10 @@ func (s *Server) handleDockBatchCancel(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
 		writeJSONError(w, http.StatusBadRequest, "缺少 batch ID")
+		return
+	}
+	if err := dock.ValidateBatchID(id); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	status, err := s.dockMgr.CancelBatch(r.Context(), id)

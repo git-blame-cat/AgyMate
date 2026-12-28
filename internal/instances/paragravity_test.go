@@ -796,3 +796,77 @@ func TestBuildProfileEnvVersionGatingAndOSBoundaries(t *testing.T) {
 		t.Fatal("windows profile env must NOT inject XDG_CONFIG_HOME")
 	}
 }
+
+func TestValidateProfilesDirAndDeleteContainment(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// 1. Dangerous ProfilesDir paths must be rejected.
+	regularFile := filepath.Join(home, "file.txt")
+	if err := os.WriteFile(regularFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, badDir := range []string{
+		"",
+		"/",
+		home,
+		filepath.Dir(home),
+		os.TempDir(),
+		"/etc",
+		"/Applications",
+		regularFile,
+		filepath.Join(home, "bad\x00dir"),
+	} {
+		if _, err := ValidateProfilesDir(badDir); err == nil {
+			t.Fatalf("ValidateProfilesDir(%q) must fail", badDir)
+		}
+	}
+
+	// 2. DeleteProfile must never delete a symlinked profile dir or its target.
+	profilesDir := filepath.Join(home, ".antigravity-profiles")
+	if err := os.MkdirAll(profilesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victimDir := filepath.Join(home, "victim-important")
+	if err := os.MkdirAll(victimDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	victimMarker := filepath.Join(victimDir, "keep.txt")
+	if err := os.WriteFile(victimMarker, []byte("precious"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(victimDir, "profile.json"), []byte(`{"name":"sym"}`), 0o600)
+
+	cfg := config.DefaultConfig()
+	cfg.Paths.ProfilesDir = profilesDir
+
+	if err := os.Symlink(victimDir, filepath.Join(profilesDir, "sym")); err == nil {
+		if err := DeleteProfile(cfg, "sym", true); err == nil {
+			t.Fatal("DeleteProfile must reject symlinked profile dir")
+		}
+		if _, err := os.Stat(victimMarker); err != nil {
+			t.Fatalf("victim file must remain intact: %v", err)
+		}
+		if _, err := HealProfile(cfg, "sym", false); err == nil {
+			t.Fatal("HealProfile must reject symlinked profile dir")
+		}
+	}
+
+	// 3. DeleteProfile must refuse to delete a directory without AgyMate profile markers.
+	unrelatedDir := filepath.Join(profilesDir, "unrelated")
+	if err := os.MkdirAll(unrelatedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(unrelatedDir, "notes.txt"), []byte("keep"), 0o600)
+	if err := DeleteProfile(cfg, "unrelated", true); err == nil {
+		t.Fatal("DeleteProfile must refuse directory without profile.json/data/home markers")
+	}
+	if !dirExists(unrelatedDir) {
+		t.Fatal("unrelated directory must not be deleted")
+	}
+
+	// 4. ValidateProfileName rejects embedded ".." sequences.
+	if err := ValidateProfileName("bad..name"); err == nil {
+		t.Fatal("ValidateProfileName must reject embedded '..'")
+	}
+}

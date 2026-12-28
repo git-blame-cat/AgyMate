@@ -4,60 +4,106 @@
 
 # AgyMate
 
-**专为 Antigravity 打造的本地驾驶舱与知识黑匣子 —— 实时配额监控、上下文法医诊断、按项目只读 SQLite 账单、会话 Markdown/交接简报导出、账单复盘分享卡、安全多开管理及原生 MCP App。**
+**专为 Antigravity 打造的本地驾驶舱、只读知识黑匣子与 Gemini.app 15 路并发子代理中枢**
 
-[English](README.md) | 简体中文
+[![Release](https://img.shields.io/github/v/release/realchendahuang/AgyMate?style=flat-square)](https://github.com/realchendahuang/AgyMate/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+[![Pure Go](https://img.shields.io/badge/Go-Pure%20Go%20(CGO%3D0)-00ADD8?style=flat-square)](go.mod)
+[![Platforms](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-555555?style=flat-square)](#平台支持矩阵)
 
-> **开源声明**：AgyMate 是独立的非官方社区伴侣工具。全部数据仅在本机闭环运行，零远端遥测上报；对 Antigravity 本地 SQLite 数据库严格只读（`mode=ro&_pragma=query_only(1)`），不修改官方客户端程序，不做多号反代劫持。
+[核心能力](#核心能力) · [界面预览](#界面预览) · [3 分钟上手](#3-分钟快速上手) · [Gemini.app 并发池](#geminiapp-15-路并发池与-gswarm) · [系统架构](#系统架构一览) · [FAQ](docs/faq.md) · [文档中心](docs/README.md) · [English](README_EN.md)
 
----
-
-## 核心特性
-
-- **面向单账号开箱即用，兼顾多开进阶管理**
-  首次安装按系统语言自动收敛默认行为，支持中英双语瞬时切换与 URL `#hash` 直达路由（`#overview`、`#telemetry`、`#sessions`、`#dock`、`#colab`、`#perks`、`#doctor`、`#storage`、`#settings`）；多账号用户亦可安全创建、自愈、启停隔离沙盒（`agymate profile ...`），并对官方 `main` 与 `ide` 实施严格只读保护。
-- **全链路上下文法医与实时 `/compact` 建议**
-  只读解析每轮 Token 增量、缓存命中与工具占用，自动标出 **膨胀拐点**、**缓存断崖**（识别切换模型 / 缓存超时 / 压缩 / 前缀变动根因）、**估算缓存失效浪费** 与 **最吃上下文的工具排行**，并在 Web 控制台与 CDP 悬浮窗同步给出 `/compact` 止损建议。
-- **按项目（Workspace）只读账单、子代理归并与订阅回本分析**
-  纯 SQLite 聚合项目级费用与缓存效率，自动沿 `parent_conversation_id` 将子代理成本归并到父项目，支持点击项目下钻筛选账单与会话；支持 `today` / `yesterday` / `last_5h` / `last_7d` / `this_month` / `all` 区间、USD / CNY 换算、`Pro` (`$20`) / `Ultra` (`$200`) 回本倍率，以及 `~/.config/agymate/pricing.json` 热加载自定义模型单价。
-- **双引擎会话导出、换号交接简报与复盘分享卡**
-  - 支持将任意本地会话（含已修剪后由本地 FTS 索引还原的历史会话）导出为 **精简决策版 (`digest`)** 或 **完整记录版 (`full`)** Markdown（Web 一键下载 / CLI `agymate export`），以及一键复制 **跨号/新会话交接简报 (`handoff`)**；
-  - 账单页内置纯前端 **Claude 杂志风 SVG / PNG 复盘分享卡片**（暖纸浅色 / 炭灰深色双主题）；
-  - 全链路提供明确 **脱敏开关**（UI 勾选框 / CLI `--redact`），可自由选择是否掩码本机路径、邮箱、常见 API Key/Token 与项目名。
-- **实时配额余量、耗尽预警与满血复活反向通知**
-  通过本机 Connect-RPC 实时采集 5 小时 / 周度配额桶、重置倒计时与燃尽预测；仅无损合并 `~/.gemini/config/hooks.json` 中的 `"agymate"` 键，支持通过 **Telegram** 与 **通用 Webhook**（Slack、Discord、飞书、钉钉、企业微信、Bark、HMAC JSON）推送任务完成、异常中断、卡审批、**低配额预警** 及 **配额重置满血复活提醒**。
-- **多形态轻量入口**
-  - **Antigravity 原生插件 & MCP App（v2.34+）**：左侧栏 **Plugins > AgyMate**、右侧辅助栏与对话内联卡片（`agymate_hub`）；
-  - **独立 Web 控制台**：`http://127.0.0.1:3778`（浏览器直开、无需桌面壳，Tone UI 风格 + `⌘K` 快速跳转）；
-  - **macOS 原生桌面伴侣（`AgyMate.app`）**：可选 Wails v3 轻量伴侣应用（`cmd/agymate-desktop`，支持 `make build-app` / `make install-app` 或直接从 GitHub Releases 下载），提供 Dock 图标、SSE 实时驱动的菜单栏托盘（支持 `quota_eta` / `quota` / `cost` / `off` 四种显示模式）、分账号点击置前/启动、一键复制 Handoff 交接简报、体检异常一键自愈与 4 核心 Tab 快速状态面板；
-  - **Shadow-DOM 悬浮窗（HUD）**：在 Antigravity 窗口内无损挂载可拖拽状态胶囊，通过 `agymate launch`（或 macOS `agymate launch --install-app`）一键启用；
-  - **多账号 Google Colab 云算力与模型部署工作台（`agymate colab`）**：内置 PKCE OAuth2 绑定与 CCU 监控，并吸收 [colab-playground](https://github.com/scarletkc/colab-playground)（MIT）升级选卡开 VM（含 A100 80GB 显存抽卡）、VM 端独立看门狗防偷跑、带 `proxy_guard` 防误开的 `127.0.0.1` SSH 端口挂载、一键将 Hugging Face GGUF 大模型部署成 OpenAI 本地 API、以及离线 Notebook 无头执行；
-  - **Google AI Ultra 全家桶权益宝库与 GCP/API 防反薅工作台（`agymate perks`）**：建立 $200 订阅 7 大独立不竞争权益池综合回本总账、每月 GCP/API 开发者赠金领券 4 步向导、`gcloud` 结算与 $95 预算护栏体检、`GEMINI_API_KEY` 本地 `0600` 安全验活与全工具导出、以及第三方编程代理试点池本地扫描；
-  - **纯 Go 原生 Gemini.app 桥接与 15 路并发 Swarm 引擎（`agymate dock` / `agymate swarm`）**：内嵌 macOS Swift 辅助功能助手与原生纯 Go 本地终端 MCP（`agymate dock shell-mcp`，提供 `host_exec` / `read_files` / `edit_file` / `rg_search` / `read_log` 零弹窗高速执行），支持最高 15 路后台静默并发、DAG 多 Agent + 自动 worktree 隔离与验绿原子合码（`gswarm`）、事件驱动 AXObserver 自动审批（`guardian`）、侧栏对话生命周期 GC 与 `agymate dock perf` 性能诊断，并随插件内置 `gemini-app` / `gswarm` Skill 套件。详见 **[Gemini.app 桥接与算力池接入指南](docs/gemini-app-bridge.md)** 与 **[宿主 Agent 路由规则模板](docs/agent-routing-template.md)**（致谢 [GeminiDock](https://github.com/hejingzhouai/geminidock)）。
+> **开源与合规声明**：AgyMate 是独立的非官方社区伴侣工具。100% 本地回环运行（`127.0.0.1`），零远端遥测上报；对 Antigravity 本地 SQLite 数据库严格只读（`mode=ro&_pragma=query_only(1)`），不修改官方客户端二进制，不做 OAuth 反代网关、令牌池化或假唤醒刷窗。
 
 ---
 
-## 平台支持矩阵
+## 核心能力
 
-| 平台 | Hub / CLI / 账单 / MCP App | 后台常驻服务 | 多开沙盒 | 支持等级 |
+| 模块 | 核心价值与已落地能力 |
+| :--- | :--- |
+| **实时配额驾驶舱 & 一键 Handoff** | 通过本机 Connect-RPC 实时采集 5 小时 / 周度配额桶、重置倒计时与自适应燃尽预测（Runway / 安全速率）；支持 Telegram 与通用 Webhook（飞书、钉钉、企业微信、Slack、Discord、Bark、HMAC JSON）推送任务完成、卡审批、**低配额预警**与**满血复活提醒**；`agymate handoff` 一键生成脱敏交接简报并推荐/聚焦或拉起最健康实例（含已跨过重置窗口的离线满血待命候选）。 |
+| **按项目只读账单、上下文法医 & 复盘卡** | 严格只读解析 Antigravity SQLite WAL 与 Gemini CLI 日志（`~/.gemini/tmp/`），按项目（Workspace）自动沿 `parent_conversation_id` 归并子代理成本，核算 USD/CNY 等效 API 账单、缓存节省与 Pro（`$20`）/ Ultra（`$200`）回本倍率；逐轮诊断**上下文膨胀拐点**、**缓存断崖根因**（模型切换 / 闲置超时 / 压缩 / 前缀变动）与估算浪费，实时给出 `/compact` 止损建议，内置纯前端 **SVG / PNG 复盘分享卡**与 `pricing.json` 热加载自定义单价。 |
+| **跨实例会话库 & 双引擎脱敏导出** | 跨全部发现的实例提供 FTS5 全文检索与分页浏览（含主库修剪后由本地 FTS 还原的历史会话）；支持单条导出为 **精简决策版 (`digest`)** / **完整记录版 (`full`)** / **跨号交接简报 (`handoff`)** Markdown，以及 Web 端多选**批量打包脱敏 Markdown ZIP**，全链路可选掩码本机路径、邮箱、密钥与项目名。 |
+| **隔离多开沙盒 & 自动更新收敛** | 单账号开箱即用，进阶多账号可安全创建、自愈、工作区绑定路由（`agymate profile bind`）、启停与删除隔离沙盒，官方 `main` 与 `ide` 严格受只读保护；解决 Antigravity 2.36+ Keychain 串号隐患，并在官方客户端自动更新后后台自动清理旧缓存、同步开发环境软链与一键恢复更新前窗口（`agymate profile sync` / `agymate update-agy`）。 |
+| **Gemini.app 15 路并发桥接 & `gswarm`** | 零 Python 单二进制封装 macOS `/Applications/Gemini.app`：内嵌 Swift 辅助功能助手 + 纯 Go `agymate dock shell-mcp`（`host_exec` / `read_files` / `edit_file` / `rg_search` / `read_log`）实现零弹窗高速本地执行；内置 **15 路全局并发护栏**、两级公平锁、DAG 多 Agent + 自动 Git Worktree 隔离与验绿原子合码回滚、事件驱动 AXObserver 自动审批（`guardian`）、受管侧栏 GC、`agymate dock perf` 诊断、19 工具原生 MCP Server 及内置 3 套中文 Skill。 |
+| **多账号 Google Colab 云算力 & GGUF** | 内置 PKCE OAuth2 多账号 CCU 池监控、选卡开 VM（支持 A100 80GB 显存抽卡与 VM 端独立看门狗防偷跑）、带 `proxy_guard` 护栏的 `127.0.0.1` SSH 端口挂载（禁开 VM 8080）、一键将 Hugging Face GGUF 大模型部署成 OpenAI 本地 API 与无头 Notebook 执行。 |
+| **Ultra 全家桶权益 & GCP 95% 防反薅** | 汇总 Google AI Ultra 7 大独立不竞争权益池综合回本总账、每月 GCP/API 赠金打卡、只读 `gcloud` 结算与 **95% 预算防反薅护栏**审计、本地 `0600` `GEMINI_API_KEY` 直连验活与第三方编程代理本地扫描。 |
+| **四端原生轻量入口** | ① **Antigravity 原生插件 & MCP App**（`agymate_hub`，左侧栏 / 右侧辅助栏 / 对话内联卡片）；② **独立 Web 控制台**（`http://127.0.0.1:3778`，Tone UI + `⌘K` 快速跳转）；③ **macOS 原生菜单栏伴侣 `AgyMate.app`**（Wails v3，SSE 实时托盘、分账号置前/启动、一键交接与自愈）；④ **Shadow-DOM 悬浮窗 HUD**（`agymate launch` 无损挂载，不改动官方客户端签名）。 |
+
+---
+
+## 界面预览
+
+遵循 Tone UI 克制排版与明暗双主题适配，执行 `agymate open` 或访问 `http://127.0.0.1:3778` 即可直达控制台（支持 URL `#hash` 直达：`#overview`、`#telemetry`、`#sessions`、`#dock`、`#colab`、`#perks`、`#doctor`、`#storage`、`#settings`）。
+
+| 驾驶舱总览（浅色） | 驾驶舱总览（深色） |
+| :---: | :---: |
+| ![驾驶舱总览·浅色](docs/assets/overview-light.png) | ![驾驶舱总览·深色](docs/assets/overview-dark.png) |
+| **按项目账单与缓存法医（浅色）** | **Gemini.app 子代理中枢与舰队遥测（深色）** |
+| ![账单与缓存法医](docs/assets/telemetry-sessions.png) | ![子代理中枢与舰队遥测](docs/assets/dock-swarm.png) |
+
+---
+
+## 系统架构一览
+
+```mermaid
+flowchart TB
+    subgraph UI["四端交互面（全部直连本地回环 Hub）"]
+        Web["独立 Web 控制台<br/>127.0.0.1:3778 · Tone UI"]
+        MacApp["macOS 菜单栏伴侣<br/>AgyMate.app (Wails v3)"]
+        MCP["Antigravity MCP App<br/>agymate_hub (SEP-1865)"]
+        HUD["窗口悬浮窗 HUD<br/>Shadow-DOM · CDP"]
+    end
+
+    subgraph Hub["本地 Loopback Hub（Pure Go · CGO_ENABLED=0）"]
+        Sec["securityGuard<br/>回环IP · Host/Origin · X-AgyMate-Token"]
+        Core["轮询收敛 · SSE (/api/events) · REST API · Hooks/通知"]
+    end
+
+    subgraph Engines["六大领域引擎"]
+        E1["instances + rpc<br/>多开沙盒 · 版本收敛"]
+        E2["telemetry<br/>只读 SQLite · FTS5 · 法医"]
+        E3["dock + swarm<br/>15路并发 · 公平锁 · shell-mcp"]
+        E4["colab + perks<br/>云算力 · 95%预算护栏"]
+    end
+
+    subgraph Local["本机只读数据源与受管进程"]
+        DB[("SQLite WAL (mode=ro)<br/>& Gemini CLI 日志")]
+        Agy["Antigravity 客户端<br/>Connect-RPC / CDP"]
+        GemApp["/Applications/Gemini.app<br/>Swift AX + 零弹窗 MCP"]
+    end
+
+    Web & MacApp & MCP --> Sec --> Core
+    Core --> HUD
+    Core --> E1 & E2 & E3 & E4
+    E1 --> Agy
+    E2 --> DB
+    E3 --> GemApp
+```
+
+> 深入阅读模块拓扑、防串号数据流、15 路并发护栏、两级公平锁与纵深安全模型，请查看 **[系统架构与核心原理](docs/architecture.md)**。
+
+---
+
+## 3 分钟快速上手
+
+AgyMate 采用 **单二进制自包含设计**（前端、MCP App UI、插件与 Skill 资源全部内嵌，核心零 CGO 依赖），安装完成后执行 `agymate setup` 即可自动探测客户端并拉起本地服务。
+
+### 平台支持矩阵
+
+| 平台 | Hub / CLI / 账单 / 会话库 / MCP App | 后台常驻服务 | 多开沙盒 | 支持等级 |
 | :--- | :---: | :---: | :---: | :--- |
-| **macOS** (`arm64` / `amd64`) | 支持（Core/Hub 纯 Go；Dock helper 需 Xcode CLT + 辅助功能权限） | LaunchAgent (`io.agymate.hub`) | 支持（含 `~/Applications` 启动器） | **Tier 1** |
+| **macOS** (`arm64` / `amd64`) | 支持（Core/Hub 纯 Go；Dock 桥接需 Apple Silicon macOS 15+、Xcode CLT 与辅助功能权限） | LaunchAgent (`io.agymate.hub`) | 支持（含 `~/Applications` 启动器） | **Tier 1** |
 | **Linux** (`amd64` / `arm64`) | 支持 | `systemd --user` (`agymate.service`) | 支持 | **Tier 1** |
 | **Windows** (`amd64` / `arm64`) | 支持（Pure Go；插件 `run-mcp.sh` 需 Git Bash 或 WSL） | 手动前台（`agymate serve`） | 实验性支持 | **Beta** |
 
----
-
-## 快速安装
-
-AgyMate 采用 **单二进制自包含设计**（前端、MCP App UI 与插件资源全部内嵌，零 CGO 依赖），安装完毕执行 `agymate setup` 即可一步到位。
-
-### 方式一：一行在线安装（macOS & Linux 推荐）
+### 方式一：一行脚本安装（macOS & Linux 推荐）
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/realchendahuang/AgyMate/main/scripts/get.sh | sh
 ```
 
-自动识别系统与架构 → 下载对应 Release 并校验 SHA256 → 安装到 `~/.local/bin/agymate` → 自动运行 `agymate setup`。
+自动识别平台与架构 → 下载对应 Release 并校验 SHA256 → 安装到 `~/.local/bin/agymate` → 自动运行 `agymate setup`。
 
 ### 方式二：Homebrew（macOS）
 
@@ -66,174 +112,183 @@ brew install realchendahuang/tap/agymate
 agymate setup
 ```
 
-### 方式三：从源码编译安装
+### 方式三：macOS 原生桌面伴侣包（`AgyMate.app`）
+
+从 [GitHub Releases](https://github.com/realchendahuang/AgyMate/releases) 下载对应架构的 `AgyMate_<ver>_darwin_arm64.zip` 或 `AgyMate_<ver>_darwin_amd64.zip`，解压拖入 `/Applications`。
+
+> 若该版本为 ad-hoc 签名并提示「无法验证开发者」，请右键 `AgyMate.app` → **打开**，或执行 `xattr -dr com.apple.quarantine /Applications/AgyMate.app`。CLI 安装方式不受此影响。
+
+### 方式四：从源码编译安装
 
 ```bash
 git clone https://github.com/realchendahuang/AgyMate.git
 cd AgyMate
-make install
+make install           # 编译安装纯 Go CLI 并执行 setup
+# 可选（仅 macOS + CGO）：构建并安装 /Applications/AgyMate.app 桌面伴侣
+make install-app
 ```
 
-### 预览变更与一键无残留卸载
+### 透明预览与一键无残留卸载
 
 ```bash
 agymate setup --dry-run      # 只读预览将要写入的每个文件与服务路径，绝不改盘
-agymate setup --minimal      # 极简模式：仅装配置与后台 Hub，不改动 Antigravity/Magpie
-agymate uninstall            # 卸载服务、Hooks/Sidecar/插件，并移除 /Applications/AgyMate.app、~/Applications 启动器与日志（保留配置）
-agymate uninstall --keep-app # 同上但保留桌面应用与启动器
-agymate uninstall --purge    # 彻底清理 ~/.config/agymate 与 ~/.local/share/agymate
+agymate setup --minimal      # 极简模式：仅安装配置与后台 Hub，不改动 Antigravity 插件/Hooks
+agymate uninstall            # 移除服务、Hooks/Sidecar/插件、/Applications/AgyMate.app 与日志（保留配置）
+agymate uninstall --keep-app # 同上但保留桌面伴侣应用与启动器
+agymate uninstall --purge    # 连同 ~/.config/agymate 与 ~/.local/share/agymate 彻底清除
 ```
 
-> **macOS 桌面下载**：Release 同时提供 `AgyMate_<ver>_darwin_arm64.zip` 与 `AgyMate_<ver>_darwin_amd64.zip`。维护者可配置 `MACOS_CERTIFICATE_P12`、`MACOS_CERTIFICATE_PASSWORD`、`MACOS_SIGN_IDENTITY`、`APPLE_ID`、`APPLE_TEAM_ID` 与 `APPLE_APP_PASSWORD` 仓库 Secrets 启用 Developer ID 签名与公证；未配置时为 ad-hoc 签名，若提示「无法验证开发者」，请右键 → 打开，或执行 `xattr -dr com.apple.quarantine /Applications/AgyMate.app`。CLI 安装方式不受影响。
+### 三层渐进配置（默认零配置）
 
-> **macOS Dock 首次运行**：`agymate dock` 会在首次使用时用 `swiftc` 编译内置 Swift 辅助功能助手，请先安装 Xcode Command Line Tools（`xcode-select --install`），并在「系统设置 → 隐私与安全性 → 辅助功能」中授权终端/宿主应用与 `gemini-ax-helper`。
+1. **可视化设置（推荐）**：运行 `agymate open settings` 或打开 `http://127.0.0.1:3778/#settings` 配置币种、回本基线、预警阈值、HUD 位置、Telegram / 通用 Webhook 与 Colab 账号。
+2. **终端快捷配置**：
+   ```bash
+   agymate config path
+   agymate config show
+   agymate config set pricing.currency CNY
+   agymate config set webhook.enabled true
+   agymate config set webhook.url "https://open.feishu.cn/open-apis/bot/v2/hook/..."
+   ```
+3. **声明式文件与自定义模型单价（`0600`）**：
+   - 主配置：`~/.config/agymate/config.json`（完整 Schema 见 [`config.schema.json`](config.schema.json)，支持 `AGYMATE_CONFIG` 覆盖）
+   - 自定义模型单价（热加载，无需重启）：`~/.config/agymate/pricing.json`（支持 `AGYMATE_PRICING` 覆盖）
+   - 状态与凭据：`~/.local/share/agymate/state.json`、`~/.config/agymate/hub.token`、`~/.config/agymate/colab_accounts.json`
 
 ---
 
-## 配置指南（零配置开箱 + 三层渐进）
+## Gemini.app 15 路并发池与 `gswarm`
 
-大多数用户无需手改任何 JSON——`agymate setup` 会自动探测客户端路径并启动本地 Hub（`http://127.0.0.1:3778`）。
+如果你使用 macOS 15+（Apple Silicon）并安装了 `/Applications/Gemini.app`，AgyMate 可在 **5 分钟内**把本机 Gemini.app 变成零 Python、零弹窗、后台静默不抢焦点的 **15 路并发子代理算力池**（推荐日常并发 `8–12` 路），同时适用于 Antigravity、Claude Code、Codex、Cursor 等任意宿主 Agent。
 
-### 1. 可视化配置（推荐）
-
-打开 `http://127.0.0.1:3778` 或 Antigravity 左侧栏 **Plugins > AgyMate** → **设置**，可直接修改币种、计价口径、预警阈值、HUD 位置、Telegram 推送、通用 Webhook（支持一键测试）以及绑定 Google Colab 账号。
-
-### 2. 终端快捷配置（`agymate config`）
+### 3 步开启
 
 ```bash
-agymate config path                              # 查看所有配置/状态/定价文件路径
-agymate config show                              # 查看当前配置（默认脱敏密钥）
-agymate config set pricing.currency CNY          # 切换人民币显示
-agymate config set webhook.enabled true          # 启用 Webhook 推送
-agymate config set webhook.url "https://open.feishu.cn/open-apis/bot/v2/hook/..."
+# 1. 安装原生快捷命令（grun / geminidock / gswarm -> agymate，零 Python 回退）
+agymate dock install-shim
+
+# 2. 生成内置纯 Go 本地终端 MCP 入口并完成握手自检（零弹窗核心）
+agymate dock install-shell-mcp
+# 按输出路径在 Gemini.app -> 自定义 -> 关联应用（连接器）-> 自定义 -> 本地 MCP 绑定 gemini-shell-mcp
+
+# 3. 环境与权限自检（首次自动编译内置 Swift AX 助手）
+agymate dock check
 ```
 
-### 3. 声明式文件与高阶覆盖
+### 日常调度示例
 
-- **主配置（`0600`）**：`~/.config/agymate/config.json`（完整 Schema 见 [`config.schema.json`](config.schema.json)，环境变量 `AGYMATE_CONFIG` 可覆盖）。
-- **自定义模型映射与单价（热加载）**：`~/.config/agymate/pricing.json`（环境变量 `AGYMATE_PRICING` 可覆盖）：
-  ```json
-  {
-    "enums": { "1700": "Gemini 5 Pro" },
-    "models": [
-      { "match": "gemini 5", "stdIn": 3.0, "stdCache": 0.15, "stdOut": 15.0 }
-    ]
-  }
-  ```
-- **状态与凭据存储（`0600`）**：
-  - 14 天配额趋势与离线快照：`~/.local/share/agymate/state.json`
-  - 本地防 CSRF 鉴权令牌：`~/.config/agymate/hub.token`
-  - Colab 多账号 OAuth 凭证：`~/.config/agymate/colab_accounts.json`
-  - 可选自定义 Colab OAuth Client：环境变量 `AGYMATE_COLAB_CLIENT_ID` / `AGYMATE_COLAB_CLIENT_SECRET`
+```bash
+# 单任务后台派发（写功能 / 修 Bug / 补单测；切模型务必显式传 --model）
+grun run --dir ~/code/my-app --brief /tmp/brief.md --model Neon --new-conv
+
+# 多模块并行 DAG 编排（自动 Git Worktree 隔离 + 验绿原子合码回滚）
+gswarm init --out /tmp/plan.json --template code --project-root ~/code/my-app --goal "并行开发 A/B 模块"
+gswarm validate /tmp/plan.json --json
+gswarm run /tmp/plan.json --max-concurrent 12 --json
+gswarm merge latest --strategy squash --verify-cmd "go test ./..." --cleanup --json
+
+# 侧栏受管会话 GC 与 24 小时性能/锁争用诊断
+agymate dock gc --max-age-hours 6 --keep 15 --sidebar --dry-run
+agymate dock perf --hours 24
+```
+
+- 完整 5 分钟接入与排障指南：**[docs/gemini-app-bridge.md](docs/gemini-app-bridge.md)**
+- 可直接粘贴到 `AGENTS.md` / `CLAUDE.md` 的算力路由模板：**[docs/agent-routing-template.md](docs/agent-routing-template.md)**
+- 随插件内置的 3 套中文 Skill：[`agymate`](antigravity-plugin/skills/agymate/SKILL.md) · [`gemini-app`](antigravity-plugin/skills/gemini-app/SKILL.md) · [`gswarm`](antigravity-plugin/skills/gswarm/SKILL.md)
 
 ---
 
-## CLI 命令速查
+## 核心 CLI 命令速查
 
 ```bash
-# 安装部署、卸载、配置与后台服务
-agymate setup [--dry-run | --minimal | --no-hooks | --no-sidecar | --no-plugin | --with-magpie]
-agymate uninstall [--dry-run | --purge | --keep-app]
-agymate update-agy [--apply]                          # 诊断/应用官方 Antigravity 更新
-agymate fleet [status|guardian|gc|nightshift]          # 原生 Dock 运维控制面
-agymate config path | show [--unmasked] | set <key> <value> | reset --yes
-agymate service status | install | restart | uninstall
-agymate serve [--addr 127.0.0.1:3778]
-
-# 账号总览、配额、交接、账单、全文检索与会话导出
+# 状态、配额、交接、账单、检索与导出
 agymate open [overview|telemetry|sessions|dock|colab|perks|doctor|storage|settings] [--web]
 agymate status [--watch] [--interval 5s] [--json]
 agymate quota [--best] [--pool auto|gemini|claude] [--json]
 agymate handoff [--pool auto|gemini|claude] [--copy] [--focus | --launch] [--no-redact] [--json]
-agymate tokens --preset last_7d [--mode std|promo|nc_std|nc_promo] [--source all|antigravity|gemini-cli] [--instance main] [--workspace <路径> | --cwd] [--by-workspace] [--csv | --json]
-agymate search <关键词> [--workspace <路径> | --cwd] [--limit 25]
+agymate tokens --preset last_7d [--mode std|promo|nc_std|nc_promo] [--source all|antigravity|gemini-cli] [--workspace <路径> | --cwd] [--by-workspace] [--csv | --json]
+agymate search "<关键词>" [--workspace <路径> | --cwd] [--limit 25]
 agymate export [cascade-id|latest] [--mode digest|full|handoff] [--redact] [--copy] [--out recap.md]
 
-# 隔离多开实例沙盒管理（main 与 ide 严格受只读保护）
-agymate profile list
+# 隔离多开沙盒与版本收敛（main / ide 严格只读保护）
+agymate profile list | sync [name...] [--restart]
 agymate profile create <name> [--desc "工作账号"] [--links full|minimal|none] [--inherit host] [--no-mcp] [--launch]
 agymate profile launch | stop | delete <name>
 agymate profile heal [name|--all] [--sync-env] [--upgrade-links] [--policy full|minimal|none]
-agymate profile sync [name...] [--restart]        # 客户端更新后一键收敛实例（清理旧版本缓存/优雅重启）
 agymate profile bind <path> <instance> | unbind <path> | bindings [--json]
+agymate update-agy [--apply]
 
-# Google Colab 多账号云算力池
-agymate colab [--json]
-agymate colab login [--hint user@gmail.com]
-agymate colab remove <email>
-agymate colab nuke [--account <email>]
-agymate colab check                                     # 体检 google-colab-cli (>=0.8.1) 与 SSH 密钥
-agymate colab up --gpu A100 --min-vram 60 --max-hours 4 # 选卡开 VM（支持 A100-80G 抽卡与看门狗）
-agymate colab deploy --repo unsloth/Qwen3-30B-A3B-GGUF --gpu L4  # 一键部署 GGUF 成 127.0.0.1 OpenAI API
-agymate colab deployments | extend <session> | forward --session <name> --remote-port 8000 | stop <session>
-agymate colab notebook --url https://github.com/.../demo.ipynb
+# Gemini.app 桥接、并发批处理、Swarm 与运维控制面
+agymate dock install-shim | install-shell-mcp | shell-mcp | mcp | print-mcp-config
+agymate dock check | status [--all] [--fleet] [--json] | pool-status | perf [--hours 24] [--json]
+agymate dock run --dir <项目目录> --brief <任务书.md> --model Neon --new-conv [--timeout 15] [--quality-gate]
+agymate dock batch --spec tasks.json [--watch] | watch --batch <batch-id> | peek <task-id> | cancel --task <task-id>
+agymate dock followup | steer --conv-id <conv-id> --dir <目录> --text "补充单测"
+agymate dock conv-health --conv-id <conv-id> | rename-conv --conv-id <conv-id> --title "<新标题>" | read-model
+agymate dock chat --prompt "..." [--out out.md] | media --kind image|video|music --prompt "..." --out-dir <目录>
+agymate dock research --topic "..." --out-dir <目录> [--concurrency 4]
+agymate dock gc [--max-age-hours 72] [--keep 50] [--sidebar] [--dry-run]
+agymate dock guardian status | install | uninstall | mode | policy | approve-all | loop
+agymate dock list tools | models | notebooks | gems | library | scheduled
+agymate swarm init | validate | run | status | board | merge | resume | clean
+agymate fleet [status|guardian|gc|nightshift]
+agymate nightshift recipes | run | schedule | history
 
-agymate perks [--json]                                  # Ultra 全家桶 7 大独立池综合回本总账
-agymate perks probe                                     # 本机 gcloud 预算防反薅体检 + Key 验活 + 代理扫描
-agymate perks claim [--tier ultra_20x|ultra_5x|pro]     # 打卡本月 GCP/API 开发者赠金
-agymate perks verify-key --key <KEY> --save             # 本地 0600 安全落盘并直连验活 GEMINI_API_KEY
-agymate perks budget-guard [--apply]                    # 生成或直接创建 95% 水位防反薅预算告警
+# Google Colab 云算力与 Ultra 全家桶权益
+agymate colab [--json] | login [--hint user@gmail.com] | remove <email> | nuke [--account <email>] | check
+agymate colab up --gpu A100 --min-vram 60 --max-hours 4
+agymate colab deploy --repo unsloth/Qwen3-30B-A3B-GGUF --gpu L4
+agymate colab deployments | extend <session> | forward --session <name> --remote-port 8000 | stop <session> | notebook --url <url>
+agymate perks [--json] | probe | claim [--tier ultra_20x|ultra_5x|pro] | verify-key --key <KEY> --save | budget-guard [--apply]
 
-# Gemini.app 纯 Go 原生后台子代理中枢（零 Python 依赖，Apple Silicon macOS 15+）
-agymate dock check | status [--all] [--json] | pool-status
-agymate dock prepare-pool --dir <父目录> [--count 2]
-agymate dock run --dir <项目目录> --brief <任务书.md> [--timeout 15] [--quality-gate]
-agymate dock followup --conv-id <conv_id> --dir <项目目录> --text "补充单测"
-agymate dock stop --conv-id <conv_id> | resume | print-mcp-config
-agymate dock steer --conv-id <conv_id> --dir <项目目录> --text "改为优先补充单测"
-agymate dock conv-health --conv-id <conv_id> [--json]
-agymate dock rename-conv --conv-id <conv_id> --title "<新标题>"
-agymate dock mcp                                      # 纯 Go 零依赖 stdio MCP Server（19 个调度工具）
-agymate dock shell-mcp                                # 内置纯 Go 本地终端 MCP（host_exec/read_files/edit_file/rg_search/read_log）
-agymate dock install-shell-mcp                        # 生成 gemini-shell-mcp 无参数入口并握手自检（零弹窗绑定 Gemini.app）
-agymate dock perf [--hours 24] [--json]               # 排队/派发/生成/锁耗时与 MCP 工具性能诊断
-agymate dock batch --spec tasks.json [--watch]        # 原生并发 batch（Hub 托管）
-agymate dock watch --batch <batch-id> [--json]        # 等待 batch 或一组任务结束
-agymate dock cancel --task <task-id> | --batch <id>   # 取消原生任务/batch
-agymate dock status --fleet [--json]                  # 合并显示原生 + 遗留 GeminiDock 任务
-agymate dock migrate-legacy [--dry-run]               # 把 /tmp GeminiDock 状态迁入原生持久目录
-agymate dock install-shim [--dry-run]                 # 把 geminidock/grun/gswarm 全部路由到原生 AgyMate
-agymate dock chat --prompt "..." [--dir] [--out]      # 轻量对话并读回助手回复
-agymate dock media --kind image|video|music --prompt "..." --out-dir <目录>
-agymate dock research --topic "..." --out-dir <目录> [--watch]
-agymate dock gc [--max-age-hours 72] [--keep 50] [--dry-run]
-agymate dock guardian status|approve-all|loop|install|mode|policy
-agymate dock list tools|models|notebooks|gems|library|scheduled
-agymate swarm init|validate|run|status|board|merge|resume|clean
-agymate nightshift recipes|run|schedule|history
-
-# 客户端增强启动（悬浮窗 HUD）、健康体检与缓存回收
-agymate launch [workspace] [--ide] [--no-cdp] [--restart] [--install-app]   # 以 CDP 增强模式启动官方客户端或生成 macOS 快捷启动器
+# 悬浮窗增强启动、体检、缓存清理与后台服务
+agymate launch [workspace] [--ide] [--no-cdp] [--restart] [--install-app]
 agymate doctor [--fix] [--json] [--redact]
 agymate cache scan | clean [--keep 20]
+agymate service status | install | restart | uninstall
+agymate serve [--addr 127.0.0.1:3778]
 ```
 
 ---
 
 ## 安全与隐私承诺
 
-完整安全模型见 [SECURITY.md](SECURITY.md)：
+完整威胁模型与漏洞反馈通道见 **[SECURITY.md](SECURITY.md)**：
 
-- **严格本地回环**：仅监听 `127.0.0.1`，强制校验回环 IP、`Host` 白名单、`Origin` 策略，全部写操作接口必须携带 `0600` 权限的 `X-AgyMate-Token`；
-- **数据绝对只读**：Antigravity SQLite 数据库均以 `mode=ro&_pragma=query_only(1)` 打开，Gemini CLI 会话日志（`~/.gemini/tmp/`）亦严格只读扫描；
-- **合规与 ToS 边界**：仅提供只读监控、隔离 `--user-data-dir` 沙盒与 `quota --best` 只读推荐，绝不做 OAuth 反代网关、订阅令牌池化、设备指纹伪造或假唤醒刷窗；
-- **不触碰 Keychain 明文密钥**：macOS 体检仅读取只读元数据，绝不传递 `-w`；
-- **一键脱敏排障**：提交 Issue 时运行 `agymate doctor --redact --json`（含 `agent_config` MCP/Hooks/Skills/Rules 静默故障体检），自动脱敏用户目录与邮箱前缀。
+- **严格回环隔离**：拒绝绑定非回环监听地址；强制校验回环 IP、`Host` 白名单、`Origin` 策略，全部写操作接口及 `/api/overview` 必须携带 `0600` 权限的 `X-AgyMate-Token`。
+- **绝对只读遥测**：Antigravity SQLite 恒定以 `mode=ro&_pragma=query_only(1)` 打开，Gemini CLI 日志严格只读扫描。
+- **零明文钥匙串提取**：macOS 健康体检仅读取只读元数据，绝不传递 `-w`。
+- **ToS 合规边界**：仅提供本地只读监控、隔离 `--user-data-dir` 沙盒与只读推荐，绝不做反代网关、令牌池化、设备指纹伪造或假唤醒。
+- **一键脱敏诊断**：提交 Issue 前运行 `agymate doctor --redact --json`，自动掩码本机路径与邮箱前缀。
 
 ---
 
-## 开发与验证
+## 参考资料导航
+
+| 文档 | 说明 |
+| :--- | :--- |
+| **[docs/README.md](docs/README.md)** | 中文参考资料与内置 Skill 总索引 |
+| **[docs/architecture.md](docs/architecture.md)** | 系统架构、模块拓扑、核心数据流、安全边界与 15 路并发原理 |
+| **[docs/gemini-app-bridge.md](docs/gemini-app-bridge.md)** | Gemini.app 桥接与 `gswarm` 并发池 5 分钟接入实战指南 |
+| **[docs/agent-routing-template.md](docs/agent-routing-template.md)** | 可直接复用的 `AGENTS.md` / `CLAUDE.md` 算力路由规则模板 |
+| **[docs/faq.md](docs/faq.md)** | 常见问题、退出码与排障速查、工具对比及隐私/ToS 边界 |
+| **[CHANGELOG.md](CHANGELOG.md)** | 完整版本变更记录 |
+| **[SECURITY.md](SECURITY.md)** | 安全架构与私有漏洞披露规范 |
+| **[CONTRIBUTING.md](CONTRIBUTING.md)** | 本地开发规范与 PR 指南 |
+
+---
+
+## 本地开发与验证
 
 ```bash
-make verify       # 依次执行 go vet ./...、go test -race ./...、JS 语法校验与 version-check
+make verify       # 依次执行 go vet ./...、go test -race ./...、JS 语法检查与 version-check
 make cross-check  # 验证 macOS / Linux / Windows 全平台 Pure Go (CGO_ENABLED=0) 交叉编译
-make check        # 执行 verify + 编译二进制
-make build-app    # 构建 macOS 桌面伴侣 ./bin/AgyMate.app（需 macOS + CGO）
+make build        # 编译核心二进制 ./bin/agymate
+make build-app    # 构建 macOS 原生桌面伴侣 ./bin/AgyMate.app（需 macOS + CGO）
 make install-app  # 构建并安装 CLI 与 /Applications/AgyMate.app，同时重启本地 Hub
 ```
 
-欢迎参与贡献，请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
+欢迎提交 Issue 与 Pull Request，贡献规范详见 **[CONTRIBUTING.md](CONTRIBUTING.md)**。
 
-## 开源许可
+## 开源许可与致谢
 
-[MIT](LICENSE) —— 第三方开源组件与声明见 [NOTICE](NOTICE)。
+本项目基于 **[MIT](LICENSE)** 协议开源。第三方开源组件归属与致谢（含 GeminiDock、colab-playground、Wails v3 等）详见 **[NOTICE](NOTICE)**。

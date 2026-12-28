@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -20,8 +19,6 @@ const (
 	batchManifestLimit        = 20
 )
 
-var batchIDSanitizer = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
-
 // BatchTaskSpec is one task inside a native batch spec. It accepts the core
 // GeminiDock fields used by the CLI: dir, brief / brief_text, timeout, poll,
 // conv_title and quality_gate.
@@ -33,6 +30,8 @@ type BatchTaskSpec struct {
 	ConvTitle     string   `json:"conv_title,omitempty"`
 	Name          string   `json:"name,omitempty"`
 	ID            string   `json:"id,omitempty"`
+	Topic         string   `json:"topic,omitempty"`
+	ReportPath    string   `json:"report_path,omitempty"`
 	Timeout       float64  `json:"timeout,omitempty"`
 	Poll          float64  `json:"poll,omitempty"`
 	QualityGate   bool     `json:"quality_gate,omitempty"`
@@ -51,6 +50,7 @@ type BatchTaskSpec struct {
 // array or {"batch_id": "...", "max_concurrent": N, "tasks": [...]}.
 type BatchSpec struct {
 	BatchID       string          `json:"batch_id,omitempty"`
+	OutDir        string          `json:"out_dir,omitempty"`
 	MaxConcurrent int             `json:"max_concurrent,omitempty"`
 	AllowLegacy   bool            `json:"allow_legacy,omitempty"`
 	Tasks         []BatchTaskSpec `json:"tasks"`
@@ -63,6 +63,8 @@ type BatchTaskRecord struct {
 	PID        int    `json:"pid,omitempty"`
 	Dir        string `json:"dir,omitempty"`
 	Name       string `json:"name,omitempty"`
+	Topic      string `json:"topic,omitempty"`
+	ReportPath string `json:"report_path,omitempty"`
 	ResultPath string `json:"result_path,omitempty"`
 	StateFile  string `json:"state_file,omitempty"`
 	LogPath    string `json:"log_path,omitempty"`
@@ -73,6 +75,7 @@ type BatchTaskRecord struct {
 // BatchManifest is persisted at <stateDir>/batches/<batch_id>.json.
 type BatchManifest struct {
 	BatchID       string            `json:"batch_id"`
+	OutDir        string            `json:"out_dir,omitempty"`
 	CreatedAt     string            `json:"created_at"`
 	MaxConcurrent int               `json:"max_concurrent,omitempty"`
 	Tasks         []BatchTaskRecord `json:"tasks"`
@@ -126,12 +129,15 @@ func ParseBatchSpec(raw []byte) (BatchSpec, error) {
 	return spec, nil
 }
 
-func sanitizeBatchID(raw string) string {
-	id := strings.Trim(batchIDSanitizer.ReplaceAllString(strings.TrimSpace(raw), "-"), "-")
-	if id == "" {
-		id = "batch-" + time.Now().Format("20060102-150405")
+func resolveStartBatchID(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "batch-" + time.Now().Format("20060102-150405"), nil
 	}
-	return id
+	if err := ValidateBatchID(trimmed); err != nil {
+		return "", err
+	}
+	return trimmed, nil
 }
 
 // StartBatch validates a batch spec, writes its manifest, and starts a
@@ -190,16 +196,26 @@ func (m *Manager) StartBatch(ctx context.Context, spec BatchSpec) (BatchManifest
 		validated = append(validated, item)
 	}
 
-	batchID, err := m.uniqueBatchID(sanitizeBatchID(spec.BatchID))
+	baseBatchID, err := resolveStartBatchID(spec.BatchID)
+	if err != nil {
+		return BatchManifest{}, err
+	}
+	batchID, err := m.uniqueBatchID(baseBatchID)
 	if err != nil {
 		return BatchManifest{}, err
 	}
 	records := make([]BatchTaskRecord, len(validated))
 	for i, item := range validated {
-		records[i] = BatchTaskRecord{Dir: item.Dir, Name: firstNonEmptyStr(item.Name, item.ID)}
+		records[i] = BatchTaskRecord{
+			Dir:        item.Dir,
+			Name:       firstNonEmptyStr(item.Name, item.ID),
+			Topic:      item.Topic,
+			ReportPath: item.ReportPath,
+		}
 	}
 	manifest := BatchManifest{
 		BatchID:       batchID,
+		OutDir:        strings.TrimSpace(spec.OutDir),
 		CreatedAt:     time.Now().Format("2006-01-02T15:04:05"),
 		MaxConcurrent: maxConcurrent,
 		Tasks:         records,
@@ -247,7 +263,13 @@ func (m *Manager) runBatch(ctx context.Context, manifest BatchManifest, specs []
 			dir := item.Dir
 			if item.Worktree {
 				root := CanonicalPath(item.Dir)
-				wtPath := filepath.Join(m.Engine().StateDir(), "worktrees", "batch-"+manifest.BatchID, fmt.Sprintf("%02d", idx+1))
+				wtBase := filepath.Join(m.Engine().StateDir(), "worktrees")
+				wtPath, wtErr := ResolveContainedPath(wtBase, "batch-"+manifest.BatchID, fmt.Sprintf("%02d", idx+1))
+				if wtErr != nil {
+					rec := BatchTaskRecord{TaskID: fmt.Sprintf("error-%d", idx+1), Dir: root, Status: "failed", Error: wtErr.Error()}
+					m.updateBatchRecord(manifest.BatchID, idx, rec)
+					return
+				}
 				branch := fmt.Sprintf("batch/%s/%02d", manifest.BatchID, idx+1)
 				if err := createSwarmWorktree(ctx, root, wtPath, branch, "HEAD"); err != nil {
 					rec := BatchTaskRecord{TaskID: fmt.Sprintf("error-%d", idx+1), Dir: root, Status: "failed", Error: err.Error()}
@@ -402,15 +424,31 @@ func (m *Manager) FindTask(taskID string) (TaskState, bool) {
 	return TaskState{}, false
 }
 
+func (m *Manager) indexTasksByID() map[string]TaskState {
+	all := m.Engine().ListAllTasks()
+	states := make(map[string]TaskState, len(all))
+	for _, st := range all {
+		if st.TaskID != "" {
+			if _, exists := states[st.TaskID]; !exists {
+				states[st.TaskID] = st
+			}
+		}
+	}
+	return states
+}
+
 // ReadBatch returns the live status of a batch without waiting.
 func (m *Manager) ReadBatch(batchID string) (BatchStatus, error) {
+	if err := ValidateBatchID(strings.TrimSpace(batchID)); err != nil {
+		return BatchStatus{}, err
+	}
+	return m.readBatchWithTasks(batchID, m.indexTasksByID())
+}
+
+func (m *Manager) readBatchWithTasks(batchID string, states map[string]TaskState) (BatchStatus, error) {
 	manifest, err := readBatchManifest(m.batchesDir(), batchID)
 	if err != nil {
 		return BatchStatus{}, err
-	}
-	states := map[string]TaskState{}
-	for _, st := range m.Engine().ListAllTasks() {
-		states[st.TaskID] = st
 	}
 	status := BatchStatus{
 		BatchID:   manifest.BatchID,
@@ -464,6 +502,10 @@ func (m *Manager) ReadBatch(batchID string) (BatchStatus, error) {
 
 // WatchBatch blocks until every task reaches a terminal state or the timeout expires.
 func (m *Manager) WatchBatch(ctx context.Context, batchID string, timeout time.Duration) (BatchStatus, error) {
+	batchID = strings.TrimSpace(batchID)
+	if err := ValidateBatchID(batchID); err != nil {
+		return BatchStatus{}, err
+	}
 	if timeout <= 0 {
 		timeout = 24 * time.Hour
 	}
@@ -489,6 +531,10 @@ func (m *Manager) WatchBatch(ctx context.Context, batchID string, timeout time.D
 
 // CancelBatch cancels the scheduler and stops every started task in the batch.
 func (m *Manager) CancelBatch(ctx context.Context, batchID string) (BatchStatus, error) {
+	batchID = strings.TrimSpace(batchID)
+	if err := ValidateBatchID(batchID); err != nil {
+		return BatchStatus{}, err
+	}
 	manifest, err := readBatchManifest(m.batchesDir(), batchID)
 	if err != nil {
 		return BatchStatus{}, err
@@ -499,11 +545,12 @@ func (m *Manager) CancelBatch(ctx context.Context, batchID string) (BatchStatus,
 	if cancel != nil {
 		cancel()
 	}
+	states := m.indexTasksByID()
 	for _, rec := range manifest.Tasks {
 		if rec.TaskID == "" {
 			continue
 		}
-		if st, ok := m.FindTask(rec.TaskID); ok && !isTerminalTaskStatus(st.Status) {
+		if st, ok := states[rec.TaskID]; ok && !isTerminalTaskStatus(st.Status) {
 			_, _ = m.StopTask(ctx, rec.TaskID, st.ConvID)
 		}
 	}
@@ -523,7 +570,11 @@ func (m *Manager) ListBatches(limit int) []BatchStatus {
 		if ent.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		ids = append(ids, strings.TrimSuffix(name, ".json"))
+		id := strings.TrimSuffix(name, ".json")
+		if ValidateBatchID(id) != nil {
+			continue
+		}
+		ids = append(ids, id)
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(ids)))
 	if limit <= 0 || limit > batchManifestLimit {
@@ -532,9 +583,13 @@ func (m *Manager) ListBatches(limit int) []BatchStatus {
 	if len(ids) > limit {
 		ids = ids[:limit]
 	}
+	if len(ids) == 0 {
+		return []BatchStatus{}
+	}
+	states := m.indexTasksByID()
 	out := make([]BatchStatus, 0, len(ids))
 	for _, id := range ids {
-		if status, err := m.ReadBatch(id); err == nil {
+		if status, err := m.readBatchWithTasks(id, states); err == nil {
 			out = append(out, status)
 		}
 	}
@@ -554,13 +609,19 @@ func (m *Manager) batchesDir() string {
 }
 
 func (m *Manager) uniqueBatchID(base string) (string, error) {
+	if err := ValidateBatchID(base); err != nil {
+		return "", err
+	}
 	dir := m.batchesDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("创建 batch 状态目录失败：%w", err)
 	}
 	candidate := base
 	for i := 1; i < 1000; i++ {
-		path := filepath.Join(dir, candidate+".json")
+		path, err := ResolveContainedPath(dir, candidate+".json")
+		if err != nil {
+			return "", err
+		}
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			return candidate, nil
 		}
@@ -576,15 +637,22 @@ func (m *Manager) writeBatchManifest(manifest BatchManifest) error {
 }
 
 func (m *Manager) writeBatchManifestLocked(manifest BatchManifest) error {
+	if err := ValidateBatchID(manifest.BatchID); err != nil {
+		return err
+	}
 	dir := m.batchesDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	path, err := ResolveContainedPath(dir, manifest.BatchID+".json")
+	if err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
 	}
-	return AtomicWriteFile(filepath.Join(dir, manifest.BatchID+".json"), append(raw, '\n'), 0o600)
+	return AtomicWriteFile(path, append(raw, '\n'), 0o600)
 }
 
 func readBatchManifest(dir, batchID string) (BatchManifest, error) {
@@ -592,7 +660,13 @@ func readBatchManifest(dir, batchID string) (BatchManifest, error) {
 	if batchID == "" {
 		return BatchManifest{}, fmt.Errorf("缺少 batch ID")
 	}
-	path := filepath.Join(dir, batchID+".json")
+	if err := ValidateBatchID(batchID); err != nil {
+		return BatchManifest{}, err
+	}
+	path, err := ResolveContainedPath(dir, batchID+".json")
+	if err != nil {
+		return BatchManifest{}, fmt.Errorf("batch ID 路径越界：%w", err)
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return BatchManifest{}, fmt.Errorf("未找到 batch %s", batchID)

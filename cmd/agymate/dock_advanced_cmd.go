@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -248,21 +247,11 @@ func cmdDockResearch() *cobra.Command {
 		RunE: func(_ *cobra.Command, _ []string) error {
 			allTopics := append([]string(nil), topicFlags...)
 			if strings.TrimSpace(topicsFile) != "" {
-				f, err := os.Open(topicsFile)
+				fileTopics, err := dock.LoadResearchTopicsFile(topicsFile)
 				if err != nil {
 					return err
 				}
-				sc := bufio.NewScanner(f)
-				for sc.Scan() {
-					line := strings.TrimSpace(sc.Text())
-					if line != "" && !strings.HasPrefix(line, "#") {
-						allTopics = append(allTopics, line)
-					}
-				}
-				_ = f.Close()
-				if err := sc.Err(); err != nil {
-					return err
-				}
+				allTopics = append(allTopics, fileTopics...)
 			}
 			opts := dock.ResearchOptions{
 				Topics: allTopics, OutDir: outDir, Dir: dir, Concurrency: concurrency,
@@ -451,8 +440,8 @@ func cmdDockGuardian() *cobra.Command {
 			return err
 		},
 	}
-	approve.Flags().StringVar(&scope, "scope", "managed", "all / managed")
-	approve.Flags().StringVar(&policy, "policy", "", "策略文件（默认 ~/.config/geminidock/approve-policy.json）")
+	approve.Flags().StringVar(&scope, "scope", "managed", "all / managed / pause")
+	approve.Flags().StringVar(&policy, "policy", "", "策略文件（默认 ~/.config/agymate/approve-policy.json）")
 	approve.Flags().BoolVar(&dryRun, "dry-run", false, "只预览不点击")
 	approve.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
 
@@ -496,6 +485,8 @@ func guardianStatus() map[string]any {
 	return map[string]any{
 		"ok":                   true,
 		"mode":                 snap.Mode,
+		"failClosed":           snap.FailClosed,
+		"policyError":          snap.PolicyError,
 		"running":              snap.Running,
 		"pid":                  snap.PID,
 		"state":                snap.State,
