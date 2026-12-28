@@ -296,7 +296,8 @@ func NewSwarmRunID() string {
 	return time.Now().Format("20060102-150405")
 }
 
-// RunSwarm executes a plan wave by wave using the native batch scheduler.
+// RunSwarm executes a plan using a dynamic in-degree ready-queue concurrent scheduler
+// so newly unblocked nodes start immediately without waiting for slower sibling nodes.
 func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, resume bool, dryRun bool) (SwarmRunState, error) {
 	if err := ValidateSwarmPlan(plan); err != nil {
 		return SwarmRunState{}, err
@@ -341,6 +342,9 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 					cur.WorktreePath = n.WorktreePath
 					cur.ResultPath = n.ResultPath
 					cur.Error = n.Error
+					cur.StartedAt = n.StartedAt
+					cur.FinishedAt = n.FinishedAt
+					cur.ElapsedSec = n.ElapsedSec
 				}
 			}
 		}
@@ -354,135 +358,252 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 		return state, nil
 	}
 
-	waves, err := swarmTopoWaves(plan.Tasks)
-	if err != nil {
-		return state, err
-	}
-	byID := map[string]SwarmTask{}
+	// Build dependency graph (remainingDeps / dependents).
+	byID := make(map[string]SwarmTask, len(plan.Tasks))
+	remainingDeps := make(map[string]int, len(plan.Tasks))
+	dependents := make(map[string][]string, len(plan.Tasks))
+	terminal := make(map[string]bool, len(plan.Tasks))
 	for _, t := range plan.Tasks {
 		byID[t.ID] = t
+		if resume && state.Nodes[t.ID] != nil && state.Nodes[t.ID].Status == "done" {
+			terminal[t.ID] = true
+		}
 	}
+	for _, t := range plan.Tasks {
+		if terminal[t.ID] {
+			continue
+		}
+		seenDep := make(map[string]bool, len(t.DependsOn))
+		for _, dep := range t.DependsOn {
+			if seenDep[dep] {
+				continue
+			}
+			seenDep[dep] = true
+			if terminal[dep] {
+				continue
+			}
+			remainingDeps[t.ID]++
+			dependents[dep] = append(dependents[dep], t.ID)
+		}
+	}
+	for dep := range dependents {
+		sort.Strings(dependents[dep])
+	}
+
 	baseRef := strings.TrimSpace(plan.BaseBranch)
 	if baseRef == "" {
 		baseRef = "HEAD"
 	}
 
-	for _, wave := range waves {
-		// Skip nodes already done when resuming.
-		var pending []string
-		for _, id := range wave {
-			if resume && state.Nodes[id] != nil && state.Nodes[id].Status == "done" {
+	readyCh := make(chan string, len(plan.Tasks))
+	var stateMu sync.Mutex
+	var wtMu sync.Mutex
+	readyClosed := false
+
+	maybeCloseReadyLocked := func() {
+		if !readyClosed && len(terminal) == len(plan.Tasks) {
+			readyClosed = true
+			close(readyCh)
+		}
+	}
+
+	cascadeFailLocked := func(failedID string) {
+		queue := append([]string(nil), dependents[failedID]...)
+		for len(queue) > 0 {
+			depID := queue[0]
+			queue = queue[1:]
+			if terminal[depID] {
 				continue
 			}
-			pending = append(pending, id)
-		}
-		if len(pending) == 0 {
-			continue
-		}
-		spec := BatchSpec{BatchID: fmt.Sprintf("swarm-%s-%d", runID, time.Now().UnixNano()), MaxConcurrent: maxConc}
-		for _, id := range pending {
-			t := byID[id]
-			dir := root
-			branch := ""
-			wtPath := ""
-			if t.Worktree {
-				branch = fmt.Sprintf("swarm/%s/%s", runID, id)
-				var wtErr error
-				wtPath, wtErr = ResolveContainedPath(filepath.Join(runDir, "worktrees"), id)
-				if wtErr != nil {
-					state.Nodes[id].Status = "failed"
-					state.Nodes[id].Error = wtErr.Error()
-					state.Nodes[id].FinishedAt = time.Now().Format("2006-01-02T15:04:05")
-					appendSwarmBoard(runDir, SwarmBoardEntry{Author: "agymate", Kind: "worktree_failed", Message: wtErr.Error(), TaskID: id})
-					_ = writeSwarmState(runDir, state)
-					return state, wtErr
-				}
-				if err := createSwarmWorktree(ctx, root, wtPath, branch, baseRef); err != nil {
-					state.Nodes[id].Status = "failed"
-					state.Nodes[id].Error = err.Error()
-					state.Nodes[id].FinishedAt = time.Now().Format("2006-01-02T15:04:05")
-					appendSwarmBoard(runDir, SwarmBoardEntry{Author: "agymate", Kind: "worktree_failed", Message: err.Error(), TaskID: id})
-					_ = writeSwarmState(runDir, state)
-					return state, err
-				}
-				dir = wtPath
-				state.Nodes[id].Branch = branch
-				state.Nodes[id].WorktreePath = wtPath
-			}
-			state.Nodes[id].Status = "running"
-			state.Nodes[id].StartedAt = time.Now().Format("2006-01-02T15:04:05")
-			briefText := t.BriefText
-			if briefText == "" && t.Title != "" && t.Brief == "" {
-				briefText = "# " + t.Title + "\n"
-			}
-			spec.Tasks = append(spec.Tasks, BatchTaskSpec{
-				Dir:         dir,
-				Brief:       t.Brief,
-				BriefText:   briefText,
-				Name:        t.ID,
-				ConvTitle:   t.ConvTitle,
-				Timeout:     t.Timeout,
-				QualityGate: t.QualityGate,
-				Mode:        t.Mode,
-				Backend:     firstNonEmptyStr(t.Backend, plan.Backend),
-				Profile:     t.Profile,
-				Model:       t.Model,
-				Tool:        t.Tool,
-				Notebook:    t.Notebook,
-				Gem:         t.Gem,
-				Attachments: t.Attachments,
+			terminal[depID] = true
+			n := state.Nodes[depID]
+			n.Status = "failed"
+			n.Error = fmt.Sprintf("前置节点 %s 失败", failedID)
+			n.FinishedAt = time.Now().Format("2006-01-02T15:04:05")
+			appendSwarmBoard(runDir, SwarmBoardEntry{
+				Author:  "agymate",
+				Kind:    "node_failed",
+				Message: fmt.Sprintf("%s failed: %s", depID, n.Error),
+				TaskID:  depID,
 			})
+			queue = append(queue, dependents[depID]...)
 		}
-		_ = writeSwarmState(runDir, state)
-		manifest, err := m.StartBatch(ctx, spec)
-		if err != nil {
-			state.Status = "failed"
-			state.FinishedAt = time.Now().Format("2006-01-02T15:04:05")
-			_ = writeSwarmState(runDir, state)
-			return state, err
+	}
+
+	// Enqueue all initially ready nodes (in-degree == 0) in deterministic order.
+	var initialReady []string
+	for _, t := range plan.Tasks {
+		if !terminal[t.ID] && remainingDeps[t.ID] == 0 {
+			initialReady = append(initialReady, t.ID)
 		}
-		batchStatus, werr := m.WatchBatch(ctx, manifest.BatchID, 24*time.Hour)
-		if werr != nil && batchStatus.Status == "" {
-			state.Status = "failed"
-			_ = writeSwarmState(runDir, state)
-			return state, werr
-		}
-		for i, id := range pending {
-			n := state.Nodes[id]
-			if i < len(batchStatus.Tasks) {
-				st := batchStatus.Tasks[i]
-				n.TaskID = st.TaskID
-				n.ConvID = st.ConvID
-				n.ResultPath = st.ResultPath
-				switch st.Status {
-				case "done":
-					n.Status = "done"
-				case "failed", "timeout", "cancelled", "exited":
-					n.Status = "failed"
-					n.Error = st.Error
-				default:
-					n.Status = "failed"
-					n.Error = "任务未完成：" + st.Status
+	}
+	sort.Strings(initialReady)
+	for _, id := range initialReady {
+		readyCh <- id
+	}
+	maybeCloseReadyLocked()
+
+	workerCount := maxConc
+	if workerCount > len(plan.Tasks) {
+		workerCount = len(plan.Tasks)
+	}
+	if workerCount < 1 {
+		workerCount = 1
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for id := range readyCh {
+				t := byID[id]
+				dir := root
+				branch := ""
+				wtPath := ""
+				if t.Worktree {
+					branch = fmt.Sprintf("swarm/%s/%s", runID, id)
+					var wtErr error
+					wtPath, wtErr = ResolveContainedPath(filepath.Join(runDir, "worktrees"), id)
+					if wtErr == nil {
+						wtMu.Lock()
+						wtErr = createSwarmWorktree(ctx, root, wtPath, branch, baseRef)
+						wtMu.Unlock()
+					}
+					if wtErr != nil {
+						stateMu.Lock()
+						if !terminal[id] {
+							terminal[id] = true
+							n := state.Nodes[id]
+							n.Status = "failed"
+							n.Error = wtErr.Error()
+							n.FinishedAt = time.Now().Format("2006-01-02T15:04:05")
+							appendSwarmBoard(runDir, SwarmBoardEntry{Author: "agymate", Kind: "worktree_failed", Message: wtErr.Error(), TaskID: id})
+							appendSwarmBoard(runDir, SwarmBoardEntry{Author: "agymate", Kind: "node_failed", Message: fmt.Sprintf("%s failed: %s", id, wtErr.Error()), TaskID: id})
+							cascadeFailLocked(id)
+							_ = writeSwarmState(runDir, state)
+							maybeCloseReadyLocked()
+						}
+						stateMu.Unlock()
+						continue
+					}
+					dir = wtPath
 				}
-				n.FinishedAt = time.Now().Format("2006-01-02T15:04:05")
-				if st.ElapsedSec > 0 {
-					n.ElapsedSec = st.ElapsedSec
+
+				stateMu.Lock()
+				if terminal[id] {
+					stateMu.Unlock()
+					continue
 				}
-			}
-			appendSwarmBoard(runDir, SwarmBoardEntry{Author: "agymate", Kind: "node_" + n.Status, Message: fmt.Sprintf("%s %s", id, n.Status), TaskID: id})
-		}
-		_ = writeSwarmState(runDir, state)
-		for _, id := range pending {
-			if state.Nodes[id].Status != "done" {
-				state.Status = "failed"
-				state.FinishedAt = time.Now().Format("2006-01-02T15:04:05")
+				n := state.Nodes[id]
+				n.Status = "running"
+				n.Error = ""
+				n.StartedAt = time.Now().Format("2006-01-02T15:04:05")
+				if t.Worktree {
+					n.Branch = branch
+					n.WorktreePath = wtPath
+				}
 				_ = writeSwarmState(runDir, state)
-				return state, fmt.Errorf("节点 %s 失败：%s", id, state.Nodes[id].Error)
+				stateMu.Unlock()
+
+				appendSwarmBoard(runDir, SwarmBoardEntry{
+					Author:  "agymate",
+					Kind:    "node_started",
+					Message: fmt.Sprintf("%s started", id),
+					TaskID:  id,
+				})
+
+				briefText := t.BriefText
+				if briefText == "" && t.Title != "" && t.Brief == "" {
+					briefText = "# " + t.Title + "\n"
+				}
+				runOpts := RunOptions{
+					Dir:           dir,
+					BriefPath:     t.Brief,
+					BriefText:     briefText,
+					ConvTitle:     t.ConvTitle,
+					TimeoutMin:    t.Timeout,
+					QualityGate:   t.QualityGate,
+					Mode:          t.Mode,
+					Backend:       firstNonEmptyStr(t.Backend, plan.Backend),
+					Profile:       t.Profile,
+					Model:         t.Model,
+					RequestedTier: t.Tier,
+					Tool:          t.Tool,
+					Notebook:      t.Notebook,
+					Gem:           t.Gem,
+					Attachments:   append([]string(nil), t.Attachments...),
+					NewConv:       true,
+					ManagedByHub:  true,
+					BatchID:       fmt.Sprintf("swarm-%s", runID),
+				}
+				res := m.Engine().Run(ctx, runOpts)
+
+				stateMu.Lock()
+				n = state.Nodes[id]
+				n.TaskID = res.TaskID
+				n.ConvID = res.ConvID
+				n.ResultPath = res.ResultPath
+				n.FinishedAt = time.Now().Format("2006-01-02T15:04:05")
+				if res.ElapsedSec > 0 {
+					n.ElapsedSec = res.ElapsedSec
+				}
+				succeeded := res.Status == "done" && res.ExitCode == 0
+				if succeeded {
+					n.Status = "done"
+					n.Error = ""
+					terminal[id] = true
+					for _, depID := range dependents[id] {
+						if terminal[depID] {
+							continue
+						}
+						remainingDeps[depID]--
+						if remainingDeps[depID] == 0 {
+							readyCh <- depID
+						}
+					}
+				} else {
+					n.Status = "failed"
+					n.Error = firstNonEmptyStr(res.Error, "任务未完成："+res.Status)
+					terminal[id] = true
+					cascadeFailLocked(id)
+				}
+				_ = writeSwarmState(runDir, state)
+				maybeCloseReadyLocked()
+				nodeStatus := n.Status
+				nodeErr := n.Error
+				stateMu.Unlock()
+
+				msg := fmt.Sprintf("%s %s", id, nodeStatus)
+				if nodeErr != "" {
+					msg = fmt.Sprintf("%s %s: %s", id, nodeStatus, nodeErr)
+				}
+				appendSwarmBoard(runDir, SwarmBoardEntry{
+					Author:  "agymate",
+					Kind:    "node_" + nodeStatus,
+					Message: msg,
+					TaskID:  id,
+				})
+			}
+		}()
+	}
+	wg.Wait()
+
+	var firstFailedID string
+	for _, t := range plan.Tasks {
+		if state.Nodes[t.ID] == nil || state.Nodes[t.ID].Status != "done" {
+			if firstFailedID == "" {
+				firstFailedID = t.ID
 			}
 		}
 	}
-	state.Status = "done"
 	state.FinishedAt = time.Now().Format("2006-01-02T15:04:05")
+	if firstFailedID != "" {
+		state.Status = "failed"
+		_ = writeSwarmState(runDir, state)
+		return state, fmt.Errorf("节点 %s 失败：%s", firstFailedID, state.Nodes[firstFailedID].Error)
+	}
+	state.Status = "done"
 	_ = writeSwarmState(runDir, state)
 	return state, nil
 }
