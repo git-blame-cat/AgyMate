@@ -4,6 +4,23 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-28
+
+### 安全加固
+- **Hub 读鉴权改为默认拒绝并收紧跨源 CORS**：`requiresReadAuth` 由白名单式保护改为反向白名单（保护全部 `/api/*`，仅豁免 `/api/health`、`/api/events`、`/api/colab/oauth/callback`），未带有效 `X-AgyMate-Token` / `Bearer` 的跨域 GET 拒绝回写 `Access-Control-Allow-Origin` 并返回 `401`；同步打通受信任 CDP HUD 的 `hubToken` 透传。
+- **消除 `APIBackend` 明文 `GEMINI_API_KEY` 落盘风险**：Gemini REST API 改用官方 `x-goog-api-key` 请求头传递密钥，移除 URL `?key=` 参数，并对网络异常错误统一脱敏。
+- **修复 Updater 链式相对符号链接 Zip-Slip 绕过**：`ValidateZipSafe` 阻断后续条目穿透已声明符号链接目录，`ExtractZipSafe` 基于 `EvalSymlinks` 实时复检，`extractArchive` 默认统一走 `ExtractZipSafe`。
+- **修复隔离环境破坏宿主机边界**：`setup.Uninstall` 在隔离或自定义 `HomeDir` 下不再删除宿主机 `/Applications/AgyMate.app`；Linux `systemd` 四处服务入口补齐 `isHostHomeIsolated` 守卫，`SystemdUnitPath` 在自定义 `HomeDir` 下不再被宿主机 `XDG_CONFIG_HOME` 污染。
+
+### 修复
+- **修复 `agymate dock mcp` 的 `batch` 工具假报错**：修正 `case "batch":` 成功分支误返回 `unknown=true` 导致客户端恒收 `-32601 Unknown tool` 的严重 Bug。
+- **修复 Windows Guardian Daemon 与子进程树清理**：`RunGuardianDaemon` 检测 `builtin:windows-uia` 时直通 `builtinHelperRunner` 执行 `guardian-loop`（告别无限退避崩溃）；`LaunchAgent` 增补 `darwin` 守卫与 `launchctl` 10s 超时；Windows `shell_mcp` 改用 `taskkill /T /F /PID` 杀整棵进程树，`backend_cli` 统一复用进程组回收与 10MB 有界输出缓冲。
+- **修复并发租约覆盖与 Git 锁竞争**：`selectSidebarGCCandidates` 改为纯只读，消除未持 `dispatch.lock` 写盘导致的 Lost Update；`runBatch` 为并发 `createSwarmWorktree` 加互斥锁并新增 `CleanBatchWorktrees`。
+- **修正插件技能文档并补齐全量门禁**：清除 `gemini-app` / `gswarm` / `references` 中 6 处不存在的 CLI 参数/子命令，在 `agymate/SKILL.md` 补列 `get_geminidock_fleet`，并将 `TestSkillDocCLICommandsMatchCobra` 扩展覆盖全部 skill 与 `grun`/`gswarm` shim 展开校验。
+
+### 构建与发布
+- **根治 `release.yml` macOS runner 排队超时**：收敛 macOS 验证与 `arm64 + amd64` 桌面包构建至单台 `macos-latest` runner 顺序执行并一次性上传，移除未使用的 Bun 安装，新增 `workflow_dispatch` 手动补传入口与 Git Tag 版本对齐校验；`Makefile` 的 `cross-check` 补齐 `windows/arm64` 6 平台全覆盖。
+
 ## [0.15.1] - 2026-12-28
 
 ### 修复
