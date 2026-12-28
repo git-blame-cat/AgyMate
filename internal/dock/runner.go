@@ -594,6 +594,10 @@ func (e *Engine) renameConversationBestEffort(ctx context.Context, convID, title
 		return true, ""
 	}
 	errStr := firstNonEmptyStr(resp.Error, resp.Message, fmt.Sprintf("exit %d", code))
+	// 隐藏/最小化状态下主动跳过重命名属于静默保护，不刷告警日志
+	if code == ExitSendFailed && strings.Contains(errStr, "跳过重命名") {
+		return false, errStr
+	}
 	e.logf("警告：重命名会话 %s 为「%s」失败（code=%d：%s），不影响任务继续。", cid, title, code, errStr)
 	return false, errStr
 }

@@ -7724,29 +7724,17 @@ if cmd == "rename-conv" {
     guard let app = getGeminiApp() else {
         emitAndExit(JSONResult(ok: false, code: 11, error: "Gemini.app 未运行，无法重命名会话", conv_id: convId, renamed: false))
     }
-    let axApp = AXUIElementCreateApplication(app.processIdentifier)
-    // 若当前处于隐藏态，临时静默解除隐藏（立刻归还原前台焦点）以让 AXSheet 正常弹出并提交；
-    // 注册到 gPendingDesktopRestore 确保 emitAndExit 退出前（因 exit() 不跑 defer）必恢复原隐藏态。
-    let wasHiddenBeforeRename = app.isHidden
-    let prevAppBeforeRename = NSWorkspace.shared.frontmostApplication
-    if wasHiddenBeforeRename {
-        app.unhide()
-        if let prev = prevAppBeforeRename {
-            _ = restorePreviousNonGeminiApp(prev, geminiPID: app.processIdentifier)
-        }
-        gDesktopRestoreExecuted = false
-        gPendingDesktopRestore = {
-            if gDesktopRestoreExecuted { return (true, [], 0.0) }
-            gDesktopRestoreExecuted = true
-            _ = AXUIElementSetAttributeValue(axApp, kAXHiddenAttribute as CFString, kCFBooleanTrue)
-            _ = app.hide()
-            if let prev = prevAppBeforeRename {
-                _ = restorePreviousNonGeminiApp(prev, geminiPID: app.processIdentifier)
-            }
-            return (true, ["hide_gemini", "reactivate_prev_app"], 0.0)
-        }
-        usleep(120_000)
+    // 隐藏态直接跳过重命名，严禁 unhide 翻出窗口打扰前台
+    if app.isHidden {
+        emitAndExit(JSONResult(
+            ok: false,
+            code: 14,
+            error: "Gemini.app 当前处于最小化或隐藏状态，跳过重命名以避免弹窗抢焦点",
+            conv_id: convId,
+            renamed: false
+        ))
     }
+    let axApp = AXUIElementCreateApplication(app.processIdentifier)
     // 先尝试安全唤醒与 fail-safe 校验：真密码锁屏或唤醒失败时立刻 code=11 早退，严禁继续操作侧边栏；
     // 拿到主窗口后再校验最小化，防止免密护盾解除后暴露出的最小化窗口绕过 AXSheet 保护直接触发重命名。
     let mwPre: AXUIElement
@@ -7773,11 +7761,14 @@ if cmd == "rename-conv" {
         emitAndExit(JSONResult(
             ok: false,
             code: 14,
-            error: "Gemini.app 当前处于最小化或隐藏状态，跳过重命名以避免 macOS 滞后弹出 AXSheet（保持普通后台窗口即可正常静默重命名）",
+            error: "Gemini.app 当前处于最小化或隐藏状态，跳过重命名以避免弹窗抢焦点",
             conv_id: convId,
             renamed: false
         ))
     }
+    // 记录桌面快照并注册自动恢复：若重命名弹出 AXSheet 将 Gemini 顶到前台，退出前立即切回原前台应用与焦点
+    let renameDesktopSnap = captureDesktopSnapshot(app: app, axApp: axApp, mw: mwPre)
+    registerAutoDesktopRestore(snapshot: renameDesktopSnap, app: app, axApp: axApp)
     guard ensureSidebarVisible(axApp), getMainWindow(axApp) != nil else {
         let failure = snapshotFailureContext()
         emitAndExit(JSONResult(
