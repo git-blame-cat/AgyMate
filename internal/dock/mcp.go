@@ -1,41 +1,17 @@
 package dock
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/realchendahuang/AgyMate/internal/mcpproto"
 	"github.com/realchendahuang/AgyMate/internal/version"
 )
-
-const mcpDefaultProtocolVersion = "2024-11-05"
-
-type mcpRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-type mcpResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  any             `json:"result,omitempty"`
-	Error   *mcpError       `json:"error,omitempty"`
-}
-
-type mcpError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
 
 // MCPServer exposes Pure Go native Gemini.app Task mode tools over stdio JSON-RPC 2.0.
 // Register via `agymate dock mcp` in Antigravity / Codex / Claude Code / Cursor.
@@ -56,94 +32,14 @@ func (s *MCPServer) ServeStdio(ctx context.Context) error {
 
 // ServeStream serves JSON-RPC 2.0 requests over arbitrary streams (used by stdio & tests).
 func (s *MCPServer) ServeStream(ctx context.Context, r io.Reader, w io.Writer) error {
-	reader := bufio.NewReaderSize(r, 1024*1024)
-	var writeMu sync.Mutex
-	var inflightMu sync.Mutex
-	inflight := map[string]context.CancelFunc{}
-	var wg sync.WaitGroup
-	defer wg.Wait()
-
-	writeResp := func(resp mcpResponse) error {
-		raw, err := json.Marshal(resp)
-		if err != nil {
-			return err
-		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		if _, err := w.Write(raw); err != nil {
-			return err
-		}
-		_, err = w.Write([]byte("\n"))
-		return err
-	}
-
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-		line, err := reader.ReadBytes('\n')
-		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 && bytes.HasPrefix(trimmed, []byte("{")) {
-			var req mcpRequest
-			if jerr := json.Unmarshal(trimmed, &req); jerr != nil {
-				_ = writeResp(mcpResponse{
-					JSONRPC: "2.0",
-					ID:      json.RawMessage("null"),
-					Error:   &mcpError{Code: -32700, Message: "parse error: " + jerr.Error()},
-				})
-			} else if req.Method == "notifications/cancelled" {
-				var p struct {
-					RequestID json.RawMessage `json:"requestId"`
-				}
-				if json.Unmarshal(req.Params, &p) == nil && len(bytes.TrimSpace(p.RequestID)) > 0 {
-					key := string(bytes.TrimSpace(p.RequestID))
-					inflightMu.Lock()
-					cancel := inflight[key]
-					inflightMu.Unlock()
-					if cancel != nil {
-						cancel()
-					}
-				}
-			} else if isLongRunningToolCall(req) {
-				reqCopy := req
-				idKey := string(bytes.TrimSpace(reqCopy.ID))
-				callCtx, callCancel := context.WithCancel(ctx)
-				if idKey != "" {
-					inflightMu.Lock()
-					inflight[idKey] = callCancel
-					inflightMu.Unlock()
-				}
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					defer func() {
-						callCancel()
-						if idKey != "" {
-							inflightMu.Lock()
-							delete(inflight, idKey)
-							inflightMu.Unlock()
-						}
-					}()
-					if resp, ok := s.handleRequest(callCtx, reqCopy); ok {
-						_ = writeResp(resp)
-					}
-				}()
-			} else if resp, ok := s.handleRequest(ctx, req); ok {
-				if werr := writeResp(resp); werr != nil {
-					return werr
-				}
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
-		}
-	}
+	return (&mcpproto.StreamServer{
+		Handler:        mcpproto.HandlerFunc(s.handleRequest),
+		ShouldRunAsync: isLongRunningToolCall,
+	}).ServeStream(ctx, r, w)
 }
 
-func isLongRunningToolCall(req mcpRequest) bool {
-	if req.Method != "tools/call" || !mcpHasID(req.ID) {
+func isLongRunningToolCall(req mcpproto.Request) bool {
+	if req.Method != "tools/call" || !mcpproto.HasID(req.ID) {
 		return false
 	}
 	var params struct {
@@ -157,16 +53,11 @@ func isLongRunningToolCall(req mcpRequest) bool {
 		params.Name == "swarm_run" || params.Name == "swarm_merge" || params.Name == "nightshift_run"
 }
 
-func mcpHasID(id json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(id)
-	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
-}
-
-func (s *MCPServer) handleRequest(ctx context.Context, req mcpRequest) (mcpResponse, bool) {
-	isCall := mcpHasID(req.ID)
+func (s *MCPServer) handleRequest(ctx context.Context, req mcpproto.Request) (mcpproto.Response, bool) {
+	isCall := mcpproto.HasID(req.ID)
 	switch req.Method {
 	case "notifications/initialized", "notifications/cancelled":
-		return mcpResponse{}, false
+		return mcpproto.Response{}, false
 	case "initialize":
 		var params struct {
 			ProtocolVersion string `json:"protocolVersion"`
@@ -174,50 +65,39 @@ func (s *MCPServer) handleRequest(ctx context.Context, req mcpRequest) (mcpRespo
 		_ = json.Unmarshal(req.Params, &params)
 		protoVer := strings.TrimSpace(params.ProtocolVersion)
 		if protoVer == "" {
-			protoVer = mcpDefaultProtocolVersion
+			protoVer = mcpproto.DefaultProtocolVersion
 		}
-		return mcpResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"protocolVersion": protoVer,
-				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo": map[string]any{
-					"name":    "agymate-dock",
-					"version": version.Version,
-				},
+		return mcpproto.SuccessResponse(req.ID, map[string]any{
+			"protocolVersion": protoVer,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo": map[string]any{
+				"name":    "agymate-dock",
+				"version": version.Version,
 			},
-		}, isCall
+		}), isCall
 	case "ping":
-		return mcpResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, isCall
+		return mcpproto.SuccessResponse(req.ID, map[string]any{}), isCall
 	case "tools/list":
-		return mcpResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"tools": dockMCPTools()}}, isCall
+		return mcpproto.SuccessResponse(req.ID, map[string]any{"tools": dockMCPTools()}), isCall
 	case "tools/call":
 		var params struct {
 			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return mcpErr(req.ID, -32602, "invalid params"), isCall
+			return mcpproto.ErrorResponse(req.ID, -32602, "invalid params"), isCall
 		}
 		res, unknown := s.callTool(ctx, params.Name, params.Arguments)
 		if unknown {
-			return mcpErr(req.ID, -32601, "Unknown tool: "+params.Name), isCall
+			return mcpproto.ErrorResponse(req.ID, -32601, "Unknown tool: "+params.Name), isCall
 		}
-		return mcpResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, isCall
+		return mcpproto.SuccessResponse(req.ID, res), isCall
 	default:
 		if !isCall {
-			return mcpResponse{}, false
+			return mcpproto.Response{}, false
 		}
-		return mcpErr(req.ID, -32601, "Method not found: "+req.Method), true
+		return mcpproto.ErrorResponse(req.ID, -32601, "Method not found: "+req.Method), true
 	}
-}
-
-func mcpErr(id json.RawMessage, code int, msg string) mcpResponse {
-	if !mcpHasID(id) {
-		id = json.RawMessage("null")
-	}
-	return mcpResponse{JSONRPC: "2.0", ID: id, Error: &mcpError{Code: code, Message: msg}}
 }
 
 func dockMCPTools() []map[string]any {
@@ -329,7 +209,7 @@ func dockMCPTools() []map[string]any {
 	return append(tools, advancedMCPTools()...)
 }
 
-func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]any) (map[string]any, bool) {
+func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]any) (mcpproto.ToolResult, bool) {
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -480,21 +360,16 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 		if res, handled := s.callAdvancedTool(ctx, name, args); handled {
 			return res, false
 		}
-		return nil, true
+		return mcpproto.ToolResult{}, true
 	}
 }
 
-func mcpToolOK(text string) map[string]any {
-	return map[string]any{
-		"content": []map[string]any{{"type": "text", "text": text}},
-	}
+func mcpToolOK(text string) mcpproto.ToolResult {
+	return mcpproto.ToolOK(text)
 }
 
-func mcpToolErr(text string) map[string]any {
-	return map[string]any{
-		"isError": true,
-		"content": []map[string]any{{"type": "text", "text": text}},
-	}
+func mcpToolErr(text string) mcpproto.ToolResult {
+	return mcpproto.ToolErr(text)
 }
 
 func mcpStr(m map[string]any, key string) string {

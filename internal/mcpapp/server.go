@@ -1,7 +1,6 @@
 package mcpapp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -20,6 +19,7 @@ import (
 	"github.com/realchendahuang/AgyMate/internal/doctor"
 	"github.com/realchendahuang/AgyMate/internal/hub"
 	"github.com/realchendahuang/AgyMate/internal/instances"
+	"github.com/realchendahuang/AgyMate/internal/mcpproto"
 	"github.com/realchendahuang/AgyMate/internal/rpc"
 	"github.com/realchendahuang/AgyMate/internal/telemetry"
 	"github.com/realchendahuang/AgyMate/internal/version"
@@ -67,25 +67,6 @@ func (s *Server) setConfig(cfg config.Config) {
 	s.cfgMu.Unlock()
 }
 
-type rpcRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  any             `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
 // ServeStdio reads newline-delimited JSON-RPC 2.0 messages from stdin and writes responses to stdout.
 func (s *Server) ServeStdio(ctx context.Context) error {
 	return s.ServeStream(ctx, os.Stdin, os.Stdout)
@@ -93,91 +74,17 @@ func (s *Server) ServeStdio(ctx context.Context) error {
 
 // ServeStream serves MCP JSON-RPC 2.0 over arbitrary reader/writer streams (used by tests and stdio).
 func (s *Server) ServeStream(ctx context.Context, r io.Reader, w io.Writer) error {
-	const maxLineBytes = 4 << 20 // 4 MiB cap prevents unbounded stdin allocation
-	reader := bufio.NewReaderSize(r, 64*1024)
-	var writeMu sync.Mutex
-
-	writeResp := func(resp rpcResponse) error {
-		b, err := json.Marshal(resp)
-		if err != nil {
-			return err
-		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		if _, err := w.Write(b); err != nil {
-			return err
-		}
-		_, err = w.Write([]byte("\n"))
-		return err
-	}
-
-	readBoundedLine := func() ([]byte, error) {
-		var buf []byte
-		for {
-			frag, isPrefix, err := reader.ReadLine()
-			if len(buf)+len(frag) > maxLineBytes {
-				for isPrefix && err == nil {
-					_, isPrefix, err = reader.ReadLine()
-				}
-				return nil, errors.New("JSON-RPC message exceeds maximum line size")
-			}
-			buf = append(buf, frag...)
-			if !isPrefix || err != nil {
-				return buf, err
-			}
-		}
-	}
-
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-		line, err := readBoundedLine()
-		if len(bytes.TrimSpace(line)) > 0 {
-			trimmed := bytes.TrimSpace(line)
-			// Skip HTTP-style headers if a host ever emits Content-Length framing, though stdio uses NDJSON.
-			if bytes.HasPrefix(trimmed, []byte("{")) {
-				var req rpcRequest
-				if jerr := json.Unmarshal(trimmed, &req); jerr != nil {
-					_ = writeResp(rpcResponse{
-						JSONRPC: "2.0",
-						ID:      json.RawMessage("null"),
-						Error:   &rpcError{Code: -32700, Message: "parse error: " + jerr.Error()},
-					})
-				} else if resp, hasResp := s.handleRequest(ctx, req); hasResp {
-					if werr := writeResp(resp); werr != nil {
-						return werr
-					}
-				}
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			if strings.Contains(err.Error(), "exceeds maximum line size") {
-				_ = writeResp(rpcResponse{
-					JSONRPC: "2.0",
-					ID:      json.RawMessage("null"),
-					Error:   &rpcError{Code: -32600, Message: err.Error()},
-				})
-				continue
-			}
-			return err
-		}
-	}
+	return (&mcpproto.StreamServer{
+		Handler:        mcpproto.HandlerFunc(s.handleRequest),
+		ShouldRunAsync: mcpproto.SyncOnly,
+	}).ServeStream(ctx, r, w)
 }
 
-func hasMessageID(id json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(id)
-	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
-}
-
-func (s *Server) handleRequest(ctx context.Context, req rpcRequest) (rpcResponse, bool) {
-	isCall := hasMessageID(req.ID)
+func (s *Server) handleRequest(ctx context.Context, req mcpproto.Request) (mcpproto.Response, bool) {
+	isCall := mcpproto.HasID(req.ID)
 	switch req.Method {
 	case "notifications/initialized", "notifications/cancelled":
-		return rpcResponse{}, false
+		return mcpproto.Response{}, false
 	case "initialize":
 		var params struct {
 			ProtocolVersion string `json:"protocolVersion"`
@@ -205,10 +112,10 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) (rpcResponse
 			},
 			"instructions": "AgyMate 本地遥测、配额监控、Token 账单、历史会话检索与隔离多开管理工具。支持内联卡片、右侧边栏与全页看板。",
 		}
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, isCall
+		return mcpproto.SuccessResponse(req.ID, res), isCall
 
 	case "ping":
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, isCall
+		return mcpproto.SuccessResponse(req.ID, map[string]any{}), isCall
 
 	case "resources/list":
 		res := map[string]any{
@@ -226,20 +133,20 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) (rpcResponse
 				},
 			},
 		}
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, isCall
+		return mcpproto.SuccessResponse(req.ID, res), isCall
 
 	case "resources/templates/list":
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"resourceTemplates": []any{}}}, isCall
+		return mcpproto.SuccessResponse(req.ID, map[string]any{"resourceTemplates": []any{}}), isCall
 
 	case "resources/read":
 		var params struct {
 			URI string `json:"uri"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return errResp(req.ID, -32602, "invalid params"), isCall
+			return mcpproto.ErrorResponse(req.ID, -32602, "invalid params"), isCall
 		}
 		if params.URI != AppResourceURI {
-			return errResp(req.ID, -32002, "resource not found: "+params.URI), isCall
+			return mcpproto.ErrorResponse(req.ID, -32002, "resource not found: "+params.URI), isCall
 		}
 		htmlDoc := LoadAppHTML()
 		res := map[string]any{
@@ -256,11 +163,11 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) (rpcResponse
 				},
 			},
 		}
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, isCall
+		return mcpproto.SuccessResponse(req.ID, res), isCall
 
 	case "tools/list":
 		res := map[string]any{"tools": toolDefinitions()}
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, isCall
+		return mcpproto.SuccessResponse(req.ID, res), isCall
 
 	case "tools/call":
 		var params struct {
@@ -268,27 +175,16 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) (rpcResponse
 			Arguments map[string]any `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return errResp(req.ID, -32602, "invalid tools/call params"), isCall
+			return mcpproto.ErrorResponse(req.ID, -32602, "invalid tools/call params"), isCall
 		}
 		result := s.dispatchTool(ctx, params.Name, params.Arguments)
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result}, isCall
+		return mcpproto.SuccessResponse(req.ID, result), isCall
 
 	default:
 		if !isCall {
-			return rpcResponse{}, false
+			return mcpproto.Response{}, false
 		}
-		return errResp(req.ID, -32601, "method not found: "+req.Method), true
-	}
-}
-
-func errResp(id json.RawMessage, code int, msg string) rpcResponse {
-	if !hasMessageID(id) {
-		id = json.RawMessage("null")
-	}
-	return rpcResponse{
-		JSONRPC: "2.0",
-		ID:      id,
-		Error:   &rpcError{Code: code, Message: msg},
+		return mcpproto.ErrorResponse(req.ID, -32601, "method not found: "+req.Method), true
 	}
 }
 
@@ -516,7 +412,7 @@ func toolDefinitions() []map[string]any {
 	}
 }
 
-func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) map[string]any {
+func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) mcpproto.ToolResult {
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -668,7 +564,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 	}
 }
 
-func (s *Server) handleAppQuery(ctx context.Context, args map[string]any) map[string]any {
+func (s *Server) handleAppQuery(ctx context.Context, args map[string]any) mcpproto.ToolResult {
 	section := strArg(args, "section")
 	if section == "" {
 		section = "overview"
@@ -764,7 +660,7 @@ func (s *Server) handleAppQuery(ctx context.Context, args map[string]any) map[st
 	}
 }
 
-func (s *Server) handleAppAction(ctx context.Context, args map[string]any) map[string]any {
+func (s *Server) handleAppAction(ctx context.Context, args map[string]any) mcpproto.ToolResult {
 	action := strArg(args, "action")
 	instID := strings.TrimSpace(strArg(args, "instance"))
 	cfg := s.configCopy()
@@ -1447,22 +1343,12 @@ func formatMoneyStr(usd float64, pricing config.PricingConfig) string {
 	return fmt.Sprintf("$%.2f", usd)
 }
 
-func toolOK(text string, structured map[string]any) map[string]any {
-	return map[string]any{
-		"content": []map[string]any{
-			{"type": "text", "text": text},
-		},
-		"structuredContent": structured,
-	}
+func toolOK(text string, structured map[string]any) mcpproto.ToolResult {
+	return mcpproto.ToolOK(text, structured)
 }
 
-func toolErr(msg string) map[string]any {
-	return map[string]any{
-		"isError": true,
-		"content": []map[string]any{
-			{"type": "text", "text": msg},
-		},
-	}
+func toolErr(msg string) mcpproto.ToolResult {
+	return mcpproto.ToolErr(msg)
 }
 
 func strArg(args map[string]any, key string) string {

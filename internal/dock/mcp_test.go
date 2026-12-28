@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/realchendahuang/AgyMate/internal/mcpproto"
 )
 
 func TestMCPServerBatchToolJSONRPC(t *testing.T) {
@@ -70,7 +72,7 @@ func TestMCPServerBatchToolJSONRPC(t *testing.T) {
 				Text string `json:"text"`
 			} `json:"content"`
 		} `json:"result"`
-		Error *mcpError `json:"error"`
+		Error *mcpproto.RPCError `json:"error"`
 	}
 	if err := json.Unmarshal([]byte(rawResp), &resp); err != nil {
 		t.Fatalf("unmarshal response failed: %v\nraw=%s", err, rawResp)
