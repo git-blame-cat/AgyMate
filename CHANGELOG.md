@@ -4,6 +4,18 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-28
+
+### 新增
+- **Windows 原生 UI Automation (UIA) 无障碍驱动**：内置纯 Go Windows UIA 驱动（零外部编译依赖、免 TCC 授权、单二进制进程内直调），支持 `agymate dock check`、`dump --json`（一键导出控件树）、`dispatch`/`followup`/`stop-conv`/`approve-all`/`guardian-loop`，并支持 `~/.config/agymate/win_uia_selectors.json` 免编译热覆盖选择器。
+- **Windows 跨进程公平锁、`.cmd` Shim 与本地 MCP 探测**：`lock_windows.go` 升级为基于 `LockFileEx`/`UnlockFileEx` 的跨进程两级优先公平锁与真实 `PIDAlive`；Windows 下 `install-shim` / `install-shell-mcp` 自动生成 `grun.cmd` / `geminidock.cmd` / `gswarm.cmd` / `gemini-shell-mcp.cmd`，自动探测 `%LOCALAPPDATA%\Google\Gemini` 本地 MCP 配置。
+- **全平台无头执行后端（`--backend`）**：新增统一 `WorkerBackend` 抽象，支持 `--backend auto|gemini-app|windows-uia|gemini-cli|claude|codex|api`（纯 Go `api` 后端直接复用内置 `shell-mcp` 五大工具闭环，兼容 Gemini REST API 与 OpenAI / Colab GGUF 端点），Linux 与 Windows 无头环境开箱直跑 `gswarm` DAG + Worktree + 原子合码。
+- **`shell-mcp` 终端噪音折叠器**：`host_exec` 输出自动剥离 ANSI 控制码、折叠 `\r` 进度条与连续重复日志（完整原文照常落盘 `read_log`、关键报错行完整保护），大幅压缩无效工具 Token。
+- **Windows 与全平台中文指南**：新增 `docs/windows-guide.md`，同步更新 `README.md`、`README_ZH.md` 与 `docs/README.md` 三端支持矩阵。
+
+### 修复
+- **根治跨 Worktree 同秒并发 `task_id` 碰撞**：为 `createTaskDir` 引入进程内原子序号 + 随机十六进制后缀，消除 `gswarm` 多路同秒并发派发时 `tasks/<id>.json` 互相覆盖导致的误判已完成问题（补齐 16 协程并发唯一性单测）。
+
 ## [0.13.0] - 2026-12-28
 
 ### 新增
