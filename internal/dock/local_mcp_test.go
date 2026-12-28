@@ -150,3 +150,83 @@ func TestEnrichBriefWithRoutingIdempotent(t *testing.T) {
 		t.Fatalf("unexpected cloud-vm enriched brief:\n%s", string(cloudRaw))
 	}
 }
+
+func TestWindowsLocalMCPStoreCandidates(t *testing.T) {
+	t.Setenv("APPDATA", "")
+
+	// macOS keeps existing CoreData store path
+	macCands := localMCPStoreCandidatesForGOOS("darwin", "/Users/alice", "")
+	if len(macCands) != 1 || !strings.HasSuffix(filepath.ToSlash(macCands[0]), "Library/Application Support/com.google.GeminiMacOS/Data/custom-local-mcp-servers.store") {
+		t.Fatalf("unexpected darwin candidates: %+v", macCands)
+	}
+
+	// Windows probes LocalAppData Data store, LocalAppData store, and Roaming AppData mcp_servers.json
+	winCands := localMCPStoreCandidatesForGOOS("windows", `C:\Users\alice`, `C:\Users\alice\AppData\Local`)
+	if len(winCands) != 3 {
+		t.Fatalf("expected 3 windows candidates, got %d: %+v", len(winCands), winCands)
+	}
+	norm := func(s string) string { return strings.ReplaceAll(s, "\\", "/") }
+	if !strings.HasSuffix(norm(winCands[0]), "Google/Gemini/Data/custom-local-mcp-servers.store") {
+		t.Fatalf("unexpected win cand[0]: %s", winCands[0])
+	}
+	if !strings.HasSuffix(norm(winCands[1]), "Google/Gemini/custom-local-mcp-servers.store") {
+		t.Fatalf("unexpected win cand[1]: %s", winCands[1])
+	}
+	if !strings.HasSuffix(norm(winCands[2]), "Google/Gemini/mcp_servers.json") {
+		t.Fatalf("unexpected win cand[2]: %s", winCands[2])
+	}
+}
+
+func TestWindowsLocalMCPJSONConfigAndCmdWrapper(t *testing.T) {
+	dir := t.TempDir()
+	jsonPath := filepath.Join(dir, "mcp_servers.json")
+	cfg := `{
+		"mcpServers": {
+			"git": {
+				"command": "git-mcp"
+			},
+			"desktop-commander": {
+				"command": "C:\\tools\\desktop-commander.exe",
+				"tools": ["start_process"]
+			},
+			"gemini-shell-mcp": {
+				"command": "C:\\Users\\alice\\.local\\share\\agymate\\dock\\gemini-shell-mcp.cmd",
+				"tools": [{"name": "host_exec"}, {"name": "read_log"}]
+			}
+		}
+	}`
+	if err := os.WriteFile(jsonPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GEMINI_APP_MCP_STORE", jsonPath)
+	got, ok := DetectRegisteredLocalShellMCP()
+	if !ok {
+		t.Fatal("expected DetectRegisteredLocalShellMCP to parse mcp_servers.json")
+	}
+	if got.ServerName != "gemini-shell-mcp" || got.ToolName != "host_exec" || !strings.HasSuffix(got.Command, "gemini-shell-mcp.cmd") {
+		t.Fatalf("unexpected JSON-detected MCP: %+v", got)
+	}
+
+	// Verify LocalMCPBridgeAvailable detects ~/.local/share/agymate/dock/gemini-shell-mcp.cmd
+	fakeHome := t.TempDir()
+	dockDir := filepath.Join(fakeHome, ".local", "share", "agymate", "dock")
+	if err := os.MkdirAll(dockDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmdWrapper := filepath.Join(dockDir, "gemini-shell-mcp.cmd")
+	if err := os.WriteFile(cmdWrapper, []byte("@echo off\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GEMINI_APP_PREFER_LOCAL_MCP", "")
+	t.Setenv("GEMINIDOCK_DIR", filepath.Join(fakeHome, "nonexistent-geminidock"))
+	t.Setenv("GEMINI_APP_MCP_DIR", "")
+	t.Setenv("GEMINI_APP_MCP_STORE", filepath.Join(fakeHome, "missing.store"))
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	if !LocalMCPBridgeAvailable() {
+		t.Fatalf("expected LocalMCPBridgeAvailable() to detect %s", cmdWrapper)
+	}
+}
