@@ -19,9 +19,10 @@ description: 把代码、多模态分析、深度调研、全媒体生成、云�
    - **禁止**先通读大段业务源码再写大篇幅任务书，也**不要**提前翻 `references/*.md`（仅在报错、非 `~/code` 目录或使用 `media`/`--tool` 等特殊能力时按需查阅）。
 3. **默认 `--prompt` 短指令内联**：
    - 常规单任务直接 `--prompt "<200~400字：目标、只读/改动边界、验收或交付项>"` 直发，省去落盘写长 `brief.md`；仅多模块复杂约束才用 `--brief <brief.md>`。
-4. **默认优先复用槽位 + 不传 `--conv-title`**：
-   - 常规单任务**不传 `--new-conv`**，优先零弹窗复用健康槽位，池内无空闲槽位时底层会自动建槽兜底；仅需彻底干净上下文隔离时显式加 `--new-conv`。
-   - 常规派单**不传 `--conv-title`**（改侧栏标题需弹系统模态框，易闪现打断前台；仅用户明确要求自定义标题时再传）。
+4. **同一任务必须复用 `--conv-id` 续跑（核心铁律），非必要不新建/不改名**：
+   - **同一问题/同一任务的连续排查、改完再测、按 review 修复**：**必须**把上一次 `grun run` 返回的 `conv_id` 通过 `--conv-id <conv_id>` 传回去续跑（底层走 `continue-conv`，保留完整上下文、主控只发增量指令、纯后台绝对零闪屏；单会话连续跑超过 ~8–10 轮或明显切子课题时再换新）。
+   - **仅 2 种情况不传 `--conv-id`**：① 独立对抗审查（需要隔离上下文防自己审自己偏心）；② 开启全新不相关主题，或同时并发跑多路任务。
+   - 不传 `--conv-id` 时也**不要传 `--new-conv`**（优先零弹窗复用池内空闲槽位，池空时底层自动建槽兜底）；常规派单**不传 `--conv-title`**。
 5. **静默等待、杜绝无意义播报**：
    - 派发命令调用 `run_command` 时使用 `WaitMsBeforeAsync: 500` 与 `NotificationTimeoutSeconds: 900`（15 分钟防卡死兜底）；正常 3–8 分钟任务全程静默，跑完即自动唤醒汇报，不做 5 分钟中途 `grun peek` 空转巡检。
 6. **默认不开 `--quality-gate`**：
@@ -30,9 +31,9 @@ description: 把代码、多模态分析、深度调研、全媒体生成、云�
 ## 核心命令速查
 
 ```bash
-# 1. 单任务 Task 模式直发（推荐：短指令内联 + 显式 --model Neon|Helium + --profile）
+# 1. 单任务 Task 模式直发（首轮不传 --conv-id；同任务后续每轮务必带 --conv-id <上次返回的 conv_id> 续跑）
 #    --profile 可选：code（默认改码）| ops（只读诊断/体检）| research（联网调研）| creative（UI/视觉）| colab | cloud-vm
-grun run --dir <项目绝对路径> --prompt "<200~400字清晰目标、边界与验收项>" --model Neon --profile <ops|code|research|creative> [--timeout 15] --json
+grun run --dir <项目绝对路径> --prompt "<200~400字清晰目标、边界与验收项>" --model Neon --profile <ops|code|research|creative> [--conv-id <上次conv_id>] [--timeout 15] --json
 
 # 复杂多约束任务用任务书文件：
 grun run --dir <项目绝对路径> --brief <brief.md> --model Neon --profile code [--new-conv] [--timeout 20] --json
@@ -76,6 +77,6 @@ git fetch upstream && git merge upstream/main
 make install-dock
 ```
 
-- 合并冲突时保留本地源码修复（默认自动建槽兜底、自动注入 `~/.gemini/GEMINI.md` + Skills/MCP 索引、`shell-mcp` 内置 `mcp_describe`/`mcp_call` 懒加载中转、派发默认跳过 `rename-conv` 防弹窗抢前台、`withBackgroundFolderMenu` 隐藏态自愈、`rename-conv` 隐藏跳过并复用桌面快照恢复前台焦点、英文 `"Choose model"` 后缀解析、`batch --watch` 无 Hub 自动回退本地）以及本 Skill 的极速派活规范；确认无误后推送 `git push origin main`。
+- 合并冲突时保留本地源码修复（默认自动建槽兜底、槽位默认保护期 30 分钟、自动注入 `~/.gemini/GEMINI.md` + Skills/MCP 索引、`shell-mcp` 内置 `mcp_describe`/`mcp_call` 懒加载中转、派发默认跳过 `rename-conv` 防弹窗抢前台、`withBackgroundFolderMenu` 隐藏态自愈、`rename-conv` 隐藏跳过并复用桌面快照恢复前台焦点、英文 `"Choose model"` 后缀解析、`batch --watch` 无 Hub 自动回退本地）以及本 Skill 的极速派活与 `--conv-id` 续跑规范；确认无误后推送 `git push origin main`。
 - 本 Skill 通过软链直接挂载至 `~/.gemini/config/skills/gemini-app`，无需手动复制。
 - 若重编 `gemini-ax-helper` 后 `agymate dock check` 报退出码 `10`，提示用户在「系统设置 → 隐私与安全性 → 辅助功能」先点 `-` 移除 `gemini-ax-helper` 再点 `+` 重新添加。

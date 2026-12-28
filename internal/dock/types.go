@@ -112,7 +112,8 @@ const (
 	ExtendStepSec                 = 1800.0
 	MaxTimeoutMultiplier          = 3.0
 	MinExtendTestSec              = 0.05
-	ReserveSeconds                = 2 * 60 * 60
+	// 刚完成任务的会话保护期（30 分钟）：避免短时间内续跑被其他并发新任务抢占，又不会像 2 小时那样锁死整个槽位池
+	ReserveSeconds                = 30 * 60
 	MaxConvTitleChars             = 28
 	RenameHelperTimeoutSec        = 10.0
 	AppTagLen                     = 4
