@@ -4,6 +4,23 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-28
+
+### 架构重构与高内聚模块抽离
+- **抽出公共 MCP 协议底座 `internal/mcpproto/`**：统一 `agymate_hub`（`internal/mcpapp`）、`agymate dock mcp` 与 `agymate dock shell-mcp` 三套 MCP Server 的 JSON-RPC 2.0 传输层，全量具备 **4 MiB 有界行读取**、线程安全写锁、异步 `tools/call` 与 `notifications/cancelled` 精准取消能力，不再阻塞心跳 `ping`。
+- **抽出公共 Hub 客户端 `internal/hubclient/`**：统一本地回环 Transport（绕过系统代理）、`X-AgyMate-Token` 注入与 **401 自动重载轮换 Token 重试**。
+- **消除双平台公平锁 162 行重复代码**：将 `internal/dock/lock_unix.go` 与 `lock_windows.go` 公共调度核心抽至 `internal/dock/lock_fair.go`，双平台文件收缩为 33 行 / 50 行极薄系统调用适配层，并清理冗余占位代码。
+- **全面拆解全仓 6 大巨型文件（零对外 API 破坏）**：
+  - `frontend/app.js`（5,867 行 → 3,402 行，−42%）：新增高内聚模块 `frontend/js/dock-panel.js`、`colab-perks.js`、`settings-views.js`（全前端拆为 8 个零打包子模块），同步扩展 `TestFrontendCrossIIFEScopeAndLoadOrder` 全覆盖门禁；
+  - `cmd/agymate/main.go`（1,865 行 → 407 行，−78%）：按命令域拆出 `status_cmd.go`、`profile_cmd.go`、`telemetry_cmd.go`、`cache_cmd.go`；
+  - `internal/config/config.go`（1,970 行 → 1,020 行）：独立迁出 `state.go`（`PersistentState` 运行时状态机）；
+  - `internal/telemetry/store.go`（2,487 行 → 1,825 行）：独立迁出 `search.go`（会话检索与 CSV 导出）与 `cache_gc.go`（写盘清理与只读热路径隔离）；
+  - `internal/instances/paragravity.go`（2,204 行 → 1,327 行）：独立迁出 `account.go`（`state.vscdb`/OAuth 解析）与 `symlinks.go`（沙盒符号链接策略与安全迁移）。
+
+### 中文文档体系全面升级
+- 全面升级 [README.md](README.md)、[CODEBASE_MAP.md](CODEBASE_MAP.md)、[docs/architecture.md](docs/architecture.md)（4 幅 Mermaid 架构/安全/MCP/Swarm 图与安全设计专章）、[docs/README.md](docs/README.md) 与 [docs/faq.md](docs/faq.md)。
+- 新增简体中文开发者与贡献指南 [docs/development.md](docs/development.md)，覆盖目录规范、新增 CLI/API/前端模块约定、Tone UI 门禁、6 平台交叉编译与发版 SOP。
+
 ## [0.15.3] - 2026-12-28
 
 ### 体验与 Tone UI 设计系统打磨
