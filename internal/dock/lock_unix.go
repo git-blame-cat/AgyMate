@@ -48,16 +48,6 @@ func PIDAlive(pid int) bool {
 	return errors.Is(err, syscall.EPERM)
 }
 
-// LockHoldEntry is appended to lock_hold.jsonl for lock latency diagnostics.
-type LockHoldEntry struct {
-	TS       float64 `json:"ts"`
-	PID      int     `json:"pid"`
-	Action   string  `json:"action"`
-	Priority int     `json:"priority"`
-	WaitSec  float64 `json:"wait_sec"`
-	HoldSec  float64 `json:"hold_sec"`
-}
-
 // FairLockLease represents an acquired cross-process + in-process fair lock.
 type FairLockLease struct {
 	file       *os.File

@@ -590,3 +590,13 @@ type EngineConfig struct {
 	LogFunc              func(format string, args ...any)
 	OnEvent              func(Event)
 }
+
+// LockHoldEntry is appended to lock_hold.jsonl for lock latency diagnostics.
+type LockHoldEntry struct {
+	TS       float64 `json:"ts"`
+	PID      int     `json:"pid"`
+	Action   string  `json:"action"`
+	Priority int     `json:"priority"`
+	WaitSec  float64 `json:"wait_sec"`
+	HoldSec  float64 `json:"hold_sec"`
+}

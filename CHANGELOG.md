@@ -4,8 +4,20 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
 ### Added
 - **Cross-instance session library**: paginated `GET /api/sessions` (`offset` / `hasMore`) and token-protected `POST /api/sessions/export` that bundles selected conversations into a redacted ZIP of Markdown files. The Sessions view now supports page selection, batch Markdown/handoff export, per-row handoff copy and incremental "load more".
+- **Native Dock concurrency guard & sidebar conversation GC**: enforced the 15-running-task Gemini.app hard concurrency cap across pool/runner/batch/swarm/research, wired sidebar conversation lifecycle GC with ledger tracking and ephemeral mode, and added chunked deletion, single-pass missing scans, partial-failure continuation and stagnant-scroll early-stop.
+- **Native Dock performance ledger & diagnostics**: added `task_perf.jsonl` telemetry logging and the `agymate dock perf` diagnostics CLI.
+- **Guardian full-auto & event-driven AXObserver daemon**: added explicit full-auto approval mode alongside an event-driven AXObserver daemon, TCC fallback and fast AX scan.
+
+### Changed
+- **Dock 100x Gemini.app speed overhaul**: prioritized lock acquisition, capped backup overhead at 45s, added batch prechecks, AXObserver guardian integration and prompt batching.
+
+### Fixed
+- **Hub API security hardening**: required local token authentication on `/api/overview` and stopped exposing `HubInfo.CSRFToken` in JSON responses.
+- **Automatic `@gemini-shell-mcp` routing**: automatically injected `@gemini-shell-mcp` routing directives into Dock prompts and staged briefs.
 
 ## [0.10.0] - 2026-12-26
 

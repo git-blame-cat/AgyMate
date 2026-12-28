@@ -434,9 +434,9 @@ esac
 
 	// 1. RunChat with Ephemeral=true and no ConvID -> deletes conv and sets ConvDeleted=true.
 	chatRes := eng.RunChat(context.Background(), ChatOptions{
-		BriefText: "ping",
+		BriefText:  "ping",
 		TimeoutMin: 1,
-		Ephemeral: true,
+		Ephemeral:  true,
 	})
 	if chatRes.ExitCode != ExitOK || !chatRes.ConvDeleted || chatRes.ConvID != "sidebar.conversation.c_chat_eph" {
 		t.Fatalf("expected ephemeral chat deleted, got %+v", chatRes)

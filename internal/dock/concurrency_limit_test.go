@@ -63,7 +63,10 @@ func TestGlobalMaxRunningTasksAndClamp(t *testing.T) {
 func TestBatchSwarmResearchMaxConcurrentClampedTo15(t *testing.T) {
 	proj := t.TempDir()
 	stateDir := t.TempDir()
-	mgr := NewManager(EngineConfig{StateDir: stateDir})
+	mgr := NewManager(EngineConfig{
+		StateDir:  stateDir,
+		HelperBin: filepath.Join(stateDir, "missing-helper"),
+	})
 
 	// 1. Swarm dry-run with max_concurrent > 15 (e.g. 20, 32) clamps to 15.
 	plan := SwarmPlan{
@@ -106,11 +109,24 @@ func TestBatchSwarmResearchMaxConcurrentClampedTo15(t *testing.T) {
 			{Dir: proj, BriefText: "noop"},
 		},
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // cancel immediately so background goroutine exits without invoking helper
-	manifest, err := mgr.StartBatch(ctx, batchSpec)
+	manifest, err := mgr.StartBatch(context.Background(), batchSpec)
 	if err != nil {
 		t.Fatalf("StartBatch failed: %v", err)
+	}
+	_, _ = mgr.CancelBatch(context.Background(), manifest.BatchID)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mgr.mu.Lock()
+		for _, c := range mgr.runningCancels {
+			c()
+		}
+		_, batchRunning := mgr.batchCancels[manifest.BatchID]
+		activeTasks := len(mgr.runningCancels)
+		mgr.mu.Unlock()
+		if !batchRunning && activeTasks == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if manifest.MaxConcurrent != GeminiAppMaxRunningTasks {
 		t.Fatalf("BatchManifest.MaxConcurrent = %d, want %d", manifest.MaxConcurrent, GeminiAppMaxRunningTasks)
