@@ -117,9 +117,9 @@ function fmtResetShort(unixSec) {
   const mins = Math.floor(diff / 60);
   const hrs = Math.floor(mins / 60);
   const days = Math.floor(hrs / 24);
-  if (days > 0) return `${days}d↻`;
-  if (hrs > 0) return `${hrs}h↻`;
-  return `${Math.max(1, mins)}m↻`;
+  if (days > 0) return `${days}d ↻`;
+  if (hrs > 0) return `${hrs}h ↻`;
+  return `${Math.max(1, mins)}m ↻`;
 }
 
 function fmtExhaustShort(b) {

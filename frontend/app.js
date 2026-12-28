@@ -818,7 +818,10 @@
     if (view === 'colab') loadColabWorkbench(false);
     if (view === 'perks') loadPerks(false);
     if (view === 'doctor') loadDoctor();
-    if (view === 'storage') loadCache();
+    if (view === 'storage') {
+      if (!state.cache) renderCache();
+      loadCache();
+    }
     if (view === 'settings') {
       loadConfig();
       loadUpdaterStatus(false);
@@ -1208,7 +1211,7 @@
         : '';
 
       const slotsHTML = slots.length > 1
-        ? `<details class="acct-slots-fold" data-acct-fold="${esc(acct.key)}"${openFolds.has(acct.key) ? ' open' : ''}>
+        ? `<details class="acct-slots-fold acct-foot" data-acct-fold="${esc(acct.key)}"${openFolds.has(acct.key) ? ' open' : ''}>
             <summary>
               <span>${usageSpan ? `${usageSpan} · ` : ''}${slots.length} 个实例 (${acct.onlineCount || 0} 在线)</span>
               <span class="fold-chev"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 3.75 5 6.25 7.5 3.75" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
@@ -1249,7 +1252,7 @@
 
       const singleActs = slots.length === 1 ? renderSlotButtons(slots[0]) : '';
       const footHTML = slots.length <= 1 && (singleActs || hasUsage)
-        ? `<div class="subscription-foot">
+        ? `<div class="subscription-foot acct-foot">
             ${usageSpan || '<span></span>'}
             ${singleActs ? `<div class="acts">${singleActs}</div>` : ''}
           </div>`
@@ -1956,10 +1959,11 @@
   }
 
   // ---- 视图 4：体检与窗口注入 ----
-  async function loadDoctor() {
+  async function loadDoctor(notify = false) {
     try {
       state.doctor = await api('/api/doctor');
       renderDoctor();
+      if (notify) showStatus('环境体检已完成', 'ok');
     } catch (e) {
       showStatus('执行体检失败：' + humanizeError(e), 'err');
     }
@@ -2060,25 +2064,69 @@
 
   function renderCache() {
     const sum = state.cache;
-    if (!sum) return;
-    $('cache-kpis').innerHTML = `
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">总占用</span></div><div class="kpi-val"><b>${fmtBytes(sum.totalBytes)}</b></div></div>
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">可释放</span></div><div class="kpi-val"><b class="accent-text">${fmtBytes(sum.reclaimableBytes)}</b></div></div>
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">保留条数</span></div><div class="kpi-val"><b>${sum.keepCount}</b></div></div>
-      <div class="kpi"><div class="kpi-head"><span class="kpi-label">已扫描</span></div><div class="kpi-val"><b>${(sum.items || []).length}</b></div></div>
-    `;
+    const tbody = $('cache-body');
+    const table = tbody?.closest('table');
+    const wrap = tbody?.closest('.qt-wrap');
+    const setCacheEmpty = (emptyHtml) => {
+      if (table) table.hidden = Boolean(emptyHtml);
+      if (!wrap) return;
+      let emptyHost = wrap.querySelector('.cache-empty-host');
+      if (emptyHtml) {
+        if (!emptyHost) {
+          emptyHost = document.createElement('div');
+          emptyHost.className = 'cache-empty-host';
+          wrap.appendChild(emptyHost);
+        }
+        emptyHost.innerHTML = emptyHtml;
+        emptyHost.hidden = false;
+      } else if (emptyHost) {
+        emptyHost.hidden = true;
+        emptyHost.innerHTML = '';
+      }
+    };
+
+    if (!sum) {
+      if ($('cache-kpis')) {
+        $('cache-kpis').innerHTML = `
+          <div class="kpi"><div class="kpi-head"><span class="kpi-label">总占用</span></div><div class="kpi-val"><b>--</b></div></div>
+          <div class="kpi"><div class="kpi-head"><span class="kpi-label">可释放</span></div><div class="kpi-val"><b class="accent-text">--</b></div></div>
+          <div class="kpi"><div class="kpi-head"><span class="kpi-label">保留条数</span></div><div class="kpi-val"><b>${Number($('cache-keep-input')?.value || 20)}</b></div></div>
+          <div class="kpi"><div class="kpi-head"><span class="kpi-label">已扫描</span></div><div class="kpi-val"><b>0</b></div></div>
+        `;
+      }
+      if (tbody) tbody.innerHTML = '';
+      setCacheEmpty(renderEmptyState('暂无可清理缓存记录', '点击右上角「扫描」可检测各账号推理缓存与旧会话体积'));
+      syncActiveTipAfterRender();
+      return;
+    }
+    if ($('cache-kpis')) {
+      $('cache-kpis').innerHTML = `
+        <div class="kpi"><div class="kpi-head"><span class="kpi-label">总占用</span></div><div class="kpi-val"><b>${fmtBytes(sum.totalBytes)}</b></div></div>
+        <div class="kpi"><div class="kpi-head"><span class="kpi-label">可释放</span></div><div class="kpi-val"><b class="accent-text">${fmtBytes(sum.reclaimableBytes)}</b></div></div>
+        <div class="kpi"><div class="kpi-head"><span class="kpi-label">保留条数</span></div><div class="kpi-val"><b>${sum.keepCount}</b></div></div>
+        <div class="kpi"><div class="kpi-head"><span class="kpi-label">已扫描</span></div><div class="kpi-val"><b>${(sum.items || []).length}</b></div></div>
+      `;
+    }
 
     const items = getFilteredCacheItems(sum.items).slice(0, 120);
-    $('cache-body').innerHTML = items.length ? items.map((it) => `
-      <tr>
-        <td class="clip" data-no-i18n data-tip="${esc(it.instanceId)}">${esc(it.account || it.instanceId)}</td>
-        <td class="clip" data-no-i18n data-tip="${esc(it.uuid)}">${esc(it.title || it.uuid)}</td>
-        <td class="num">${fmtBytes(it.brainBytes)}</td>
-        <td class="num">${fmtBytes(it.convBytes)}</td>
-        <td class="num"><b>${fmtBytes(it.totalBytes)}</b></td>
-        <td>${it.protected ? '<span class="badge pill ok">保留</span>' : '<span class="badge pill warn">可清理</span>'}</td>
-      </tr>
-    `).join('') : '<tr><td colspan="6" class="td-empty">暂无缓存记录</td></tr>';
+    if (!items.length) {
+      if (tbody) tbody.innerHTML = '';
+      setCacheEmpty(renderEmptyState('暂无可清理缓存记录', '点击右上角「扫描」可检测各账号推理缓存与旧会话体积'));
+    } else {
+      setCacheEmpty('');
+      if (tbody) {
+        tbody.innerHTML = items.map((it) => `
+          <tr>
+            <td class="clip" data-no-i18n data-tip="${esc(it.instanceId)}">${esc(it.account || it.instanceId)}</td>
+            <td class="clip" data-no-i18n data-tip="${esc(it.uuid)}">${esc(it.title || it.uuid)}</td>
+            <td class="num">${fmtBytes(it.brainBytes)}</td>
+            <td class="num">${fmtBytes(it.convBytes)}</td>
+            <td class="num"><b>${fmtBytes(it.totalBytes)}</b></td>
+            <td>${it.protected ? '<span class="badge pill ok">保留</span>' : '<span class="badge pill warn">可清理</span>'}</td>
+          </tr>
+        `).join('');
+      }
+    }
     syncActiveTipAfterRender();
   }
 
@@ -3771,8 +3819,8 @@
     });
 
     // 模态框关闭与确认绑定
-    $('btn-open-create-top').addEventListener('click', openCreateModal);
-    $('btn-open-create').addEventListener('click', openCreateModal);
+    $('btn-open-create-top')?.addEventListener('click', openCreateModal);
+    $('btn-open-create')?.addEventListener('click', openCreateModal);
     $('cp-close-btn').addEventListener('click', closeCreateModal);
     $('cp-cancel-btn').addEventListener('click', closeCreateModal);
 
@@ -4597,9 +4645,20 @@
     $('session-export-handoff')?.addEventListener('click', () => exportSelectedSessions('handoff'));
 
     // 体检页操作
-    $('btn-doctor-fix').addEventListener('click', async () => {
+    $('btn-doctor-rescan')?.addEventListener('click', async () => {
+      const btn = $('btn-doctor-rescan');
+      if (btn) btn.disabled = true;
+      showStatus('正在重新执行环境体检…', 'busy');
+      try {
+        await loadDoctor(true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    $('btn-doctor-fix')?.addEventListener('click', async () => {
       const btn = $('btn-doctor-fix');
-      btn.disabled = true;
+      if (btn) btn.disabled = true;
       showStatus('正在执行安全修复…', 'busy');
       try {
         const res = await api('/api/doctor/fix', { method: 'POST', body: '{}' });
@@ -4610,13 +4669,13 @@
       } catch (e) {
         showStatus('修复失败：' + humanizeError(e), 'err');
       } finally {
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
       }
     });
 
-    $('btn-doctor-cdp').addEventListener('click', async () => {
+    $('btn-doctor-cdp')?.addEventListener('click', async () => {
       const btn = $('btn-doctor-cdp');
-      btn.disabled = true;
+      if (btn) btn.disabled = true;
       try {
         const res = await syncCDPNow();
         if (state.overview) state.overview.cdpTargets = res.targets;
@@ -4625,7 +4684,7 @@
       } catch (e) {
         showStatus('重注浮窗失败：' + humanizeError(e), 'err');
       } finally {
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
       }
     });
 

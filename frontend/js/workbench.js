@@ -464,14 +464,40 @@ function renderDockFleet() {
     metaHost.innerHTML = `${pill}<button type="button" class="text ghost" data-fleet-act="refresh">刷新遥测</button>`;
   }
 
+  const fmtShortBatchId = (rawId, prefix = '') => {
+    const s = String(rawId || '').trim();
+    if (!s) return prefix || 'batch';
+    const norm = prefix && !s.toLowerCase().startsWith(`${prefix.toLowerCase()}-`) && !s.toLowerCase().startsWith(`${prefix.toLowerCase()}:`)
+      ? `${prefix}-${s}`
+      : s;
+    const m = norm.match(/^([a-zA-Z]+)[-_:]\d{8}[-_](\d{2})(\d{2})\d{2}(?:[-_].*)?$/);
+    if (m) return `${m[1]} ${m[2]}:${m[3]}`;
+    const m2 = norm.match(/^([a-zA-Z]+)[-_:](\d{4})(\d{2})(\d{2})[-_](.+)$/);
+    if (m2) return `${m2[1]} ${m2[3]}-${m2[4]}`;
+    const m3 = norm.match(/^([a-zA-Z]+)[-_:](\S+)$/);
+    if (m3 && norm.length > 18) return `${m3[1]} ${m3[2].slice(0, 6)}…${m3[2].slice(-4)}`;
+    if (norm.length > 18) return `${norm.slice(0, 8)}…${norm.slice(-4)}`;
+    return norm;
+  };
+
   const activeBatches = fl.activeBatches || [];
   const recentBatches = (fl.recentBatches || []).slice(0, 3);
   const activeSwarms = (fl.activeSwarms || []).filter((sw) => sw.activeNodes > 0 || sw.status === 'running');
+  const activeGroupCount = activeBatches.length + activeSwarms.length;
   const batchesHtml = (activeBatches.length > 0 || activeSwarms.length > 0 || recentBatches.length > 0)
     ? `<div class="fleet-batches-bar">
-        ${activeBatches.map((b) => `<span class="badge accent mono" data-no-i18n>${esc(b.batchId)} · ${b.done}/${b.total}</span>`).join('')}
-        ${activeSwarms.map((sw) => `<span class="badge accent mono" data-no-i18n>swarm:${esc(sw.runId)} · ${sw.doneNodes}/${sw.totalNodes}</span>`).join('')}
-        ${activeBatches.length === 0 ? recentBatches.map((b) => `<span class="badge mono" data-no-i18n>${esc(b.batchId || b.id || 'batch')} · ${b.done ?? b.completed ?? 0}/${b.total ?? 0}</span>`).join('') : ''}
+        ${activeBatches.map((b) => {
+          const fullId = String(b.batchId || 'batch');
+          return `<span class="badge accent mono" data-no-i18n title="${esc(fullId)}" data-tip="${esc(fullId)}">${esc(fmtShortBatchId(fullId))} · ${b.done}/${b.total}</span>`;
+        }).join('')}
+        ${activeSwarms.map((sw) => {
+          const fullId = `swarm:${sw.runId || ''}`;
+          return `<span class="badge accent mono" data-no-i18n title="${esc(fullId)}" data-tip="${esc(fullId)}">${esc(fmtShortBatchId(sw.runId, 'swarm'))} · ${sw.doneNodes}/${sw.totalNodes}</span>`;
+        }).join('')}
+        ${activeBatches.length === 0 ? recentBatches.map((b) => {
+          const fullId = String(b.batchId || b.id || 'batch');
+          return `<span class="badge mono" data-no-i18n title="${esc(fullId)}" data-tip="${esc(fullId)}">${esc(fmtShortBatchId(fullId))} · ${b.done ?? b.completed ?? 0}/${b.total ?? 0}</span>`;
+        }).join('') : ''}
       </div>`
     : '';
 
@@ -479,9 +505,9 @@ function renderDockFleet() {
     <div class="fleet-summary-panel">
       <div class="fleet-metrics">
         <div class="fleet-metric">
-          <span class="fleet-metric-label">舰队负载</span>
-          <span class="fleet-metric-val">${active}</span>
-          <span class="fleet-metric-sub">${activeBatches.length > 0 ? `活跃批次 ${activeBatches.length}` : '当前并行'}</span>
+          <span class="fleet-metric-label">并行批次</span>
+          <span class="fleet-metric-val">${activeGroupCount}</span>
+          <span class="fleet-metric-sub">${active > 0 ? `运行 ${active} 节点` : '当前空闲'}</span>
         </div>
         <div class="fleet-metric">
           <span class="fleet-metric-label">24h 运行</span>
@@ -516,7 +542,7 @@ function renderDockFleet() {
     if (t.dir) subParts.push(`<span data-no-i18n>${esc(t.dir)}</span>`);
     subParts.push(`<span>耗时 ${esc(fmtDockSec(t.elapsedSec))}</span>`);
     if (t.profile) subParts.push(`<span data-no-i18n>${esc(t.profile)}</span>`);
-    if (t.batchId) subParts.push(`<span data-no-i18n>${esc(t.batchId)}</span>`);
+    if (t.batchId) subParts.push(`<span data-no-i18n title="${esc(t.batchId)}" data-tip="${esc(t.batchId)}">${esc(fmtShortBatchId(t.batchId))}</span>`);
     if (tsTxt) subParts.push(`<span data-no-i18n>${esc(tsTxt)}</span>`);
     if (t.error) subParts.push(`<span data-no-i18n>${esc(t.error)}</span>`);
 
@@ -628,7 +654,7 @@ function renderColabWorkbench() {
         </div>
         <div class="dock-alert-acts">
           <button type="button" class="text" data-copy-text="${esc(hint)}" data-copy-label="安装命令">复制安装命令</button>
-          <button type="button" class="text primary" data-cw-recheck="1">重新检测</button>
+          <button type="button" class="text" data-cw-recheck="1">重新检测</button>
         </div>
       </div>`;
     } else {
@@ -838,6 +864,7 @@ function renderPerks() {
   const snap = getState().perks;
   if (!snap) return;
   syncPerksNavBadge(snap);
+  $('btn-perks-key-save')?.classList.remove('primary');
 
   const roi = snap.roi || {};
   const gc = snap.gcloud || {};
@@ -901,16 +928,17 @@ function renderPerks() {
     const statusLabel = { active: '已激活', action_needed: '待操作', partial: '待加护栏', available: '可启用' };
     const statusCls = { active: 'ok', action_needed: 'warn', partial: 'warn', available: '' };
     matrix.innerHTML = (snap.perks || []).map((p) => {
+      const cleanTitle = String(p.title || '').replace(/^\d+\.\s*/, '');
       const navBtn = p.actionView
-        ? `<button type="button" class="text primary" data-perk-view="${esc(p.actionView)}">${esc(p.actionLabel || '前往')}</button>`
+        ? `<button type="button" class="text" data-perk-view="${esc(p.actionView)}">${esc(p.actionLabel || '前往')}</button>`
         : (p.actionUrl ? `<button type="button" class="text" data-open-ext="${esc(p.actionUrl)}">${esc(p.actionLabel || '打开')}</button>` : '');
       const checkBtn = p.checkKey
-        ? `<button type="button" class="text ${p.checked ? 'ghost' : 'primary'}" data-perk-check="${esc(p.checkKey)}" data-perk-val="${p.checked ? '0' : '1'}">${p.checked ? '✓ 已打卡' : (p.checkKey === 'gcp_current_month' ? '打卡本月已领' : '标记已用')}</button>`
+        ? `<button type="button" class="text${p.checked ? ' ghost' : ''}" data-perk-check="${esc(p.checkKey)}" data-perk-val="${p.checked ? '0' : '1'}">${p.checked ? '✓ 已打卡' : (p.checkKey === 'gcp_current_month' ? '打卡本月已领' : '标记已用')}</button>`
         : '';
       return `<div class="perk-card ${esc(p.status)}"${p.summary ? ` data-tip="${esc(p.summary)}"` : ''}>
         <div>
           <div class="perk-card-head">
-            <div class="perk-card-title">${esc(p.title)}</div>
+            <div class="perk-card-title">${esc(cleanTitle)}</div>
             <span class="badge pill ${statusCls[p.status] || ''}">${esc(statusLabel[p.status] || p.status)}</span>
           </div>
           <div class="perk-card-metric perks-card-metric-gap">${esc(p.metricText)}</div>
@@ -963,7 +991,7 @@ function renderPerks() {
         <span class="label">本机 gcloud 预算体检</span>
         <div class="acts">
           <button type="button" class="text" data-copy-text="${esc(gc.budgetCreateCmd || '')}" data-copy-label="预算创建命令">复制命令</button>
-          ${canCreate ? `<button type="button" class="text primary" id="btn-perks-create-budget">创建 $${Math.round(gc.recommendedBudgetUsd || 95)} 预算护栏</button>` : ''}
+          ${canCreate ? `<button type="button" class="text" id="btn-perks-create-budget">创建 $${Math.round(gc.recommendedBudgetUsd || 95)} 预算护栏</button>` : ''}
           <button type="button" class="text ghost" data-open-ext="${esc(gc.budgetSetupUrl || 'https://console.cloud.google.com/billing/budgets')}">打开 Console</button>
         </div>
       </div>

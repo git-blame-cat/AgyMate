@@ -84,23 +84,27 @@ const buildRecapSVG = () => {
 
   const W = 800;
   const H = 460;
+  const tr = (s, enFallback = '') => {
+    const out = (window.AgyI18n && typeof window.AgyI18n.t === 'function') ? window.AgyI18n.t(s) : s;
+    return (en && out === s && enFallback) ? enFallback : out;
+  };
   const pLabelRaw = localizePresetLabel(rep.presetLabel, getState().preset);
-  const pLabel = en && window.AgyI18n?.t ? window.AgyI18n.t(pLabelRaw) : pLabelRaw;
-  const titleTxt = en ? 'Antigravity Usage Recap' : 'Antigravity 用量复盘';
-  const subTxt = `${pLabel} · ${en ? 'Local Read-Only Telemetry' : '100% 本地只读遥测'}`;
+  const pLabel = tr(pLabelRaw);
+  const titleTxt = tr('Antigravity 用量复盘', 'Antigravity Usage Recap');
+  const subTxt = `${pLabel} · ${tr('100% 本地只读遥测', 'Local Read-Only Telemetry')}`;
 
   const roiTxt = roi.subUsd > 0 && roi.roiMultiple > 0
     ? `${roi.roiMultiple.toFixed(1)}×`
     : fmtMoney(roi.allMonthUsd || sum.totalUsd || 0);
   const roiLbl = roi.subUsd > 0
-    ? (en ? 'Monthly ROI' : '本月回本倍率')
-    : (en ? 'This Month' : '本月累计');
+    ? tr('本月回本倍率', 'Monthly ROI')
+    : tr('本月累计', 'This Month');
 
   const kpis = [
-    { k: en ? 'Equivalent Value' : `${pLabel}等效费用`, v: fmtMoney(sum.totalUsd || 0), sub: `${(sum.calls || 0).toLocaleString()} ${en ? 'calls' : '次调用'}`, accent: ink },
-    { k: en ? 'Saved by Cache' : '缓存省下', v: fmtMoney(sum.savedByCacheUsd || 0), sub: `${(sum.cacheHitRate || 0).toFixed(1)}% ${en ? 'hit rate' : '命中率'}`, accent: success },
-    { k: en ? 'Total Tokens' : '总 Tokens', v: fmtTokens(sum.totalTokens || 0), sub: `${fmtTokens(sum.inputTokens || 0)} in · ${fmtTokens(sum.outputTokens || 0)} out`, accent: ink },
-    { k: roiLbl, v: roiTxt, sub: roi.subUsd > 0 ? `${fmtMoney(roi.allMonthUsd || 0)} / ${fmtMoney(roi.subUsd)}` : (en ? 'All accounts' : '月度汇总'), accent },
+    { k: tr(`${pLabel}等效费用`, 'Equivalent Value'), v: fmtMoney(sum.totalUsd || 0), sub: `${(sum.calls || 0).toLocaleString()} ${tr('次调用', 'calls')}`, accent: ink },
+    { k: tr('缓存省下', 'Saved by Cache'), v: fmtMoney(sum.savedByCacheUsd || 0), sub: `${(sum.cacheHitRate || 0).toFixed(1)}% ${tr('命中率', 'hit rate')}`, accent: success },
+    { k: tr('总 Tokens', 'Total Tokens'), v: fmtTokens(sum.totalTokens || 0), sub: `${fmtTokens(sum.inputTokens || 0)} in · ${fmtTokens(sum.outputTokens || 0)} out`, accent: ink },
+    { k: roiLbl, v: roiTxt, sub: roi.subUsd > 0 ? `${fmtMoney(roi.allMonthUsd || 0)} / ${fmtMoney(roi.subUsd)}` : tr('月度汇总', 'All accounts'), accent },
   ];
 
   const kpiCards = kpis.map((item, idx) => {
@@ -139,8 +143,8 @@ const buildRecapSVG = () => {
 
   const topProj = (!hideProj ? (rep.byWorkspace || []).filter((w) => w.workspace).slice(0, 3) : []);
   const projLine = topProj.length
-    ? `${en ? 'Top Projects' : '活跃项目'}: ${topProj.map((w) => `${w.name} (${fmtMoney(w.totalUsd || 0)})`).join(' · ')}`
-    : (en ? 'Privacy-safe summary · No account emails or local paths included' : '隐私脱敏摘要 · 不含账号邮箱与本机路径');
+    ? `${tr('活跃项目', 'Top Projects')}: ${topProj.map((w) => `${w.name} (${fmtMoney(w.totalUsd || 0)})`).join(' · ')}`
+    : tr('隐私脱敏摘要 · 不含账号邮箱与本机路径', 'Privacy-safe summary · No account emails or local paths included');
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
     <rect width="${W}" height="${H}" rx="18" fill="${esc(bg)}" stroke="${esc(border)}" stroke-width="1"/>
@@ -154,10 +158,10 @@ const buildRecapSVG = () => {
     <text x="764" y="48" text-anchor="end" font-family="${esc(fontDisplay)}" font-size="14" font-weight="600" letter-spacing="-0.01em" fill="${esc(inkSub)}">AgyMate</text>
     <text x="764" y="66" text-anchor="end" font-family="${esc(fontMono)}" font-size="12" fill="${esc(inkMuted)}">${esc(new Date().toISOString().slice(0, 10))}</text>
     ${kpiCards}
-    <text x="36" y="216" font-family="${esc(fontSans)}" font-size="12" font-weight="600" fill="${esc(inkMuted)}">${en ? '26-Week Activity' : '26 周活跃热力'}</text>
-    ${hmCells || `<text x="36" y="264" font-family="${esc(fontSans)}" font-size="12" fill="${esc(inkMuted)}">${en ? 'No activity data yet' : '暂无热力数据'}</text>`}
-    <text x="412" y="216" font-family="${esc(fontSans)}" font-size="12" font-weight="600" fill="${esc(inkMuted)}">${en ? 'Top Models' : '主力模型'}</text>
-    ${modelRows || `<text x="412" y="252" font-family="${esc(fontSans)}" font-size="12" fill="${esc(inkMuted)}">${en ? 'No model usage in this period' : '当前区间暂无模型记录'}</text>`}
+    <text x="36" y="216" font-family="${esc(fontSans)}" font-size="12" font-weight="600" fill="${esc(inkMuted)}">${esc(tr('26 周活跃热力', '26-Week Activity'))}</text>
+    ${hmCells || `<text x="36" y="264" font-family="${esc(fontSans)}" font-size="12" fill="${esc(inkMuted)}">${esc(tr('暂无热力数据', 'No activity data yet'))}</text>`}
+    <text x="412" y="216" font-family="${esc(fontSans)}" font-size="12" font-weight="600" fill="${esc(inkMuted)}">${esc(tr('主力模型', 'Top Models'))}</text>
+    ${modelRows || `<text x="412" y="252" font-family="${esc(fontSans)}" font-size="12" fill="${esc(inkMuted)}">${esc(tr('当前区间暂无模型记录', 'No model usage in this period'))}</text>`}
     <line x1="36" y1="398" x2="764" y2="398" stroke="${esc(border)}" stroke-width="1"/>
     <text x="36" y="426" font-family="${esc(fontSans)}" font-size="12" fill="${esc(inkSub)}">${esc(projLine.slice(0, 86))}</text>
     <text x="764" y="426" text-anchor="end" font-family="${esc(fontMono)}" font-size="12" fill="${esc(inkMuted)}">github.com/realchendahuang/AgyMate</text>
