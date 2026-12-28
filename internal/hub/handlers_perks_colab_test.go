@@ -27,6 +27,7 @@ func TestPerksAndColabWorkbenchHandlers(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3778/api/perks", nil)
 	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Set("X-AgyMate-Token", tok)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/perks status=%d body=%s", rec.Code, rec.Body.String())
@@ -69,6 +70,7 @@ func TestPerksAndColabWorkbenchHandlers(t *testing.T) {
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3778/api/colab/workbench", nil)
 	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Set("X-AgyMate-Token", tok)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/colab/workbench failed: %d %s", rec.Code, rec.Body.String())

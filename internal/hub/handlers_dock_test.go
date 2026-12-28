@@ -62,6 +62,7 @@ func TestDockAPIRoutesAndAuthGuard(t *testing.T) {
 	// 1. GET /api/dock works on loopback
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3778/api/dock", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-AgyMate-Token", srv.AuthToken())
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -78,6 +79,7 @@ func TestDockAPIRoutesAndAuthGuard(t *testing.T) {
 	// 2. GET /api/dock/tasks/{id} returns result.md
 	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3778/api/dock/tasks/20261214-203000", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-AgyMate-Token", srv.AuthToken())
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -140,6 +142,7 @@ func TestGeminiDockFleetHTTPRoute(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3778/api/geminidock/fleet", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-AgyMate-Token", srv.AuthToken())
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -185,6 +188,7 @@ func TestGeminiDockFleetHTTPRoute(t *testing.T) {
 
 	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3778/api/geminidock/fleet?refresh=1&limit=5", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-AgyMate-Token", srv.AuthToken())
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

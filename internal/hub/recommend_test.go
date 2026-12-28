@@ -77,7 +77,7 @@ func TestHandleQuotaRecommendValidation(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	resp, err := http.Get(ts.URL + "/api/quota/recommend?pool=bogus")
+	resp, err := authedRequest(http.MethodGet, ts.URL+"/api/quota/recommend?pool=bogus", nil, srv.AuthToken())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestHandleQuotaRecommendValidation(t *testing.T) {
 		t.Fatalf("expected 400 on invalid pool, got %d", resp.StatusCode)
 	}
 
-	resp, err = http.Get(ts.URL + "/api/quota/recommend?pool=gemini")
+	resp, err = authedRequest(http.MethodGet, ts.URL+"/api/quota/recommend?pool=gemini", nil, srv.AuthToken())
 	if err != nil {
 		t.Fatal(err)
 	}

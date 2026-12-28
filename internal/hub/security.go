@@ -70,24 +70,18 @@ func (s *Server) requireMutationAuth(w http.ResponseWriter, r *http.Request) boo
 	return true
 }
 
-func isPublicNullOriginReadPath(path string) bool {
-	switch path {
-	case "/api/health", "/api/events":
-		return true
-	default:
+// requiresReadAuth marks read endpoints that must carry the local auth token
+// even for GET/HEAD. It uses a default-deny reverse whitelist for /api/ so
+// newly added sensitive API routes are protected automatically.
+func requiresReadAuth(path string) bool {
+	if !strings.HasPrefix(path, "/api/") {
 		return false
 	}
-}
-
-// requiresReadAuth marks read endpoints that expose account, path or credential
-// metadata. They must carry the local token even for GET so an opaque-origin or
-// sandboxed page cannot read them through the loopback Hub.
-func requiresReadAuth(path string) bool {
 	switch path {
-	case "/api/overview":
-		return true
-	default:
+	case "/api/health", "/api/events", "/api/colab/oauth/callback":
 		return false
+	default:
+		return true
 	}
 }
 
@@ -110,8 +104,7 @@ func (s *Server) securityGuard(next http.Handler) http.Handler {
 			}
 			allowCORS := strings.HasPrefix(r.URL.Path, "/api/")
 			if allowCORS && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
-				strings.EqualFold(strings.TrimSpace(origin), "null") &&
-				!isPublicNullOriginReadPath(r.URL.Path) && !s.hasValidAuthToken(r) {
+				requiresReadAuth(r.URL.Path) && !s.hasValidAuthToken(r) {
 				allowCORS = false
 			}
 			if allowCORS {

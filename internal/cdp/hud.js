@@ -2112,7 +2112,14 @@
     const query = `cascadeId=${encodeURIComponent(cascadeId)}`
       + (latestData?.instanceId ? `&instance=${encodeURIComponent(latestData.instanceId)}` : '');
 
-    fetch(`${hubURL}/api/conversation?${query}`, ctrl ? { mode: 'cors', signal: ctrl.signal } : { mode: 'cors' })
+    const fetchOpts = { mode: 'cors' };
+    if (latestData?.hubToken) {
+      fetchOpts.headers = { 'X-AgyMate-Token': latestData.hubToken };
+    }
+    if (ctrl) {
+      fetchOpts.signal = ctrl.signal;
+    }
+    fetch(`${hubURL}/api/conversation?${query}`, fetchOpts)
       .then((r) => (r.ok ? r.json() : null))
       .then((payload) => {
         if (seq !== convFetchSeq || !payload || !payload.ok) return;

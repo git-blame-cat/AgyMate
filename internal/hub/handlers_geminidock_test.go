@@ -31,7 +31,7 @@ func TestGeminiDockControlPlaneRoutesAndAuth(t *testing.T) {
 
 	// 1. Native guardian status
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/guardian?refresh=1", nil, ""))
+	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/guardian?refresh=1", nil, tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/geminidock/guardian expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -99,7 +99,7 @@ func TestGeminiDockControlPlaneRoutesAndAuth(t *testing.T) {
 
 	// 5. Nightshift recipes & run
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/nightshift/recipes", nil, ""))
+	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/nightshift/recipes", nil, tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("nightshift recipes = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -171,7 +171,7 @@ func TestGeminiDockConversationsLedgerAndTraversalGuard(t *testing.T) {
 	h := srv.Handler()
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/conversations", nil, ""))
+	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/conversations", nil, srv.AuthToken()))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/geminidock/conversations expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -227,7 +227,7 @@ func TestGeminiDockSkillsScan(t *testing.T) {
 	h := srv.Handler()
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/skills", nil, ""))
+	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/skills", nil, srv.AuthToken()))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/geminidock/skills expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}

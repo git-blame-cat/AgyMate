@@ -53,6 +53,7 @@ type HUDData struct {
 	StateLabel       string                     `json:"stateLabel,omitempty"`
 	Position         string                     `json:"position"`
 	HubURL           string                     `json:"hubUrl"`
+	HubToken         string                     `json:"hubToken,omitempty"`
 	ActiveCascadeID  string                     `json:"activeCascadeId,omitempty"`
 	ActiveTitle      string                     `json:"activeTitle,omitempty"`
 	ActiveModel      string                     `json:"activeModel,omitempty"`

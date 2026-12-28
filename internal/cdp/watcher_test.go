@@ -71,6 +71,8 @@ func TestEmbeddedHUDScriptContract(t *testing.T) {
 		"hm-wrap",
 		"turn-item",
 		"控制台",
+		"hubToken",
+		"X-AgyMate-Token",
 	}
 	for _, token := range mustContain {
 		if !strings.Contains(hudScript, token) {
@@ -88,6 +90,26 @@ func TestEmbeddedHUDScriptContract(t *testing.T) {
 		if strings.Contains(hudScript, bad) {
 			t.Errorf("embedded hud.js still contains legacy token %q", bad)
 		}
+	}
+}
+
+func TestHUDDataHubTokenJSONAndOmitEmpty(t *testing.T) {
+	withTok := HUDData{InstanceID: "main", HubToken: "secret-hud-token"}
+	raw, err := json.Marshal(withTok)
+	if err != nil {
+		t.Fatalf("marshal HUDData with token: %v", err)
+	}
+	if !strings.Contains(string(raw), `"hubToken":"secret-hud-token"`) {
+		t.Fatalf("expected hubToken in JSON, got %s", string(raw))
+	}
+
+	withoutTok := HUDData{InstanceID: "main"}
+	rawEmpty, err := json.Marshal(withoutTok)
+	if err != nil {
+		t.Fatalf("marshal HUDData without token: %v", err)
+	}
+	if strings.Contains(string(rawEmpty), `"hubToken"`) {
+		t.Fatalf("expected empty hubToken to be omitted from JSON, got %s", string(rawEmpty))
 	}
 }
 

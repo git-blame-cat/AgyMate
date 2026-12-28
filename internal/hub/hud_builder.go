@@ -336,6 +336,7 @@ func (s *Server) buildHUDDataWithCache(
 		StateLabel:      localizeLiveState(state),
 		Position:        config.NormalizeHUDPosition(cfg.CDP.HUDPosition),
 		HubURL:          "http://" + cfg.ListenAddr,
+		HubToken:        s.authToken,
 		ActiveTitle:     activeTitle,
 		ActiveModel:     activeModel,
 		CachedQuota:     cachedQuota,

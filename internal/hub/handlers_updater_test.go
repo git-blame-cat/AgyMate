@@ -85,7 +85,7 @@ func TestUpdaterHTTPRoutesAndAuth(t *testing.T) {
 
 	// 1. GET /api/updater/status
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/updater/status", nil, ""))
+	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/updater/status", nil, srv.AuthToken()))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/updater/status expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}

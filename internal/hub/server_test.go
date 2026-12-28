@@ -159,7 +159,7 @@ exit 2
 	defer ts.Close()
 
 	// GET /api/colab?refresh=1 returns live mock Colab status
-	resp, err := http.Get(ts.URL + "/api/colab?refresh=1")
+	resp, err := authedRequest(http.MethodGet, ts.URL+"/api/colab?refresh=1", nil, srv.AuthToken())
 	if err != nil {
 		t.Fatalf("GET /api/colab failed: %v", err)
 	}
@@ -282,7 +282,12 @@ func TestHubFrontendRootNoRedirect(t *testing.T) {
 		t.Fatalf("GET /app.js expected 200 OK, got %d", jsResp.StatusCode)
 	}
 
-	apiResp, err := noRedirect.Get(ts.URL + "/api/does-not-exist")
+	apiReq, err := http.NewRequest(http.MethodGet, ts.URL+"/api/does-not-exist", nil)
+	if err != nil {
+		t.Fatalf("NewRequest /api/does-not-exist failed: %v", err)
+	}
+	apiReq.Header.Set("X-AgyMate-Token", srv.AuthToken())
+	apiResp, err := noRedirect.Do(apiReq)
 	if err != nil {
 		t.Fatalf("GET /api/does-not-exist failed: %v", err)
 	}
@@ -856,7 +861,7 @@ func TestHubAccountGroupingOfflineQuotaAndColabOAuthRoutes(t *testing.T) {
 		t.Fatalf("expected 200 HTML callback confirmation for colab2@gmail.com, got %d: %s", cbResp.StatusCode, string(cbBody))
 	}
 
-	colabResp, err := http.Get(ts.URL + "/api/colab?refresh=1")
+	colabResp, err := authedRequest(http.MethodGet, ts.URL+"/api/colab?refresh=1", nil, srv.AuthToken())
 	if err != nil {
 		t.Fatalf("GET /api/colab?refresh=1: %v", err)
 	}
@@ -1052,7 +1057,7 @@ func TestConversationHeatmapAndQuotaHistoryRoutes(t *testing.T) {
 	defer ts.Close()
 
 	// 1. /api/quota/history
-	qResp, err := http.Get(ts.URL + "/api/quota/history?prefix=main:")
+	qResp, err := authedRequest(http.MethodGet, ts.URL+"/api/quota/history?prefix=main:", nil, srv.AuthToken())
 	if err != nil {
 		t.Fatalf("GET /api/quota/history failed: %v", err)
 	}
@@ -1067,7 +1072,7 @@ func TestConversationHeatmapAndQuotaHistoryRoutes(t *testing.T) {
 	}
 
 	// 2. /api/telemetry/heatmap
-	hResp, err := http.Get(ts.URL + "/api/telemetry/heatmap?weeks=12")
+	hResp, err := authedRequest(http.MethodGet, ts.URL+"/api/telemetry/heatmap?weeks=12", nil, srv.AuthToken())
 	if err != nil {
 		t.Fatalf("GET /api/telemetry/heatmap failed: %v", err)
 	}
@@ -1083,7 +1088,7 @@ func TestConversationHeatmapAndQuotaHistoryRoutes(t *testing.T) {
 	}
 
 	// 3. /api/conversation
-	cResp, err := http.Get(ts.URL + "/api/conversation?cascadeId=11111111-1111-1111-1111-111111111111")
+	cResp, err := authedRequest(http.MethodGet, ts.URL+"/api/conversation?cascadeId=11111111-1111-1111-1111-111111111111", nil, srv.AuthToken())
 	if err != nil {
 		t.Fatalf("GET /api/conversation failed: %v", err)
 	}
@@ -1220,21 +1225,31 @@ func TestHubCSRFAndAuthTokenProtection(t *testing.T) {
 		t.Fatalf("unexpected /api/health payload: %+v", health)
 	}
 
-	// 3. Unauthenticated GET /api/config masks BotToken and refuses ACAO: null
+	// 3. Unauthenticated GET /api/config returns 401 and refuses ACAO: null
 	cfgReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/config", nil)
 	cfgReq.Header.Set("Origin", "null")
 	cfgResp, err := http.DefaultClient.Do(cfgReq)
 	if err != nil {
 		t.Fatalf("GET /api/config failed: %v", err)
 	}
-	var gotCfg config.Config
-	_ = json.NewDecoder(cfgResp.Body).Decode(&gotCfg)
 	cfgResp.Body.Close()
+	if cfgResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated GET /api/config, got %d", cfgResp.StatusCode)
+	}
 	if cfgResp.Header.Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("unauthenticated GET /api/config must not expose ACAO: null, got %q", cfgResp.Header.Get("Access-Control-Allow-Origin"))
 	}
+
+	// 3b. Authenticated GET /api/config?masked=1 masks BotToken
+	maskedResp, err := authedRequest(http.MethodGet, ts.URL+"/api/config?masked=1", nil, srv.AuthToken())
+	if err != nil {
+		t.Fatalf("GET /api/config?masked=1 failed: %v", err)
+	}
+	var gotCfg config.Config
+	_ = json.NewDecoder(maskedResp.Body).Decode(&gotCfg)
+	maskedResp.Body.Close()
 	if gotCfg.Telegram.BotToken == cfg.Telegram.BotToken || !strings.Contains(gotCfg.Telegram.BotToken, "...") {
-		t.Fatalf("expected unauthenticated GET /api/config to mask BotToken, got %q", gotCfg.Telegram.BotToken)
+		t.Fatalf("expected GET /api/config?masked=1 to mask BotToken, got %q", gotCfg.Telegram.BotToken)
 	}
 
 	// 4. All mutating endpoints MUST reject requests missing or mismatching X-AgyMate-Token (even with Origin: null or loopback Origin)
@@ -1344,7 +1359,7 @@ func TestHubCSRFAndAuthTokenProtection(t *testing.T) {
 	srv.cfgMu.Lock()
 	srv.cfg.Telegram.BotToken = "shorttok"
 	srv.cfgMu.Unlock()
-	shortCfgResp, err := http.Get(ts.URL + "/api/config")
+	shortCfgResp, err := authedRequest(http.MethodGet, ts.URL+"/api/config?masked=1", nil, srv.AuthToken())
 	if err != nil {
 		t.Fatalf("GET /api/config failed: %v", err)
 	}
@@ -1445,7 +1460,7 @@ func TestTelemetryCSVContentDispositionSanitized(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	resp, err := http.Get(ts.URL + `/api/telemetry/export.csv?preset=today%22%3Bevil%3D1`)
+	resp, err := authedRequest(http.MethodGet, ts.URL+`/api/telemetry/export.csv?preset=today%22%3Bevil%3D1`, nil, srv.AuthToken())
 	if err != nil {
 		t.Fatalf("GET export.csv failed: %v", err)
 	}
