@@ -4,6 +4,26 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-28
+
+### 新增
+- **一条命令开箱向导 `agymate init`**：自动识别操作系统与全机可用执行后端，支持 `--dry-run` / `--json`，一步引导完成 `setup`、`install-shim`、`install-shell-mcp` 与权限校验。
+- **Swarm Ready-Queue 动态就绪队列**：拆掉 `RunSwarm` 的 Wave 同步栅栏，前置节点完成即刻拉起后继节点，彻底消灭长尾木桶效应与无关分支连带阻塞。
+- **早期失联快检自愈**：派发后超过 60s（`AGYMATE_DOCK_EARLY_LOST_SEC` 可配）无产出且连续失联立即触发自愈重派，不再干等 10 分钟。
+- **仓库代码地图 `CODEBASE_MAP.md`**：精炼标注全仓模块边界与入口，加速人类与 AI Agent 首回合一步定位。
+
+### 优化与重构
+- **三大巨无霸单文件模块化拆分**：
+  - `internal/dock/ax_helper.swift`（10,176 行）→ 拆分为 `internal/dock/axhelper/*.swift` 8 个独立 Swift 模块，`helper_darwin.go` 改为多文件内嵌编译；
+  - `frontend/app.js`（8,381 行）→ 瘦身 31% 并抽离 `frontend/js/{utils,charts,recap,modals,workbench}.js` 5 个子模块；
+  - `internal/dock/runner.go`（2,609 行）→ 拆分为 `runner.go`、`runner_ops.go`、`runner_precheck.go`、`runner_helpers.go`。
+- **奥卡姆剃刀界面与命令分层**：Web 左侧栏由 9 个平级大 Tab 收敛为 4 个核心主视图（总览/账单/会话/子代理）+ 按需折叠扩展组（Tone UI 审计 0 MUST / 0 SHOULD）；`agymate dock --help` 分层隐藏 18 个底层调试子命令（100% 保持兼容，可用 `agymate dock debug` 查看）。
+- **发版流水线解耦（`.github/workflows/release.yml`）**：拆分 `verify-linux` 与 `verify-macos`，6 平台纯 Go CLI Release 仅依赖 `verify-linux` 快速出货，不再被 macOS 托管 runner 排队阻塞。
+- **彻底清理历史包袱（净删 2,086 行）**：完全移除 `magpie-plugin/` 整套残留、旧 Python GeminiDock 迁移/兼容层、6 个空壳 CLI 兼容参数、`nightshift.go` 私人配方及字节重复的 `README_ZH.md`，并补全 `.gitignore`。
+
+### 修复
+- **修复 `autoCommitSwarmWorktree` 在 `.gitignore` 忽略 `.gemini-task` 时的吞错丢代码 P0 Bug**：改为 `git add -A` + `git reset -q HEAD -- .gemini-task .gemini-swarm`，并在 `MergeSwarmRun` 中严格传播快照与提交错误，绝不误删未合入 Worktree。
+
 ## [0.14.0] - 2026-12-28
 
 ### 新增
