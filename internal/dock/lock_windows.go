@@ -4,85 +4,306 @@ package dock
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
-	winLockMu  sync.Mutex
-	winLockMap = map[string]*sync.Mutex{}
+	ticketSeq     atomic.Uint64
+	inProcLockMu  sync.Mutex
+	inProcLockMap = map[string]*sync.Mutex{}
 )
 
 func stateDirMutex(stateDir string) *sync.Mutex {
 	key := filepath.Clean(stateDir)
-	winLockMu.Lock()
-	defer winLockMu.Unlock()
-	m, ok := winLockMap[key]
+	inProcLockMu.Lock()
+	defer inProcLockMu.Unlock()
+	m, ok := inProcLockMap[key]
 	if !ok {
 		m = &sync.Mutex{}
-		winLockMap[key] = m
+		inProcLockMap[key] = m
 	}
 	return m
 }
 
-// PIDAlive checks whether pid matches the current process on Windows (best-effort stub).
+// PIDAlive checks whether a local Windows process with pid is still alive.
 func PIDAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	return pid == os.Getpid()
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var exitCode uint32
+	if err := windows.GetExitCodeProcess(h, &exitCode); err != nil {
+		return false
+	}
+	const stillActive = 259
+	return exitCode == stillActive
 }
 
-// FairLockLease represents an acquired in-process lock on Windows.
+func tryLockFileExclusive(f *os.File) error {
+	ol := new(windows.Overlapped)
+	return windows.LockFileEx(
+		windows.Handle(f.Fd()),
+		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		0,
+		1,
+		0,
+		ol,
+	)
+}
+
+func unlockFile(f *os.File) error {
+	ol := new(windows.Overlapped)
+	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, ol)
+}
+
+func isLockContention(err error) bool {
+	return errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+		errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+}
+
+// FairLockLease represents an acquired cross-process + in-process fair lock.
 type FairLockLease struct {
-	mu       *sync.Mutex
-	released atomic.Bool
+	file       *os.File
+	inProcMu   *sync.Mutex
+	ticketPath string
+	stateDir   string
+	action     string
+	priority   int
+	acquiredAt time.Time
+	waitSec    float64
+	released   atomic.Bool
 }
 
-// Release releases the lock.
+// Release frees the lock, cleans up the queue ticket, and appends lock hold metrics.
 func (l *FairLockLease) Release() {
 	if l == nil || !l.released.CompareAndSwap(false, true) {
 		return
 	}
-	if l.mu != nil {
-		l.mu.Unlock()
+	holdSec := time.Since(l.acquiredAt).Seconds()
+	if holdSec < 0 {
+		holdSec = 0
+	}
+	if l.ticketPath != "" {
+		_ = os.Remove(l.ticketPath)
+	}
+	if l.file != nil {
+		_ = unlockFile(l.file)
+		_ = l.file.Close()
+	}
+	if l.inProcMu != nil {
+		l.inProcMu.Unlock()
+	}
+	recordLockHold(l.stateDir, l.action, l.priority, l.waitSec, holdSec)
+}
+
+var lockHoldLogMu sync.Mutex
+
+const (
+	lockHoldMaxBytes  = 256 << 10
+	lockHoldKeepLines = 500
+)
+
+func recordLockHold(stateDir, action string, priority int, waitSec, holdSec float64) {
+	path := filepath.Join(stateDir, "lock_hold.jsonl")
+	_ = os.MkdirAll(stateDir, 0o700)
+	entry := LockHoldEntry{
+		TS:       float64(time.Now().UnixNano()) / 1e9,
+		PID:      os.Getpid(),
+		Action:   action,
+		Priority: priority,
+		WaitSec:  waitSec,
+		HoldSec:  holdSec,
+	}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	lockHoldLogMu.Lock()
+	defer lockHoldLogMu.Unlock()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(append(raw, '\n'))
+	st, serr := f.Stat()
+	_ = f.Close()
+	if serr == nil && st.Size() > lockHoldMaxBytes {
+		trimJSONLLines(path, lockHoldKeepLines)
 	}
 }
 
-// AcquireFairLock acquires an in-process mutex on Windows so cross-platform builds remain Pure Go.
-func AcquireFairLock(ctx context.Context, stateDir, _ string, _ int, waitDur time.Duration) (*FairLockLease, bool, error) {
+func parseTicketPID(name string) int {
+	if !strings.HasSuffix(name, ".ticket") {
+		return 0
+	}
+	parts := strings.Split(strings.TrimSuffix(name, ".ticket"), "_")
+	if len(parts) < 4 {
+		return 0
+	}
+	pid, err := strconv.Atoi(parts[2])
+	if err != nil {
+		return 0
+	}
+	return pid
+}
+
+func listLiveTickets(queueDir string, now time.Time) []string {
+	entries, err := os.ReadDir(queueDir)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".ticket") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	live := make([]string, 0, len(names))
+	for _, name := range names {
+		full := filepath.Join(queueDir, name)
+		pid := parseTicketPID(name)
+		if pid > 0 && !PIDAlive(pid) {
+			if st, err := os.Stat(full); err == nil {
+				if now.Sub(st.ModTime()).Seconds() >= LockTicketGraceSec {
+					_ = os.Remove(full)
+					continue
+				}
+			}
+		}
+		live = append(live, name)
+	}
+	return live
+}
+
+// AcquireFairLock implements two-level priority + FCFS ticketing on top of dispatch.lock.
+// waitDur == 0 performs a pure non-blocking attempt (fails immediately if busy or queue non-empty).
+// waitDur < 0 waits until ctx is canceled.
+func AcquireFairLock(ctx context.Context, stateDir, action string, priority int, waitDur time.Duration) (*FairLockLease, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	queueDir := filepath.Join(stateDir, "lock_queue")
+	if err := os.MkdirAll(queueDir, 0o700); err != nil {
+		return nil, false, err
+	}
+	lockPath := filepath.Join(stateDir, "dispatch.lock")
 	mu := stateDirMutex(stateDir)
+
+	// Pure non-blocking mode (e.g. background dismiss-backup-prompt)
 	if waitDur == 0 {
+		if len(listLiveTickets(queueDir, time.Now())) > 0 {
+			return nil, false, nil
+		}
 		if !mu.TryLock() {
 			return nil, false, nil
 		}
-		return &FairLockLease{mu: mu}, true, nil
+		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			mu.Unlock()
+			return nil, false, err
+		}
+		if err := tryLockFileExclusive(lf); err != nil {
+			_ = lf.Close()
+			mu.Unlock()
+			if isLockContention(err) {
+				return nil, false, nil
+			}
+			return nil, false, err
+		}
+		return &FairLockLease{
+			file:       lf,
+			inProcMu:   mu,
+			stateDir:   stateDir,
+			action:     action,
+			priority:   priority,
+			acquiredAt: time.Now(),
+			waitSec:    0,
+		}, true, nil
 	}
+
+	seq := ticketSeq.Add(1)
+	enqueueAt := time.Now()
+	ticketName := fmt.Sprintf("%02d_%019d_%d_%06d.ticket", priority, enqueueAt.UnixNano(), os.Getpid(), seq)
+	ticketPath := filepath.Join(queueDir, ticketName)
+	ticketBody := []byte(fmt.Sprintf("%d %s\n", os.Getpid(), action))
+	if err := AtomicWriteFile(ticketPath, ticketBody, 0o600); err != nil {
+		return nil, false, fmt.Errorf("写入锁队列票据失败：%w", err)
+	}
+
 	var deadline time.Time
 	hasDeadline := waitDur > 0
 	if hasDeadline {
-		deadline = time.Now().Add(waitDur)
+		deadline = enqueueAt.Add(waitDur)
 	}
+
+	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		_ = os.Remove(ticketPath)
+		return nil, false, err
+	}
+
+	pollInterval := time.Duration(LockQueuePollSec * float64(time.Second))
 	for {
 		if ctx.Err() != nil {
+			_ = lf.Close()
+			_ = os.Remove(ticketPath)
 			return nil, false, ctx.Err()
 		}
-		if mu.TryLock() {
-			return &FairLockLease{mu: mu}, true, nil
+		live := listLiveTickets(queueDir, time.Now())
+		isHead := len(live) == 0 || live[0] == ticketName
+		if isHead && mu.TryLock() {
+			if ferr := tryLockFileExclusive(lf); ferr == nil {
+				now := time.Now()
+				return &FairLockLease{
+					file:       lf,
+					inProcMu:   mu,
+					ticketPath: ticketPath,
+					stateDir:   stateDir,
+					action:     action,
+					priority:   priority,
+					acquiredAt: now,
+					waitSec:    now.Sub(enqueueAt).Seconds(),
+				}, true, nil
+			}
+			mu.Unlock()
 		}
-		if hasDeadline && time.Now().After(deadline) {
-			return nil, false, nil
+
+		sleepFor := pollInterval
+		if hasDeadline {
+			rem := time.Until(deadline)
+			if rem <= 0 {
+				_ = lf.Close()
+				_ = os.Remove(ticketPath)
+				return nil, false, nil
+			}
+			if rem < sleepFor {
+				sleepFor = rem
+			}
 		}
-		timer := time.NewTimer(25 * time.Millisecond)
+
+		timer := time.NewTimer(sleepFor)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			_ = lf.Close()
+			_ = os.Remove(ticketPath)
 			return nil, false, ctx.Err()
 		case <-timer.C:
 		}
