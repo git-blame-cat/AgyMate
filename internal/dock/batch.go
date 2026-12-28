@@ -41,9 +41,11 @@ type BatchTaskSpec struct {
 	Tool          string   `json:"tool,omitempty"`
 	Notebook      string   `json:"notebook,omitempty"`
 	Gem           string   `json:"gem,omitempty"`
-	Attachments   []string `json:"attachments,omitempty"`
-	Worktree      bool     `json:"worktree,omitempty"`
-	RequestedTier string   `json:"tier,omitempty"`
+	Attachments     []string `json:"attachments,omitempty"`
+	Worktree        bool     `json:"worktree,omitempty"`
+	RequestedTier   string   `json:"tier,omitempty"`
+	NewConv         bool     `json:"new_conv,omitempty"`
+	AllowFolderMenu *bool    `json:"allow_folder_menu,omitempty"`
 }
 
 // BatchSpec is a native batch dispatch spec. It accepts either a bare task
@@ -278,25 +280,32 @@ func (m *Manager) runBatch(ctx context.Context, manifest BatchManifest, specs []
 				}
 				dir = wtPath
 			}
+			// 并发批处理默认允许在空闲槽位不足时自动建槽兜底（除非显式设 allow_folder_menu=false），避免因池空触发 dispatch-13 熔断。
+			allowFolderMenu := true
+			if item.AllowFolderMenu != nil {
+				allowFolderMenu = *item.AllowFolderMenu
+			}
 			opts := RunOptions{
-				Dir:           dir,
-				BriefPath:     item.Brief,
-				BriefText:     item.BriefText,
-				ConvID:        item.ConvID,
-				ConvTitle:     item.ConvTitle,
-				QualityGate:   item.QualityGate,
-				TimeoutMin:    item.Timeout,
-				PollSec:       item.Poll,
-				ManagedByHub:  true,
-				BatchID:       manifest.BatchID,
-				Profile:       item.Profile,
-				Mode:          item.Mode,
-				Model:         item.Model,
-				Tool:          item.Tool,
-				Notebook:      item.Notebook,
-				Gem:           item.Gem,
-				Attachments:   append([]string(nil), item.Attachments...),
-				RequestedTier: item.RequestedTier,
+				Dir:             dir,
+				BriefPath:       item.Brief,
+				BriefText:       item.BriefText,
+				ConvID:          item.ConvID,
+				ConvTitle:       item.ConvTitle,
+				QualityGate:     item.QualityGate,
+				TimeoutMin:      item.Timeout,
+				PollSec:         item.Poll,
+				AllowFolderMenu: allowFolderMenu,
+				NewConv:         item.NewConv,
+				ManagedByHub:    true,
+				BatchID:         manifest.BatchID,
+				Profile:         item.Profile,
+				Mode:            item.Mode,
+				Model:           item.Model,
+				Tool:            item.Tool,
+				Notebook:        item.Notebook,
+				Gem:             item.Gem,
+				Attachments:     append([]string(nil), item.Attachments...),
+				RequestedTier:   item.RequestedTier,
 			}
 			taskID, err := m.StartAsyncTask(ctx, opts)
 			rec := BatchTaskRecord{

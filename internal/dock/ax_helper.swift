@@ -3278,7 +3278,7 @@ func parseModelNameFromSelector(_ btn: AXUIElement) -> String {
     ].first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { return "" }
-    let suffixes = ["，选择模型", ", 选择模型", "，Select model", ", Select model", "选择模型", "Select model"]
+    let suffixes = ["，选择模型", ", 选择模型", "，Select model", ", Select model", "，Choose model", ", Choose model", "选择模型", "Select model", "Choose model"]
     for s in suffixes {
         if let r = trimmed.range(of: s, options: [.caseInsensitive]) {
             let head = String(trimmed[..<r.lowerBound]).trimmingCharacters(in: CharacterSet(charactersIn: " ,，\t\n"))
@@ -3407,47 +3407,74 @@ func withBackgroundFolderMenu<T>(
     _ axApp: AXUIElement,
     _ handler: (AXUIElement, [AXUIElement]) -> (result: T, keepOpenForOpenPanel: Bool)
 ) -> (ok: Bool, value: T?, error: String?) {
+    // 若 Gemini.app 当前处于隐藏态，macOS 往往不会渲染 NSMenu；先解除隐藏（不抢焦）再操作，结束后由 restoreDesktop 还原
+    if let app = getGeminiApp(), app.isHidden {
+        app.unhide()
+        usleep(120_000)
+    }
     guard let mw = getMainWindow(axApp) else {
         return (false, nil, "未找到 Gemini 主窗口")
     }
-    guard let folderBtn = findFolderButton(mw) else {
+    guard findFolderButton(mw) != nil else {
         return (false, nil, "未在任务模式界面找到「文件夹」按钮")
     }
 
-    let sem = DispatchSemaphore(value: 0)
-    DispatchQueue.global(qos: .userInteractive).async {
-        AXUIElementSetMessagingTimeout(folderBtn, kFolderMenuPressTimeoutSec)
-        _ = AXUIElementPerformAction(folderBtn, kAXPressAction as CFString)
-        sem.signal()
-    }
-
+    // 最多尝试 2 次，吸收多路并发切换后 AXMenu 偶发未及时渲染的竞态
     var foundMenu: AXUIElement? = nil
     var items: [AXUIElement] = []
-    let appeared = waitUntil(timeoutSec: kFolderMenuAppearTimeoutSec, intervalMs: kMenuPollIntervalMs) {
-        guard let w = getMainWindow(axApp) else { return false }
-        var menus: [AXUIElement] = []
-        axFindAll(w, maxDepth: 15, pred: { axString($0, kAXRoleAttribute) == "AXMenu" }, out: &menus)
-        for m in menus {
-            var curItems: [AXUIElement] = []
-            axFindAll(m, maxDepth: 8, pred: { axString($0, kAXRoleAttribute) == "AXMenuItem" }, out: &curItems)
-            let hasFolderContent = curItems.contains { it in
-                !axString(it, kAXValueAttribute).isEmpty || axString(it, "AXIdentifier") == "performAction"
-            }
-            if hasFolderContent {
-                foundMenu = m
-                items = curItems
-                return true
-            }
+    var activeSem: DispatchSemaphore? = nil
+    for attempt in 0..<2 {
+        if attempt > 0 {
+            dismissStaleDialogs(axApp)
+            usleep(200_000)
         }
-        return false
-    }
+        guard let curWin = getMainWindow(axApp), let curBtn = findFolderButton(curWin) else {
+            return (false, nil, "未在任务模式界面找到「文件夹」按钮")
+        }
 
-    guard appeared, let menu = foundMenu else {
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInteractive).async {
+            AXUIElementSetMessagingTimeout(curBtn, kFolderMenuPressTimeoutSec)
+            _ = AXUIElementPerformAction(curBtn, kAXPressAction as CFString)
+            sem.signal()
+        }
+
+        var attemptMenu: AXUIElement? = nil
+        var attemptItems: [AXUIElement] = []
+        let appeared = waitUntil(timeoutSec: kFolderMenuAppearTimeoutSec, intervalMs: kMenuPollIntervalMs) {
+            guard let w = getMainWindow(axApp) else { return false }
+            var menus: [AXUIElement] = []
+            axFindAll(w, maxDepth: 15, pred: { axString($0, kAXRoleAttribute) == "AXMenu" }, out: &menus)
+            for m in menus {
+                var curItems: [AXUIElement] = []
+                axFindAll(m, maxDepth: 8, pred: { axString($0, kAXRoleAttribute) == "AXMenuItem" }, out: &curItems)
+                let hasFolderContent = curItems.contains { it in
+                    !axString(it, kAXValueAttribute).isEmpty || axString(it, "AXIdentifier") == "performAction"
+                }
+                if hasFolderContent {
+                    attemptMenu = m
+                    attemptItems = curItems
+                    return true
+                }
+            }
+            return false
+        }
+
+        if appeared, let menu = attemptMenu {
+            foundMenu = menu
+            items = attemptItems
+            activeSem = sem
+            break
+        }
+
         if let w = getMainWindow(axApp),
            let staleMenu = axFind(w, maxDepth: 15, pred: { axString($0, kAXRoleAttribute) == "AXMenu" }) {
             axCancel(staleMenu)
         }
         _ = sem.wait(timeout: .now() + kMenuCloseWaitSec)
+    }
+
+    guard let menu = foundMenu, let sem = activeSem else {
         return (false, nil, "点击「文件夹」按钮后未出现已填充的文件夹菜单(AXMenu)")
     }
 
@@ -3558,7 +3585,9 @@ func shouldAlwaysBackgroundGemini() -> Bool {
     return ProcessInfo.processInfo.environment["GEMINI_APP_KEEP_FOREGROUND"] != "1"
 }
 
-/// 纯函数：根据原桌面快照计算需要执行的恢复步骤（便于单元测试覆盖全部窗口状态与 alwaysBackground 策略）。
+/// 纯函数：根据原桌面快照计算需要执行的恢复步骤。
+/// 仅在原态就是 minimized/hidden 时才最小化/隐藏；普通后台窗口（behind）仅切回原前台应用并恢复焦点，
+/// 避免把普通后台窗口强行 app.hide() 导致后续 rename-conv 触发 code=14 及文件夹 AXMenu 渲染失败。
 func computeDesktopRestoreSteps(
     geminiPrevState: String,
     hasPrevNonGeminiApp: Bool,
@@ -3566,14 +3595,12 @@ func computeDesktopRestoreSteps(
     alwaysBackground: Bool = true
 ) -> [String] {
     var steps: [String] = []
-    if alwaysBackground && hasPrevNonGeminiApp {
-        steps.append("hide_gemini")
-    } else if geminiPrevState == "minimized" {
+    if geminiPrevState == "minimized" {
         steps.append("minimize_gemini")
     } else if geminiPrevState == "hidden" {
         steps.append("hide_gemini")
     }
-    if hasPrevNonGeminiApp {
+    if hasPrevNonGeminiApp && (alwaysBackground || geminiPrevState != "front") {
         steps.append("reactivate_prev_app")
         if hasPrevFocus {
             steps.append("restore_prev_focus")

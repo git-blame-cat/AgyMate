@@ -341,11 +341,12 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 			return mcpToolErr("dispatch 需要提供 dir 与 brief_text"), false
 		}
 		res := s.engine.Run(ctx, RunOptions{
-			Dir:         dir,
-			BriefText:   brief,
-			TimeoutMin:  mcpFloat(args, "timeout", DefaultTimeoutMin),
-			ConvTitle:   mcpStr(args, "conv_title"),
-			QualityGate: mcpBool(args, "quality_gate"),
+			Dir:             dir,
+			BriefText:       brief,
+			TimeoutMin:      mcpFloat(args, "timeout", DefaultTimeoutMin),
+			ConvTitle:       mcpStr(args, "conv_title"),
+			QualityGate:     mcpBool(args, "quality_gate"),
+			AllowFolderMenu: true,
 		})
 		if res.ExitCode != 0 {
 			return mcpToolErr(fmt.Sprintf("执行失败 (exit %d): %s", res.ExitCode, res.Error)), false

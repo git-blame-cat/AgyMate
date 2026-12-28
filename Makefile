@@ -8,7 +8,7 @@ BUILD_ENV    := CGO_ENABLED=0
 MCP_APP_DIST := internal/mcpapp/dist/app.html
 MCP_APP_DEPS := $(wildcard mcpapp-ui/src/*) mcpapp-ui/build.mjs mcpapp-ui/package.json frontend/tokens.css
 
-.PHONY: all build build-desktop build-app install-app build-mcp-app ensure-mcp-app cross-check run serve test test-race vet fmt tidy js-check version-check check verify install install-dev clean
+.PHONY: all build build-desktop build-app install-app install-dock build-mcp-app ensure-mcp-app cross-check run serve test test-race vet fmt tidy js-check version-check check verify install install-dev clean
 
 all: build
 
@@ -194,6 +194,22 @@ install:
 
 install-dev:
 	VERSION="$(VERSION)" MAGPIE_PLUGIN_DEV=1 ./scripts/install.sh
+
+# 零侵入极简更新：仅编译签名纯 Go CLI、重编内置 Swift AX 助手并自检，不触碰 Hub/App/Hooks
+install-dock: build
+	@mkdir -p "$$HOME/.local/bin"
+	@TMP_CLI="$$HOME/.local/bin/.$(BINARY).new.$$$$"; \
+		SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:--}"; \
+		cp bin/$(BINARY) "$$TMP_CLI" && chmod 755 "$$TMP_CLI" && \
+		(if [ "$$SIGN_ID" = "-" ]; then \
+			codesign --force --identifier io.agymate.cli --sign - "$$TMP_CLI" >/dev/null 2>&1 || echo "warn: ad-hoc codesign failed for $$TMP_CLI" >&2; \
+		else \
+			codesign --force --options runtime --timestamp --identifier io.agymate.cli --sign "$$SIGN_ID" "$$TMP_CLI"; \
+		fi) && \
+		mv -f "$$TMP_CLI" "$$HOME/.local/bin/$(BINARY)" || (rm -f "$$TMP_CLI"; exit 1)
+	@"$$HOME/.local/bin/$(BINARY)" dock install-shim >/dev/null
+	@"$$HOME/.local/bin/$(BINARY)" dock build-helper
+	@"$$HOME/.local/bin/$(BINARY)" dock check
 
 clean:
 	rm -rf bin dist

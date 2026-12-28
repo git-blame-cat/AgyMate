@@ -1,65 +1,77 @@
 ---
 name: gemini-app
-description: 把代码、多模态分析、深度调研、全媒体生成、云端沙箱、夜间巡检或 DAG Swarm 任务通过纯 CLI 派给本机 Gemini.app（Task/Chat 模式），支持最高 15 路后台静默并发（推荐 8–12 路）与原生零弹窗 shell-mcp 通道。
+description: 把代码、多模态分析、深度调研、全媒体生成、云端沙箱或批量任务通过纯 CLI（grun）派给本机 Gemini.app（Task/Chat 模式），支持最高 15 路后台静默并发与原生零弹窗 shell-mcp 通道。
 ---
 
-# Gemini.app 桥接与并发算力池（`agymate dock` / `grun` / `gswarm`）
+# Gemini.app 桥接与并发算力池（`grun` / `gswarm`）
 
-通过纯 CLI（`agymate dock` / `agymate swarm`，安装 shim 后可简写为 `grun` / `geminidock` / `gswarm`）把任务派发给 macOS 本机 `/Applications/Gemini.app`，零额外上下文占用、**后台静默不抢焦点**、默认 `--new-conv` 新开干净对话、支持 **最高 15 路并发（推荐 8–12 路，受 Gemini.app 同时运行任务实测硬上限 15 限制）**，并内置纯 Go `agymate dock shell-mcp` 实现零弹窗高速本地文件读写与命令执行。
+通过纯 CLI（`grun` = `agymate dock`，`gswarm` = `agymate swarm`）把重活卸载到 macOS 本机 `/Applications/Gemini.app` 独立额度池，后台静默不抢焦点，由内置纯 Go `gemini-shell-mcp` 零弹窗读写本地文件与执行命令。
 
-## 首次接入（一次性 3 步）
+## 极速低耗派活规范（核心，压低主控启动税）
 
-```bash
-# 1. 安装快捷命令 shim（grun / geminidock / gswarm -> agymate）
-agymate dock install-shim
-
-# 2. 生成无参数本地终端 MCP 包装入口并握手自检（零弹窗核心）
-agymate dock install-shell-mcp
-# 将输出路径（~/.local/share/agymate/dock/gemini-shell-mcp）填入：
-# Gemini.app -> 自定义 -> 关联应用（连接器）-> 自定义 -> 本地 MCP
-
-# 3. 环境与权限体检（确认辅助功能权限与已关联父目录）
-agymate dock check
-```
+1. **本机已就绪事实（免重复预检）**：
+   - `/Users/zhangzhengwei/code` 已挂载，该目录下所有仓库直接派单，**无需**每次先跑 `resolve-mount`；
+   - `gemini-shell-mcp` 已绑定（`read_files` / `edit_file` / `rg_search` / `host_exec` / `read_log` 零弹窗直通）；
+   - **Task 模式**可选模型仅有 `Neon`（主力推理）和 `Helium`（高速执行）；**Chat 模式**可选 `Neon High` / `Neon` / `Helium High` 等。
+2. **2 步直发，禁无效预检**：
+   - 读完本文件后直接 1 条 `run_command` 派发；**禁止**常规派单前跑 `check` / `resolve-mount` / `list-models` / `--help`；
+   - **禁止**先通读大段业务源码再写大篇幅任务书，也**不要**提前翻 `references/*.md`（仅在报错、非 `~/code` 目录或使用 `media`/`--tool` 等特殊能力时按需查阅）。
+3. **默认 `--prompt` 短指令内联**：
+   - 常规单任务直接 `--prompt "<200~400字：目标、只读/改动边界、验收或交付项>"` 直发，省去落盘写长 `brief.md`；仅多模块复杂约束才用 `--brief <brief.md>`。
+4. **默认优先复用槽位（自动兜底建槽）**：
+   - 常规单任务**不传 `--new-conv`**，优先零弹窗复用健康槽位，池内无空闲槽位时底层会自动建槽兜底；仅需彻底干净上下文隔离时显式加 `--new-conv`。
+5. **拉长后台通知超时，免中途空转巡检**：
+   - 派发命令调用 `run_command` 时使用 `WaitMsBeforeAsync: 500` 与 `NotificationTimeoutSeconds: 600`（10 分钟），正常任务无需在 300s 提前醒来 `grun peek`。
 
 ## 核心命令速查
 
 ```bash
-# 1. Task / Chat 单任务派发（推荐显式指定 --model，如 Neon / Helium）
-grun run --dir <目录> --brief <brief.md> --model Neon --new-conv [--timeout 25] [--json]
-grun --chat --brief <brief.md> --out <out.md> --model Neon [--tool deep_research|canvas|remote_browser|image|video|music] [--notebook <名>] [--gem <名>]
+# 1. 单任务 Task 模式直发（推荐：短指令内联 + 显式 --model Neon|Helium + --profile）
+#    --profile 可选：code（默认改码）| ops（只读诊断/体检）| research（联网调研）| creative（UI/视觉）| colab | cloud-vm
+grun run --dir <项目绝对路径> --prompt "<200~400字清晰目标、边界与验收项>" --model Neon --profile <ops|code|research|creative> [--conv-title "<≤28字标题>"] [--timeout 15] --json
 
-# 2. 多路并发批处理与实时观测/纠偏/取消
-grun batch --spec <tasks.json> --json && grun watch --batch <batch_id> [--json]
-grun peek <task_id> [--tail 15] [--json]
+# 复杂多约束任务用任务书文件：
+grun run --dir <项目绝对路径> --brief <brief.md> --model Neon --profile code [--new-conv] [--timeout 20] --json
+
+# 2. 轻量 Chat 模式（不改本地仓、可锁定 Neon High 或原生工具）
+grun --chat --prompt "<内容>" --out <out.md> --model "Neon High" [--tool deep_research|canvas|remote_browser|image|video|music] [--notebook <名>] [--gem <名>]
+
+# 3. 扁平并发批处理（无依赖；底层无空槽会自动建槽，无 Hub 且带 --watch 自动回退本地执行）
+grun batch --spec <tasks.json> --max-concurrent 4 --watch --json
+
+# 4. 运行观测、纠偏、取消、侧栏 GC 与性能诊断
+grun peek <task_id> [--tail 15] --json
 grun steer --conv-id <conv_id> --dir <目录> --text "修正方向"
 grun cancel <task_id>
+grun gc --max-age-hours 6 --keep 15 --sidebar --json
+grun perf --hours 24 --json
 
-# 3. 深度调研、全模态媒体、资产发现、GC、性能诊断、守护与夜间巡检
-grun research --topic "主题" --out-dir <目录> [--concurrency 4] [--json]
-grun media --kind image|video|music --prompt "..." [--attach <参考图>] [--batch <prompts.json>] --out-dir <目录> [--json]
-grun notebooks --json | grun gems --json | grun library --json | grun scheduled --json | grun list-models --json
-grun gc [--max-age-hours 6] [--keep 15] [--dry-run] [--json]
-grun perf [--hours 24] [--json]
-grun guardian status|install|uninstall|mode|policy|logs|approve-all [--dry-run] [--json]
-grun nightshift recipes|run|schedule|history [--dry-run] [--json]
-
-# 4. 多 Agent DAG + 自动 Worktree 隔离 +（可选）对抗 Review + 断点续跑 + 原子合码回滚
-gswarm init --out plan.json [--template code|research|ui-audit|colab-ml|content-media]
-gswarm validate plan.json && gswarm run plan.json --max-concurrent 12 [--dry-run] [--json]
-gswarm resume <id|latest> [--nodes id1,id2] [--json] | gswarm status <id|latest> | gswarm board <id|latest>
-gswarm merge <id|latest> [--dry-run] [--strategy squash|merge] [--verify-cmd "<cmd>"] [--cleanup] [--json]
-gswarm clean <id|latest> [--delete-branches]
+# 5. 多模块并行改同仓（DAG + Worktree 隔离 + 验绿原子合码）请直接使用 /gswarm
 ```
 
 ## 派活硬约束
-- **目录须已挂载**：Task 模式先跑 `grun resolve-mount --dir <目录>` 确认位于 Gemini.app 已连接父目录下；纯对话/生图/写作可改用 `--chat` 跳过挂载与 worktree。
-- **同仓多路必隔离**：并发改同仓一律开 `"worktree": true` 并划分互不重叠 `owned_paths`，收口用 `gswarm merge --verify-cmd`。
-- **模型选择显式指定**：`--tier` 仅用于记录，切模型请显式传 `--model Neon`（或在 `plan.json` 每节点显式写 `"model": "Neon"`）；派发后可用 `grun read-model` 核验。
-- **零弹窗与高速回合**：已绑定 `gemini-shell-mcp` 后，引擎会自动引导 Worker 走 `read_files` / `edit_file` / `rg_search` / `host_exec` 批量执行，避免触发内置沙箱弹窗；需要完全无人值守放行确认框时可开启 `agymate dock guardian install`。
-- **防递归**：Gemini.app Worker 侧规则应禁止递归调用 `agymate dock` / `grun` / `gswarm`。
 
-## 进阶参考（按需读取）
-- 能力矩阵（6 Profile、`--chat` + 6 原生工具、`media`、`gc`、`nightshift`、`perf`）：[references/capabilities.md](references/capabilities.md)
-- 最高 15 路多 Agent 编排、`plan.json` 字段、5 套模板与原子合码回滚：[references/swarm-playbook.md](references/swarm-playbook.md)
-- 退出码、`needs_attention`、`shell-mcp` 自检与高并发排障：[references/troubleshooting.md](references/troubleshooting.md)
+- **同仓并发改码必隔离**：2+ 模块同时改同一 Git 仓库一律走 `/gswarm`（开 `"worktree": true` 并划分互不重叠 `owned_paths`），收口用 `gswarm merge --verify-cmd`。
+- **模型显式指定**：Task 模式只传 `--model Neon` 或 `--model Helium`（不要传 `"Neon High"`，会被拦截）；Chat 模式可传 `--model "Neon High"`。
+- **非 `~/code` 目录先核对挂载**：若目标目录不在 `/Users/zhangzhengwei/code` 下，派发前先跑一次 `grun resolve-mount --dir <目录>`。
+- **防递归**：在任务指令中明确禁止 Worker 递归调用 `agymate` / `grun` / `gswarm`。
+
+## 进阶参考（仅报错或用特殊能力时按需读取）
+
+- 能力矩阵（6 Profile、`--chat` + 6 原生工具、`media`、`gc`、`perf`）：[references/capabilities.md](references/capabilities.md)
+- 多 Agent DAG 编排、`plan.json` 字段与合码回滚：[references/swarm-playbook.md](references/swarm-playbook.md)
+- 退出码、`needs_attention`、`shell-mcp` 与高并发排障：[references/troubleshooting.md](references/troubleshooting.md)
+
+## 更新与同步上游（本地 Fork：`/Users/zhangzhengwei/code/AgyMate`）
+
+当用户要求更新 `agymate` / `gemini-app` 工具链或同步上游新版时，在 `/Users/zhangzhengwei/code/AgyMate` 执行（**严禁运行 `agymate setup`**）：
+
+```bash
+cd /Users/zhangzhengwei/code/AgyMate
+git fetch upstream && git merge upstream/main
+make install-dock
+```
+
+- 合并冲突时保留本地源码修复（默认自动建槽兜底、保留普通后台窗口不强行 `hide_gemini`、`withBackgroundFolderMenu` 隐藏态自愈与重试、英文 `"Choose model"` 后缀解析、`batch --watch` 无 Hub 自动回退本地）以及本 Skill 的极速派活规范；确认无误后推送 `git push origin main`。
+- 本 Skill 通过软链直接挂载至 `~/.gemini/config/skills/gemini-app`，无需手动复制。
+- 若重编 `gemini-ax-helper` 后 `agymate dock check` 报退出码 `10`，提示用户在「系统设置 → 隐私与安全性 → 辅助功能」先点 `-` 移除 `gemini-ax-helper` 再点 `+` 重新添加。

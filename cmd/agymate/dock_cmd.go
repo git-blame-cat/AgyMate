@@ -243,7 +243,7 @@ func cmdDockRun() *cobra.Command {
 	cmd.Flags().BoolVar(&qualityGate, "quality-gate", false, "启用五段式交回自检与最多 2 轮自动追问")
 	cmd.Flags().Float64Var(&timeoutMin, "timeout", 0, "等待超时时间（分钟，默认 15）")
 	cmd.Flags().Float64Var(&pollSec, "poll", dock.DefaultPollSec, "轮询 result.md 间隔秒数")
-	cmd.Flags().BoolVar(&allowFolderMenu, "allow-folder-menu", false, "无空闲槽位时允许短暂弹文件夹菜单建槽")
+	cmd.Flags().BoolVar(&allowFolderMenu, "allow-folder-menu", true, "无空闲槽位时允许短暂弹文件夹菜单自动建槽（默认开启，可设 --allow-folder-menu=false 禁用）")
 	cmd.Flags().BoolVar(&allowOpenPanel, "allow-open-panel", false, "未连目录时允许回退系统文件选择框")
 	cmd.Flags().StringVar(&compatTier, "tier", "", "兼容 GeminiDock：请求档位（记录，不自动切换）")
 	cmd.Flags().StringVar(&compatProfile, "profile", "", "能力 Profile（code|research|ops|colab|creative|cloud-vm，控制工具路由与引导）")

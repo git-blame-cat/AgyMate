@@ -195,7 +195,7 @@ func cmdDockBatch() *cobra.Command {
 			}
 			resolveBatchBriefPaths(&spec, baseDir)
 
-			if local {
+			runLocalBatch := func() error {
 				mgr := newDockManagerFromConfig(loadCfg())
 				manifest, err := mgr.StartBatch(context.Background(), spec)
 				if err != nil {
@@ -220,9 +220,18 @@ func cmdDockBatch() *cobra.Command {
 				return nil
 			}
 
+			if local {
+				return runLocalBatch()
+			}
+
 			cfg := loadCfg()
 			manifest, status, err := startBatchViaHub(cfg, spec)
 			if err != nil {
+				// 零侵入纯 CLI 模式下未启动 Hub 时，若携带 --watch 则直接回退本地进程调度，免去强制记 --local
+				if watch {
+					fmt.Fprintf(os.Stderr, "[agymate-dock] 未检测到本地 Hub，自动回退为本进程执行 batch（--local --watch）...\n")
+					return runLocalBatch()
+				}
 				return err
 			}
 			if asJSON {
