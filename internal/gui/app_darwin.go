@@ -227,7 +227,7 @@ func Run(opts Options) error {
 		}
 	})
 
-	// Menu Bar Quick Panel (Magpie-style non-activating translucent NSPanel)
+	// Menu Bar Quick Panel (non-activating translucent NSPanel)
 	h.panelWin = h.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:            "panel",
 		Title:           "AgyMate",

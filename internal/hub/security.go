@@ -182,7 +182,6 @@ func isLoopbackOrigin(origin string) bool {
 	}
 	for _, prefix := range []string{
 		"wails://",
-		"magpie://",
 		"app://",
 		"tauri://",
 		"vscode-webview://",

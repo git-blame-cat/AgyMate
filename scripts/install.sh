@@ -16,7 +16,6 @@ BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 LDFLAGS="-s -w -X github.com/realchendahuang/AgyMate/internal/version.Version=${VERSION} -X github.com/realchendahuang/AgyMate/internal/version.Commit=${GIT_COMMIT} -X github.com/realchendahuang/AgyMate/internal/version.BuildTime=${BUILD_TIME}"
 PREFIX_BIN="${AGYMATE_PREFIX_BIN:-${HOME}/.local/bin}"
 INSTALL_BIN="${PREFIX_BIN}/agymate"
-MAGPIE_PLUGIN_DEV="${MAGPIE_PLUGIN_DEV:-0}"
 
 cd "${ROOT_DIR}"
 
@@ -50,9 +49,6 @@ echo "    已安装二进制: ${INSTALL_BIN}"
 
 echo "==> [2/2] 执行自包含部署 (agymate setup)"
 SETUP_ARGS=(setup --bin "${INSTALL_BIN}")
-if [[ "${MAGPIE_PLUGIN_DEV}" == "1" ]]; then
-  SETUP_ARGS+=(--magpie-dev-dir "${ROOT_DIR}/magpie-plugin")
-fi
 if [[ "$#" -gt 0 ]]; then
   SETUP_ARGS+=("$@")
 fi

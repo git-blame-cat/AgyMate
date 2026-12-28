@@ -3,12 +3,12 @@ VERSION      ?= $(shell sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"
 GIT_COMMIT   := $(shell git describe --tags --always --dirty 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || echo dev)
 BUILD_TIME   := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS      := -s -w -X github.com/realchendahuang/AgyMate/internal/version.Version=$(VERSION) -X github.com/realchendahuang/AgyMate/internal/version.Commit=$(GIT_COMMIT) -X github.com/realchendahuang/AgyMate/internal/version.BuildTime=$(BUILD_TIME)
-JS_FILES     := frontend/i18n.js frontend/app.js internal/cdp/hud.js magpie-plugin/page/boot.js magpie-plugin/index.mjs mcpapp-ui/src/main.js mcpapp-ui/build.mjs
+JS_FILES     := frontend/i18n.js frontend/app.js internal/cdp/hud.js mcpapp-ui/src/main.js mcpapp-ui/build.mjs
 BUILD_ENV    := CGO_ENABLED=0
 MCP_APP_DIST := internal/mcpapp/dist/app.html
 MCP_APP_DEPS := $(wildcard mcpapp-ui/src/*) mcpapp-ui/build.mjs mcpapp-ui/package.json frontend/tokens.css
 
-.PHONY: all build build-desktop build-app install-app build-mcp-app ensure-mcp-app cross-check run serve test test-race vet fmt tidy js-check version-check check verify install install-dev clean
+.PHONY: all build build-desktop build-app install-app build-mcp-app ensure-mcp-app cross-check run serve test test-race vet fmt tidy js-check version-check check verify install clean
 
 all: build
 
@@ -168,7 +168,6 @@ version-check:
 			if [ "$$got" != "$$VER" ]; then echo "version mismatch: $$file has '$$got', expected '$$VER'" >&2; fail=1; fi; \
 		}; \
 		check_json antigravity-plugin/plugin.json; \
-		check_json magpie-plugin/package.json; \
 		check_json mcpapp-ui/package.json; \
 		if ! grep -q '__AGYMATE_VERSION__' mcpapp-ui/src/main.js; then \
 			echo "version mismatch: mcpapp-ui/src/main.js must read __AGYMATE_VERSION__" >&2; fail=1; \
@@ -191,9 +190,6 @@ check: verify build
 
 install:
 	VERSION="$(VERSION)" ./scripts/install.sh
-
-install-dev:
-	VERSION="$(VERSION)" MAGPIE_PLUGIN_DEV=1 ./scripts/install.sh
 
 clean:
 	rm -rf bin dist

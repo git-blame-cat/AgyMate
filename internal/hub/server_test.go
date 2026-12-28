@@ -306,7 +306,7 @@ func TestHubSandboxedIframeCORSAndPreflight(t *testing.T) {
 
 	client := &http.Client{}
 
-	// 1. Preflight OPTIONS with Origin: null (Magpie sandboxed iframe)
+	// 1. Preflight OPTIONS with Origin: null (sandboxed iframe)
 	req, err := http.NewRequest(http.MethodOptions, ts.URL+"/api/config", nil)
 	if err != nil {
 		t.Fatalf("NewRequest OPTIONS failed: %v", err)
@@ -346,7 +346,7 @@ func TestHubSandboxedIframeCORSAndPreflight(t *testing.T) {
 		t.Fatalf("GET without token must not grant CORS, got %q", acao)
 	}
 
-	// 2b. The sandboxed Magpie iframe may still read overview with the local token.
+	// 2b. A sandboxed iframe may still read overview with the local token.
 	authedReq, err := http.NewRequest(http.MethodGet, ts.URL+"/api/overview", nil)
 	if err != nil {
 		t.Fatalf("NewRequest authed GET failed: %v", err)
@@ -1124,7 +1124,7 @@ func TestHubConfigSaveImmediateSyncAndCDPSyncRoute(t *testing.T) {
 	putBody := `{"cdp":{"enabled":false,"windowHud":true,"hudPosition":"bogus-corner"},"pricing":{"mode":"promo","currency":"cny","usdToCny":7.25}}`
 	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/config", bytes.NewReader([]byte(putBody)))
 	putReq.Header.Set("Content-Type", "application/json")
-	putReq.Header.Set("Origin", "magpie://plugin")
+	putReq.Header.Set("Origin", ts.URL)
 	putReq.Header.Set("X-AgyMate-Token", srv.AuthToken())
 	putResp, err := http.DefaultClient.Do(putReq)
 	if err != nil {
@@ -1139,8 +1139,8 @@ func TestHubConfigSaveImmediateSyncAndCDPSyncRoute(t *testing.T) {
 	if putResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on PUT /api/config, got %d", putResp.StatusCode)
 	}
-	if acao := putResp.Header.Get("Access-Control-Allow-Origin"); acao != "magpie://plugin" {
-		t.Fatalf("expected magpie://plugin CORS header, got %q", acao)
+	if acao := putResp.Header.Get("Access-Control-Allow-Origin"); acao != ts.URL {
+		t.Fatalf("expected %s CORS header, got %q", ts.URL, acao)
 	}
 	if savedCfg.CDP.HUDPosition != "top-right" || savedCfg.Pricing.Currency != "CNY" || savedCfg.Pricing.Mode != "promo" {
 		t.Fatalf("expected normalized top-right/CNY/promo, got %+v / %+v", savedCfg.CDP, savedCfg.Pricing)
@@ -1263,7 +1263,7 @@ func TestHubCSRFAndAuthTokenProtection(t *testing.T) {
 	}
 
 	for _, tc := range mutating {
-		for _, origin := range []string{"", "null", "http://127.0.0.1:9999", "magpie://plugin"} {
+		for _, origin := range []string{"", "null", "http://127.0.0.1:9999"} {
 			req, _ := http.NewRequest(tc.method, ts.URL+tc.path, bytes.NewReader([]byte(tc.body)))
 			req.Header.Set("Content-Type", "application/json")
 			if origin != "" {

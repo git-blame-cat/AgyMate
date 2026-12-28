@@ -1,6 +1,6 @@
 /* AgyMate — Tone UI v12.0 (TN-BRAND-111) Pruned Single Source of Truth
  * Contains all referenced semantic tokens, light/dark modes, local CJK metrics, and used .tone-* rules.
- * Synced to frontend/tokens.css & magpie-plugin/page/tone.css; consumed by mcpapp-ui/build.mjs.
+ * Single source of truth for frontend/tokens.css; consumed by mcpapp-ui/build.mjs.
  */
 @layer tone.tokens, tone.base, tone.components, tone.utilities;
 

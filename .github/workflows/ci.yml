@@ -42,7 +42,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           (cd mcpapp-ui && bun install --frozen-lockfile && bun run build)
-          git diff --exit-code -- internal/mcpapp/dist/app.html magpie-plugin/page/tone.css
+          git diff --exit-code -- internal/mcpapp/dist/app.html
 
       - name: Verify go.mod/go.sum are tidy
         if: matrix.os == 'ubuntu-latest'

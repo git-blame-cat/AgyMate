@@ -15,7 +15,7 @@ Thank you for your interest in contributing to AgyMate!
 cmd/
   agymate/           CLI entrypoint, setup/uninstall/config/doctor/colab/perks/dock commands
   agymate-desktop/   Optional macOS desktop companion entrypoint (Wails v3, darwin + CGO)
-embeds.go            Embeds antigravity-plugin/ & magpie-plugin/ into the binary
+embeds.go            Embeds antigravity-plugin/ into the binary
 frontend/            Embedded Web dashboard (vanilla HTML/CSS/JS, Tone UI tokens & fonts)
 internal/
   cdp/               DevToolsActivePort discovery & Shadow-DOM window HUD
@@ -37,7 +37,6 @@ internal/
   version/           Single-source build version & VCS metadata
 scripts/             Prebuilt checksum-verified installer (get.sh) & source installer (install.sh)
 antigravity-plugin/  Antigravity native plugin manifest, SKILL & MCP config
-magpie-plugin/       Optional Magpie sidebar page plugin
 mcpapp-ui/           MCP App frontend source (bundled into internal/mcpapp/dist/app.html)
 ```
 

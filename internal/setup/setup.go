@@ -35,12 +35,8 @@ type Options struct {
 	NoHooks             bool
 	NoSidecar           bool
 	NoPlugin            bool
-	WithMagpie          bool
-	NoMagpie            bool
-	MagpieDevDir        string
 	NoWait              bool
 	AntigravityPluginFS fs.FS
-	MagpiePluginFS      fs.FS
 	HomeDir             string // optional override for testing
 }
 
@@ -408,27 +404,7 @@ func Run(ctx context.Context, opts Options) Report {
 		}
 	}
 
-	// Step 6: Optional Magpie Page Plugin
-	if opts.Minimal || opts.NoMagpie {
-		rep.Steps = append(rep.Steps, StepResult{
-			ID:      "magpie",
-			Title:   "Magpie 页面插件（可选）",
-			Status:  "skipped",
-			Summary: skipReason(opts.Minimal, "--no-magpie"),
-		})
-	} else if iso.any() {
-		rep.Steps = append(rep.Steps, StepResult{
-			ID:      "magpie",
-			Title:   "Magpie 页面插件（可选）",
-			Status:  "skipped",
-			Summary: fmt.Sprintf("检测到隔离环境（%s），跳过宿主机 Magpie 插件操作", iso.reason),
-		})
-	} else {
-		mStep := stepInstallMagpiePlugin(ctx, home, opts.MagpiePluginFS, opts.WithMagpie, opts.MagpieDevDir, opts.DryRun)
-		rep.Steps = append(rep.Steps, mStep)
-	}
-
-	// Step 7: Refresh running Language Servers + wait for Hub readiness + sync HUD
+	// Step 6: Refresh running Language Servers + wait for Hub readiness + sync HUD
 	if opts.DryRun || opts.NoWait || iso.any() {
 		reason := "预览模式不触发运行时刷新"
 		if !opts.DryRun && opts.NoWait {
@@ -723,54 +699,7 @@ func Uninstall(ctx context.Context, opts UninstallOptions) Report {
 		})
 	}
 
-	// 5. Remove Magpie Page Plugin registration & directory
-	magpieDir := filepath.Join(home, ".local", "share", "agymate", "magpie-plugin")
-	if skipHostComponents {
-		rep.Steps = append(rep.Steps, StepResult{
-			ID:      "magpie",
-			Title:   "移除 Magpie 页面插件",
-			Status:  "skipped",
-			Summary: fmt.Sprintf("检测到隔离环境（%s），跳过宿主机 Magpie 插件移除", iso.reason),
-		})
-	} else if opts.DryRun {
-		rep.Steps = append(rep.Steps, StepResult{
-			ID:      "magpie",
-			Title:   "移除 Magpie 页面插件",
-			Status:  "dry_run",
-			Summary: "将尝试反注册并清理 " + magpieDir,
-			Paths:   []string{magpieDir},
-		})
-	} else {
-		var magpieErrs []string
-		if !iso.any() {
-			if magpieBin := findMagpieBinary(); magpieBin != "" {
-				if err := runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "rm", magpieDir); err != nil {
-					magpieErrs = append(magpieErrs, err.Error())
-				}
-				if err := runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "rm", "agymate"); err != nil {
-					magpieErrs = append(magpieErrs, err.Error())
-				}
-			}
-		}
-		if err := os.RemoveAll(magpieDir); err != nil && !os.IsNotExist(err) {
-			magpieErrs = append(magpieErrs, fmt.Sprintf("移除 %s 失败: %v", magpieDir, err))
-		}
-		status := "ok"
-		summary := "已清理 Magpie 插件目录与注册项"
-		if len(magpieErrs) > 0 {
-			status = "warn"
-			summary = fmt.Sprintf("已清理 Magpie 插件目录，部分步骤提示: %s", strings.Join(magpieErrs, "; "))
-		}
-		rep.Steps = append(rep.Steps, StepResult{
-			ID:      "magpie",
-			Title:   "移除 Magpie 页面插件",
-			Status:  status,
-			Summary: summary,
-			Paths:   []string{magpieDir},
-		})
-	}
-
-	// 6. Optional data purge (--purge)
+	// 5. Optional data purge (--purge)
 	cfgDir := filepath.Dir(cfgPath)
 	stateDir := filepath.Dir(statePath)
 	purgeTargets := collectPurgeTargets(home, cfgPath, tokPath, statePath)
@@ -1146,91 +1075,6 @@ func stepInstallAntigravityPlugin(ctx context.Context, home string, cfg config.C
 	}
 }
 
-func stepInstallMagpiePlugin(ctx context.Context, home string, magpieFS fs.FS, force bool, devDir string, dryRun bool) StepResult {
-	magpieBin := findMagpieBinary()
-	if magpieBin == "" && !force && strings.TrimSpace(devDir) == "" {
-		return StepResult{
-			ID:      "magpie",
-			Title:   "Magpie 页面插件（可选）",
-			Status:  "skipped",
-			Summary: "未检测到 Magpie 客户端（可随时通过 `agymate setup --with-magpie` 单独启用）",
-		}
-	}
-
-	dst := filepath.Join(home, ".local", "share", "agymate", "magpie-plugin")
-	target := dst
-	if strings.TrimSpace(devDir) != "" {
-		target = config.ExpandPath(strings.TrimSpace(devDir))
-	}
-
-	if dryRun {
-		return StepResult{
-			ID:      "magpie",
-			Title:   "Magpie 页面插件（可选）",
-			Status:  "dry_run",
-			Summary: "将同步并注册 Magpie 页面插件: " + target,
-			Paths:   []string{target},
-		}
-	}
-
-	if strings.TrimSpace(devDir) == "" {
-		if magpieFS == nil {
-			return StepResult{
-				ID:      "magpie",
-				Title:   "Magpie 页面插件（可选）",
-				Status:  "skipped",
-				Summary: "未提供内置 Magpie 插件资源",
-			}
-		}
-		if err := extractPluginTree(magpieFS, dst, "", false); err != nil {
-			return StepResult{
-				ID:      "magpie",
-				Title:   "Magpie 页面插件（可选）",
-				Status:  "warn",
-				Summary: fmt.Sprintf("释放 Magpie 插件失败: %v", err),
-			}
-		}
-	}
-
-	if magpieBin != "" {
-		var errs []string
-		if strings.TrimSpace(devDir) != "" {
-			_ = runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "rm", dst)
-		}
-		if err := runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "add", target); err != nil {
-			errs = append(errs, err.Error())
-		}
-		if err := runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "on", target); err != nil {
-			if err2 := runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "on", "agymate"); err2 != nil {
-				errs = append(errs, err.Error())
-			}
-		}
-		if len(errs) > 0 {
-			return StepResult{
-				ID:      "magpie",
-				Title:   "Magpie 页面插件（可选）",
-				Status:  "warn",
-				Summary: fmt.Sprintf("Magpie 插件注册存在异常: %s", strings.Join(errs, "; ")),
-				Paths:   []string{target},
-			}
-		}
-		return StepResult{
-			ID:      "magpie",
-			Title:   "Magpie 页面插件（可选）",
-			Status:  "ok",
-			Summary: "已注册并启用 Magpie 页面插件: " + target,
-			Paths:   []string{target},
-		}
-	}
-	return StepResult{
-		ID:      "magpie",
-		Title:   "Magpie 页面插件（可选）",
-		Status:  "ok",
-		Summary: "已释放插件文件（未检测到 Magpie 可执行文件，跳过自动注册）: " + target,
-		Paths:   []string{target},
-	}
-}
-
 func newSetupLoopbackClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
@@ -1508,19 +1352,6 @@ func findAgyBinary(home string) string {
 	cand := filepath.Join(home, ".local", "bin", "agy")
 	if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 		return cand
-	}
-	return ""
-}
-
-func findMagpieBinary() string {
-	if runtime.GOOS == "darwin" {
-		const appBin = "/Applications/magpie.app/Contents/MacOS/magpie"
-		if st, err := os.Stat(appBin); err == nil && !st.IsDir() {
-			return appBin
-		}
-	}
-	if p, err := exec.LookPath("magpie"); err == nil && p != "" {
-		return p
 	}
 	return ""
 }

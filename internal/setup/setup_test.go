@@ -30,7 +30,6 @@ func TestSetupDryRunDoesNotWriteFiles(t *testing.T) {
 	rep := Run(context.Background(), Options{
 		BinPath:             "/opt/homebrew/bin/agymate",
 		DryRun:              true,
-		NoMagpie:            true,
 		AntigravityPluginFS: pluginFS,
 		HomeDir:             home,
 	})
@@ -82,7 +81,6 @@ func TestSetupInstallMigrateAndCleanUninstall(t *testing.T) {
 	rep := Run(context.Background(), Options{
 		BinPath:             "/opt/homebrew/bin/agymate",
 		NoService:           true,
-		NoMagpie:            true,
 		NoWait:              true,
 		AntigravityPluginFS: pluginFS,
 		HomeDir:             home,
@@ -236,7 +234,7 @@ func TestStepConfigMigrateRejectsCorruptJSON(t *testing.T) {
 	}
 }
 
-func TestUninstallSkipsHostServiceAndMagpieWhenIsolated(t *testing.T) {
+func TestUninstallSkipsHostServiceWhenIsolated(t *testing.T) {
 	// Case 1: HOME overridden to a temp dir (without setting opts.HomeDir or --no-service).
 	tmpHome := t.TempDir()
 	sharedDir := t.TempDir()
@@ -260,9 +258,6 @@ func TestUninstallSkipsHostServiceAndMagpieWhenIsolated(t *testing.T) {
 	for _, st := range rep.Steps {
 		if st.ID == "service" && st.Status != "skipped" {
 			t.Fatalf("expected service step skipped under isolated HOME, got %+v", st)
-		}
-		if st.ID == "magpie" && strings.Contains(st.Summary, "plugin rm") {
-			t.Fatalf("expected host magpie plugin rm skipped under isolated HOME, got %+v", st)
 		}
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
@@ -289,7 +284,7 @@ func TestUninstallSkipsHostServiceAndMagpieWhenIsolated(t *testing.T) {
 		if !rep2.OK {
 			t.Fatalf("expected data-isolated uninstall OK, got %+v", rep2)
 		}
-		for _, id := range []string{"service", "hooks", "sidecar", "plugin", "magpie"} {
+		for _, id := range []string{"service", "hooks", "sidecar", "plugin"} {
 			found := false
 			for _, st := range rep2.Steps {
 				if st.ID == id {

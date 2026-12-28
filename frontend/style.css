@@ -240,9 +240,6 @@ html, body {
 }
 b, strong { font-weight: 500; }
 
-html.magpie-out-of-sight .icon.spin svg,
-html.magpie-out-of-sight .btn-spin,
-html.magpie-out-of-sight .sse-dot-btn.ok i { animation-play-state: paused !important; }
 
 html.theming,
 html.theming *,
@@ -351,7 +348,6 @@ textarea {
 }
 .tabular,
 
-html.embed-magpie #btn-theme { display: none; }
 
 /* ==========================================================================
  * Tone UI Motion Primitives (GPU-Only, Zero Overshoot > 2%, Crisp Timings)

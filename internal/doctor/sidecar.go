@@ -417,7 +417,7 @@ func isAllowedSidecarOrigin(origin string) bool {
 		return false
 	}
 	switch strings.ToLower(u.Scheme) {
-	case "wails", "magpie", "app", "tauri", "vscode-webview", "antigravity", "file":
+	case "wails", "app", "tauri", "vscode-webview", "antigravity", "file":
 		return true
 	case "http", "https":
 		host := strings.ToLower(strings.TrimSpace(u.Hostname()))

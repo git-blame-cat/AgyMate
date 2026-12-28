@@ -32,7 +32,6 @@ func cmdSetup() *cobra.Command {
 		Short: "一键幂等初始化与部署（配置迁移、后台服务、Hooks、原生插件 MCP App、Sidecar）",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			opts.AntigravityPluginFS = agymate.AntigravityPluginFS()
-			opts.MagpiePluginFS = agymate.MagpiePluginFS()
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 
@@ -67,14 +66,11 @@ func cmdSetup() *cobra.Command {
 
 	cmd.Flags().StringVar(&opts.BinPath, "bin", "", "指定注册使用的 agymate 二进制路径（默认当前可执行文件）")
 	cmd.Flags().BoolVar(&opts.DryRun, "dry-run", false, "仅预览将要修改的路径，不写入磁盘")
-	cmd.Flags().BoolVar(&opts.Minimal, "minimal", false, "精简模式：仅初始化配置与后台服务，不修改 Antigravity/Magpie")
+	cmd.Flags().BoolVar(&opts.Minimal, "minimal", false, "精简模式：仅初始化配置与后台服务，不修改 Antigravity")
 	cmd.Flags().BoolVar(&opts.NoService, "no-service", false, "跳过后台常驻服务安装")
 	cmd.Flags().BoolVar(&opts.NoHooks, "no-hooks", false, "跳过 Antigravity 生命周期 Hooks 合并")
 	cmd.Flags().BoolVar(&opts.NoSidecar, "no-sidecar", false, "跳过 Antigravity Sidecar 注册")
 	cmd.Flags().BoolVar(&opts.NoPlugin, "no-plugin", false, "跳过 Antigravity 原生插件安装")
-	cmd.Flags().BoolVar(&opts.WithMagpie, "with-magpie", false, "强制释放 Magpie 页面插件文件")
-	cmd.Flags().BoolVar(&opts.NoMagpie, "no-magpie", false, "跳过 Magpie 页面插件检测与注册")
-	cmd.Flags().StringVar(&opts.MagpieDevDir, "magpie-dev-dir", "", "开发模式：直接向 Magpie 注册指定本地 magpie-plugin 目录")
 	cmd.Flags().BoolVar(&opts.NoWait, "no-wait", false, "跳过等待本地 Hub 就绪与运行时刷新")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 格式输出")
 	return cmd

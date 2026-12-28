@@ -159,7 +159,7 @@ var (
 		".docker", ".kube", ".aws",
 		".orbstack", ".lima", ".colima",
 		// Local AI & CLI companion tools (linked only when present on host)
-		".agents", ".pi", ".cua-driver", ".ego-browser", ".magpie",
+		".agents", ".pi", ".cua-driver", ".ego-browser",
 		".claude", ".claude.json", ".codex", ".copilot",
 		".dsh", ".grok", ".lark-cli", ".opencli",
 		".minimax", ".mavis", ".factory",

@@ -9,7 +9,6 @@
   (function () {
     var root = document.documentElement;
     var qs = new URLSearchParams(location.search);
-    if (qs.get('embed') === 'magpie') root.classList.add('embed-magpie');
     if (qs.get('mode') === 'sidecar') root.classList.add('sidecar-mode');
     if (qs.get('desktop') === '1') root.classList.add('desktop-app');
     if (qs.get('panel') === '1') root.classList.add('desktop-panel');
