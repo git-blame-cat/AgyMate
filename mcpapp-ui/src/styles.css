@@ -25,6 +25,35 @@ strong {
   font-weight: 600;
 }
 
+/* Tone UI v1.3 G² Superellipse corner-shape alignment */
+.tone-card,
+.tone-alert,
+.tone-btn,
+.tone-input,
+.tone-segmented,
+.tone-segmented-item,
+.tone-tabs-list,
+.tone-tabs-trigger,
+.tone-table-wrap,
+.tone-settings-group,
+.tone-empty-state {
+  corner-shape: superellipse(1.75);
+}
+
+.tone-badge {
+  corner-shape: superellipse(1.06);
+}
+
+/* Tone UI P1-11 Dual-ring keyboard focus-visible */
+button:focus-visible,
+[role="tab"]:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--tone-bg), 0 0 0 4px var(--tone-ring);
+}
+
 .shell {
   padding: 20px 24px 32px;
   max-width: 960px;
@@ -450,6 +479,7 @@ strong {
   color: var(--tone-ink);
   padding: 1px 6px;
   border-radius: var(--tone-radius-sm);
+  corner-shape: superellipse(1.75);
   background-color: var(--tone-bg-active);
 }
 
@@ -502,6 +532,7 @@ strong {
   height: 30px;
   padding: 0 10px;
   border-radius: var(--tone-radius-md);
+  corner-shape: superellipse(1.75);
   border: 1px solid var(--tone-border-control);
   background: var(--tone-bg-surface);
   color: var(--tone-ink);
@@ -511,8 +542,26 @@ strong {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mcp-ring-arc {
-    transition-duration: 120ms;
+  .mcp-ring-arc,
+  .ring-fg,
+  button,
+  .tone-btn,
+  [role="tab"],
+  .tone-tabs-trigger,
+  .tone-segmented-item,
+  .tone-input,
+  .mcp-select,
+  .mcp-toast,
+  .tone-alert,
+  [role="alert"],
+  [role="status"] {
+    transition-duration: 0ms;
+    animation-duration: 0ms;
+    transform: none;
+  }
+
+  .tone-spinner {
+    animation-duration: 0ms;
   }
 }
 
