@@ -4,6 +4,14 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-28
+
+### Tone UI v1.3 全面对齐
+- **消除 `TONE-MOT-012 (tabs-no-motion)` 切页动效告警**：为侧栏主导航、次导航与移动端 Tab 补齐平滑语义过渡，并为 `.view-panel:not([hidden])` 增加无空间位移的 140ms 纯透明度淡入，同时在 `prefers-reduced-motion: reduce` 与 `[data-tone-motion="instant"]` 模式下严格归零。
+- **全端补齐 Tone UI P1-11 双环键盘焦点态**：为全部主/次/移动端导航 Tab 与交互控件补齐 `.tone-focus` 与 `:focus-visible` 双环焦点样式（保留 `forced-colors` 高对比度兜底）。
+- **MCP App UI 全面对齐 Tone UI v1.3 G² 超椭圆规范**：为 `mcpapp-ui/src/styles.css` 全部卡片、按钮、Tab、输入框补齐 `corner-shape: superellipse(1.75)`，胶囊徽章补齐 `superellipse(1.06)`，并完善 `:focus-visible` 双环焦点与 `prefers-reduced-motion: reduce` 完整降级（零硬编码色值、`audit --align` 100/100）。
+- **移动端总览雷达条对齐打磨**：修复 390px 窄屏下「子代理」卡片内 `进入子代理` 按钮居中悬浮问题，统一与上方推荐切换卡片保持左对齐紧凑排布。
+
 ## [0.16.0] - 2026-12-28
 
 ### 架构重构与高内聚模块抽离
