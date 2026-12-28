@@ -210,7 +210,7 @@ func NewServer(cfg config.Config, frontendFS fs.FS) *Server {
 	dockCfg := dockEngineConfigFromApp(cfg, s.handleDockEvent)
 	s.dockMgr = dock.NewManager(dockCfg)
 	s.dockMgr.Configure(cfg.Dock.Enabled, dockCfg)
-	s.fleetCollector = dock.NewFleetCollector("")
+	s.fleetCollector = dock.NewFleetCollector(cfg.Dock.StateDir)
 	return s
 }
 

@@ -40,9 +40,8 @@ func TestBatchIDPathTraversalRejectedAcrossAllEntryPoints(t *testing.T) {
 
 	for _, bad := range badIDs {
 		if _, err := mgr.StartBatch(context.Background(), BatchSpec{
-			BatchID:     bad,
-			AllowLegacy: true,
-			Tasks:       []BatchTaskSpec{{Dir: projectDir, BriefText: "hello"}},
+			BatchID: bad,
+			Tasks:   []BatchTaskSpec{{Dir: projectDir, BriefText: "hello"}},
 		}); err == nil {
 			// Empty/whitespace triggers auto-generation; all non-blank invalid IDs must fail.
 			if strings.TrimSpace(bad) != "" {

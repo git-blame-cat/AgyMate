@@ -11,11 +11,6 @@ import (
 	"github.com/realchendahuang/AgyMate/internal/dock"
 )
 
-// newFleetCollectorFn is kept overridable for tests and legacy read-model merges.
-var newFleetCollectorFn = func() *dock.FleetCollector {
-	return dock.NewFleetCollector("")
-}
-
 func cmdFleet() *cobra.Command {
 	var asJSON bool
 	var dryRun bool
@@ -32,7 +27,7 @@ func cmdFleet() *cobra.Command {
 
 	statusCmd := &cobra.Command{
 		Use:   "status",
-		Short: "输出合并后的原生 + legacy Fleet 指标",
+		Short: "输出原生 Dock Fleet 指标",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return runFleetStatus(asJSON)
 		},
@@ -106,14 +101,12 @@ func cmdFleet() *cobra.Command {
 
 func runFleetStatus(asJSON bool) error {
 	mgr := newDockManagerFromConfig(loadCfg())
-	native := dock.NativeSnapshotToFleet(mgr.Snapshot(context.Background(), false), time.Now())
-	legacy := newFleetCollectorFn().Collect(true, 15)
-	snap := dock.MergeFleetSnapshots(native, legacy)
+	snap := dock.NativeSnapshotToFleet(mgr.Snapshot(context.Background(), false), time.Now())
 	if asJSON {
 		printJSON(snap)
 		return nil
 	}
-	fmt.Printf("AgyMate Dock Fleet · native=%s · legacy=%s (available=%v)\n", firstStr(snap.NativeStateDir, "-"), firstStr(snap.LegacyStateDir, "-"), snap.Available)
+	fmt.Printf("AgyMate Dock Fleet · state=%s (available=%v)\n", firstStr(snap.StateDir, "-"), snap.Available)
 	fmt.Printf("  活跃任务: %d | 24h 运行: %d (成功率 %.1f%% · 平均耗时 %.1fs · 回退 %d) | 7d 运行: %d\n",
 		snap.ActiveCount, snap.TotalRuns24h, snap.SuccessRate, snap.AvgLatencySec, snap.FallbackCount, snap.TotalRuns7d)
 	fmt.Printf("  模型分布 (24h): Helium=%d Neon=%d Carbon=%d\n",

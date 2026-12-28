@@ -239,8 +239,6 @@ func (s *Server) handleGeminiDockTaskCancel(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// Native AgyMate Dock tasks are cancelled in-process; legacy GeminiDock
-	// tasks still fall back to the CLI bridge during the migration window.
 	if _, ok := s.dockMgr.FindTask(id); ok {
 		stopped, err := s.dockMgr.StopTask(r.Context(), id, "")
 		if err != nil {
@@ -256,7 +254,7 @@ func (s *Server) handleGeminiDockTaskCancel(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
-	writeJSONError(w, http.StatusNotFound, "任务不在原生 Dock 状态中；legacy 任务请先执行 agymate dock migrate-legacy")
+	writeJSONError(w, http.StatusNotFound, "任务不在 Dock 状态中")
 }
 
 func (s *Server) handleGeminiDockTaskSteer(w http.ResponseWriter, r *http.Request) {
@@ -292,7 +290,7 @@ func (s *Server) handleGeminiDockTaskSteer(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	writeJSONError(w, http.StatusNotFound, "任务不在原生 Dock 状态中；legacy 任务请先执行 agymate dock migrate-legacy")
+	writeJSONError(w, http.StatusNotFound, "任务不在 Dock 状态中")
 }
 
 type rawConvLedgerLine struct {

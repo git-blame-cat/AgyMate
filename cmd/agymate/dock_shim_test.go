@@ -33,7 +33,7 @@ func TestDockInstallShimBackupAndUninstall(t *testing.T) {
 		}
 	}
 
-	if err := installDockShimsForGOOS("darwin", binDir, native, legacy, false, false); err != nil {
+	if err := installDockShimsForGOOS("darwin", binDir, native, false, false); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	for _, name := range []string{"geminidock", "grun", "gswarm"} {
@@ -54,7 +54,7 @@ func TestDockInstallShimBackupAndUninstall(t *testing.T) {
 		}
 	}
 
-	if err := installDockShimsForGOOS("darwin", binDir, native, legacy, false, true); err != nil {
+	if err := installDockShimsForGOOS("darwin", binDir, native, false, true); err != nil {
 		t.Fatalf("uninstall: %v", err)
 	}
 	for _, name := range []string{"geminidock", "grun", "gswarm"} {
@@ -79,7 +79,7 @@ func TestDockInstallShimDryRunDoesNotTouchFiles(t *testing.T) {
 	target := filepath.Join(binDir, "geminidock")
 	_ = os.Symlink(legacy, target)
 
-	if err := installDockShimsForGOOS("darwin", binDir, native, legacy, true, false); err != nil {
+	if err := installDockShimsForGOOS("darwin", binDir, native, true, false); err != nil {
 		t.Fatalf("dry-run: %v", err)
 	}
 	info, err := os.Lstat(target)
@@ -91,20 +91,12 @@ func TestDockInstallShimDryRunDoesNotTouchFiles(t *testing.T) {
 func TestDockShimRouting(t *testing.T) {
 	dir := t.TempDir()
 	native := filepath.Join(dir, "agymate")
-	legacy := filepath.Join(dir, "gemini-app-run")
 	if err := os.WriteFile(native, []byte("#!/bin/sh\necho \"native:$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, []byte("#!/bin/sh\necho \"legacy:$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	legacySwarm := filepath.Join(dir, "geminidock_swarm.py")
-	if err := os.WriteFile(legacySwarm, []byte("#!/bin/sh\necho \"legacy:$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	binDir := filepath.Join(dir, "bin")
 	_ = os.MkdirAll(binDir, 0o755)
-	if err := installDockShimsForGOOS("darwin", binDir, native, legacy, false, false); err != nil {
+	if err := installDockShimsForGOOS("darwin", binDir, native, false, false); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	shim := filepath.Join(binDir, "geminidock")
@@ -135,10 +127,10 @@ func TestDockShimRouting(t *testing.T) {
 	if got := run("batch", "--spec", advancedSpec); got != "native:dock batch --spec "+advancedSpec {
 		t.Fatalf("worktree batch routing = %q", got)
 	}
-	if got := run("run", "--dir", ".", "--brief", "b.md", "--tier", "balanced"); got != "native:dock run --dir . --brief b.md --tier balanced" {
+	if got := run("run", "--dir", ".", "--brief", "b.md", "--model", "neon"); got != "native:dock run --dir . --brief b.md --model neon" {
 		t.Fatalf("simple run routing = %q", got)
 	}
-	if got := run("--dir", ".", "--brief", "b.md", "--tier", "balanced"); got != "native:dock run --dir . --brief b.md --tier balanced" {
+	if got := run("--dir", ".", "--brief", "b.md", "--model", "neon"); got != "native:dock run --dir . --brief b.md --model neon" {
 		t.Fatalf("implicit run routing = %q", got)
 	}
 	if got := run("run", "--dir", ".", "--brief", "b.md", "--attach", "x.png"); got != "native:dock run --dir . --brief b.md --attach x.png" {
@@ -204,7 +196,7 @@ func TestDockInstallShimWindowsInstallReinstallAndUninstall(t *testing.T) {
 		}
 	}
 
-	if err := installDockShimsForGOOS("windows", binDir, native, "", false, false); err != nil {
+	if err := installDockShimsForGOOS("windows", binDir, native, false, false); err != nil {
 		t.Fatalf("windows install: %v", err)
 	}
 
@@ -281,7 +273,7 @@ func TestDockInstallShimWindowsInstallReinstallAndUninstall(t *testing.T) {
 	}
 
 	// Reinstall idempotency: must overwrite in place without clobbering -legacy backup or creating timestamped copies.
-	if err := installDockShimsForGOOS("windows", binDir, native, "", false, false); err != nil {
+	if err := installDockShimsForGOOS("windows", binDir, native, false, false); err != nil {
 		t.Fatalf("windows reinstall: %v", err)
 	}
 	entries, err := os.ReadDir(binDir)
@@ -297,7 +289,7 @@ func TestDockInstallShimWindowsInstallReinstallAndUninstall(t *testing.T) {
 	}
 
 	// Uninstall restores original .cmd backups and removes -legacy files.
-	if err := installDockShimsForGOOS("windows", binDir, native, "", false, true); err != nil {
+	if err := installDockShimsForGOOS("windows", binDir, native, false, true); err != nil {
 		t.Fatalf("windows uninstall: %v", err)
 	}
 	for _, name := range []string{"geminidock.cmd", "grun.cmd", "gswarm.cmd"} {
@@ -315,7 +307,7 @@ func TestDockInstallShimWindowsInstallReinstallAndUninstall(t *testing.T) {
 	}
 
 	// Second uninstall on restored non-shim files is a safe no-op.
-	if err := installDockShimsForGOOS("windows", binDir, native, "", false, true); err != nil {
+	if err := installDockShimsForGOOS("windows", binDir, native, false, true); err != nil {
 		t.Fatalf("second windows uninstall: %v", err)
 	}
 	if raw, err := os.ReadFile(filepath.Join(binDir, "geminidock.cmd")); err != nil || string(raw) != origBody {

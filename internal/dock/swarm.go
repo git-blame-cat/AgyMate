@@ -379,7 +379,7 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 		if len(pending) == 0 {
 			continue
 		}
-		spec := BatchSpec{BatchID: fmt.Sprintf("swarm-%s-%d", runID, time.Now().UnixNano()), MaxConcurrent: maxConc, AllowLegacy: true}
+		spec := BatchSpec{BatchID: fmt.Sprintf("swarm-%s-%d", runID, time.Now().UnixNano()), MaxConcurrent: maxConc}
 		for _, id := range pending {
 			t := byID[id]
 			dir := root

@@ -22,8 +22,6 @@ type NightshiftRecipe struct {
 // NightshiftRecipes is the native recipe catalog.
 var NightshiftRecipes = []NightshiftRecipe{
 	{Name: "sidebar-gc", Title: "Sidebar / State GC", Description: "清理原生 Dock 旧任务、batch、日志与超龄侧栏受管会话", Schedule: "每 4 小时"},
-	{Name: "dotbox-audit", Title: "DotBox Tidy Audit", Description: "执行 dotbox tidy 并输出仓库卫生日报", Schedule: "每日 03:30"},
-	{Name: "vault-digest", Title: "Vault Digest", Description: "汇总 voice/feishu/wechat vault 近期变更", Schedule: "每日 07:00"},
 	{Name: "repo-night-review", Title: "Repo Night Review", Description: "跑 git 状态 + Chat 对抗审阅近期提交", Schedule: "每日 02:30"},
 	{Name: "colab-batch", Title: "Colab Batch", Description: "夜间 Colab GPU 批处理（由 agymate colab 提供）", Schedule: "手动/自定义"},
 }
@@ -79,15 +77,6 @@ func (m *Manager) RunNightshift(ctx context.Context, opts NightshiftOptions) (Ni
 			_ = AtomicWriteFile(reportPath, []byte(report), 0o600)
 		}
 		return finishNightshift(res, start, reportPath, string(out), nil)
-	case "dotbox-audit":
-		if opts.DryRun {
-			return finishNightshift(res, start, "", "would run: dotbox tidy", nil)
-		}
-		cmd := exec.CommandContext(ctx, "dotbox", "tidy")
-		out, err := cmd.CombinedOutput()
-		report := "# Nightshift DotBox Audit\n\n```\n" + strings.TrimSpace(string(out)) + "\n```\n"
-		_ = AtomicWriteFile(reportPath, []byte(report), 0o600)
-		return finishNightshift(res, start, reportPath, strings.TrimSpace(string(out)), err)
 	case "repo-night-review":
 		dir := strings.TrimSpace(opts.Dir)
 		if dir == "" {
@@ -114,18 +103,6 @@ func (m *Manager) RunNightshift(ctx context.Context, opts NightshiftOptions) (Ni
 			return finishNightshift(res, start, "", "", fmt.Errorf("%s", chat.Error))
 		}
 		return finishNightshift(res, start, reportPath, "review written", nil)
-	case "vault-digest":
-		home, _ := os.UserHomeDir()
-		vaults := []string{filepath.Join(home, "code", "voice-vault"), filepath.Join(home, "code", "feishu-vault"), filepath.Join(home, "code", "wechat-vault")}
-		if opts.DryRun {
-			return finishNightshift(res, start, "", "would digest "+strings.Join(vaults, ", "), nil)
-		}
-		prompt := "请只读汇总以下 vault 目录的近期新增/变更，生成一份中文晨报（每库 3-5 条，带文件路径）：\n" + strings.Join(vaults, "\n")
-		chat := eng.RunChat(ctx, ChatOptions{Dir: home, BriefText: prompt, OutPath: reportPath, TimeoutMin: 20})
-		if chat.ExitCode != 0 {
-			return finishNightshift(res, start, "", "", fmt.Errorf("%s", chat.Error))
-		}
-		return finishNightshift(res, start, reportPath, "digest written", nil)
 	case "colab-batch":
 		return finishNightshift(res, start, "", "", fmt.Errorf("colab-batch 请使用 agymate colab 命令；原生 nightshift 暂未封装 GPU 批处理"))
 	default:

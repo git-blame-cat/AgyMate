@@ -234,12 +234,12 @@ func runMediaBatch(ctx context.Context, eng *dock.Engine, specPath string, maxCo
 
 func cmdDockResearch() *cobra.Command {
 	var (
-		topicFlags                        []string
-		topicsFile, outDir, dir           string
-		model, tool, notebook, gem        string
-		concurrency                       int
-		timeoutMin                        float64
-		allowLegacy, watch, local, asJSON bool
+		topicFlags                 []string
+		topicsFile, outDir, dir    string
+		model, tool, notebook, gem string
+		concurrency                int
+		timeoutMin                 float64
+		watch, local, asJSON       bool
 	)
 	cmd := &cobra.Command{
 		Use:   "research",
@@ -256,7 +256,7 @@ func cmdDockResearch() *cobra.Command {
 			opts := dock.ResearchOptions{
 				Topics: allTopics, OutDir: outDir, Dir: dir, Concurrency: concurrency,
 				Model: model, Tool: tool, Notebook: notebook, Gem: gem,
-				TimeoutMin: timeoutMin, AllowLegacy: allowLegacy,
+				TimeoutMin: timeoutMin,
 			}
 			spec, items, err := dock.BuildResearchBatch(opts)
 			if err != nil {
@@ -315,7 +315,6 @@ func cmdDockResearch() *cobra.Command {
 	cmd.Flags().StringVar(&notebook, "notebook", "", "Notebook 名称")
 	cmd.Flags().StringVar(&gem, "gem", "", "Gem 名称")
 	cmd.Flags().Float64Var(&timeoutMin, "timeout", 30, "等待/单任务超时（分钟）")
-	cmd.Flags().BoolVar(&allowLegacy, "allow-legacy", false, "即使 legacy Python 任务在跑也启动")
 	cmd.Flags().BoolVar(&watch, "watch", true, "等待完成并写 INDEX.md（--watch=false 可异步）")
 	cmd.Flags().BoolVar(&local, "local", false, "在本进程运行（不经 Hub）")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")

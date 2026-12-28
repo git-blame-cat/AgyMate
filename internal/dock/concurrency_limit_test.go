@@ -104,7 +104,6 @@ func TestBatchSwarmResearchMaxConcurrentClampedTo15(t *testing.T) {
 	batchSpec := BatchSpec{
 		BatchID:       "batch-clamp-test",
 		MaxConcurrent: 32,
-		AllowLegacy:   true,
 		Tasks: []BatchTaskSpec{
 			{Dir: proj, BriefText: "noop"},
 		},

@@ -21,37 +21,35 @@ import (
 func runDockFleetStatus(asJSON bool) error {
 	cfg := loadCfg()
 	mgr := newDockManagerFromConfig(cfg)
-	native := dock.NativeSnapshotToFleet(mgr.Snapshot(context.Background(), false), time.Now())
-	legacy := dock.NewFleetCollector("").Collect(true, 20)
-	merged := dock.MergeFleetSnapshots(native, legacy)
+	snap := dock.NativeSnapshotToFleet(mgr.Snapshot(context.Background(), false), time.Now())
 	if asJSON {
-		printJSON(merged)
+		printJSON(snap)
 		return nil
 	}
-	fmt.Printf("AgyMate Dock · 合并状态（native=%s / legacy=%s）\n", firstStr(merged.NativeStateDir, "-"), firstStr(merged.LegacyStateDir, "-"))
+	fmt.Printf("AgyMate Dock · Fleet 状态（%s）\n", firstStr(snap.StateDir, "-"))
 	fmt.Printf("活跃 %d · 24h 运行 %d · 成功率 %.1f%% · 平均耗时 %.1fs\n",
-		merged.ActiveCount, merged.TotalRuns24h, merged.SuccessRate, merged.AvgLatencySec)
-	if len(merged.ActiveTasks) == 0 {
+		snap.ActiveCount, snap.TotalRuns24h, snap.SuccessRate, snap.AvgLatencySec)
+	if len(snap.ActiveTasks) == 0 {
 		fmt.Println("当前没有活跃任务。")
 	} else {
 		fmt.Println("\n活跃任务：")
-		for _, t := range merged.ActiveTasks {
-			fmt.Printf("  [%s] [%s] %s %s\n", firstStr(t.Source, "native"), t.TaskID, t.Status, t.Dir)
+		for _, t := range snap.ActiveTasks {
+			fmt.Printf("  [%s] %s %s\n", t.TaskID, t.Status, t.Dir)
 		}
 	}
-	if len(merged.RecentTasks) > 0 {
+	if len(snap.RecentTasks) > 0 {
 		fmt.Println("\n最近任务：")
-		for i, t := range merged.RecentTasks {
+		for i, t := range snap.RecentTasks {
 			if i >= 8 {
 				break
 			}
-			fmt.Printf("  [%s] [%s] %s %s\n", firstStr(t.Source, "native"), t.TaskID, t.Status, t.Dir)
+			fmt.Printf("  [%s] %s %s\n", t.TaskID, t.Status, t.Dir)
 		}
 	}
-	if len(merged.ActiveBatches) > 0 {
+	if len(snap.ActiveBatches) > 0 {
 		fmt.Println("\n活跃 batch：")
-		for _, b := range merged.ActiveBatches {
-			fmt.Printf("  [%s] %s · %d/%d 完成 · %d 失败\n", firstStr(b.Source, "native"), b.BatchID, b.Done, b.Total, b.Failed)
+		for _, b := range snap.ActiveBatches {
+			fmt.Printf("  %s · %d/%d 完成 · %d 失败\n", b.BatchID, b.Done, b.Total, b.Failed)
 		}
 	}
 	return nil
@@ -172,7 +170,6 @@ func cmdDockBatch() *cobra.Command {
 		watch         bool
 		local         bool
 		asJSON        bool
-		allowLegacy   bool
 		timeout       time.Duration
 	)
 	cmd := &cobra.Command{
@@ -189,9 +186,6 @@ func cmdDockBatch() *cobra.Command {
 			}
 			if maxConcurrent > 0 {
 				spec.MaxConcurrent = maxConcurrent
-			}
-			if allowLegacy {
-				spec.AllowLegacy = true
 			}
 			resolveBatchBriefPaths(&spec, baseDir)
 
@@ -249,7 +243,6 @@ func cmdDockBatch() *cobra.Command {
 	cmd.Flags().BoolVar(&watch, "watch", false, "启动后阻塞等待整批任务结束")
 	cmd.Flags().BoolVar(&local, "local", false, "在本进程运行（不经过 Hub；进程退出会中断调度）")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
-	cmd.Flags().BoolVar(&allowLegacy, "allow-legacy", false, "即使仍有 Python 任务运行也启动原生 batch（可能与会话池冲突）")
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "watch 超时时间")
 	return cmd
 }
@@ -459,54 +452,6 @@ func cmdDockBatches() *cobra.Command {
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", 20, "返回条数上限")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
-	return cmd
-}
-
-func cmdDockMigrateLegacy() *cobra.Command {
-	var (
-		from   string
-		dryRun bool
-		force  bool
-		asJSON bool
-	)
-	cmd := &cobra.Command{
-		Use:   "migrate-legacy",
-		Short: "把 GeminiDock Python 状态（pool/ledger/历史任务/batch）迁移到原生持久目录",
-		RunE: func(_ *cobra.Command, _ []string) error {
-			cfg := loadCfg()
-			mgr := newDockManagerFromConfig(cfg)
-			report, err := mgr.MigrateLegacyState(from, dryRun, force)
-			if err != nil {
-				return err
-			}
-			if asJSON {
-				printJSON(report)
-				return nil
-			}
-			fmt.Printf("legacy → native 迁移：%s → %s\n", report.Source, report.Dest)
-			if report.ActiveTasks > 0 {
-				fmt.Printf("⚠️  仍有 %d 个 Python 活跃任务（%s）\n", report.ActiveTasks, boolWord(force, "已强制", "已跳过活跃任务"))
-			}
-			fmt.Printf("已复制 %d 项：\n", len(report.Copied))
-			for _, item := range report.Copied {
-				fmt.Printf("  + %s\n", item)
-			}
-			if len(report.Skipped) > 0 {
-				fmt.Printf("跳过 %d 项：\n", len(report.Skipped))
-				for _, item := range report.Skipped {
-					fmt.Printf("  - %s\n", item)
-				}
-			}
-			if dryRun {
-				fmt.Println("（dry-run：未写入任何文件）")
-			}
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&from, "from", "", "GeminiDock 状态目录（默认自动探测 /tmp/gemini-app-run-state 等）")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只预览复制计划")
-	cmd.Flags().BoolVar(&force, "force", false, "即使仍有活跃 Python 任务也强制复制历史文件")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
 	return cmd
 }

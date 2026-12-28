@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/realchendahuang/AgyMate/internal/dock"
 	"github.com/realchendahuang/AgyMate/internal/updater"
 )
 
@@ -88,16 +87,8 @@ func TestUpdateAgyCommandFlagsAndDispatch(t *testing.T) {
 }
 
 func TestFleetCommandDispatch(t *testing.T) {
-	origCol := newFleetCollectorFn
-	t.Cleanup(func() {
-		newFleetCollectorFn = origCol
-	})
-
 	stateDir := t.TempDir()
 	t.Setenv("AGYMATE_DOCK_STATE_DIR", stateDir)
-	newFleetCollectorFn = func() *dock.FleetCollector {
-		return dock.NewFleetCollector(stateDir)
-	}
 
 	// 1. fleet status
 	root := buildRootCmd()

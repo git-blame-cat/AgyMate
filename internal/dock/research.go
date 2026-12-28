@@ -29,7 +29,6 @@ type ResearchOptions struct {
 	Notebook    string
 	Gem         string
 	TimeoutMin  float64
-	AllowLegacy bool
 }
 
 // ResearchItem tracks one topic's task and report.
@@ -154,7 +153,6 @@ func BuildResearchBatch(opts ResearchOptions) (BatchSpec, []ResearchItem, error)
 		BatchID:       "research-" + time.Now().Format("20060102-150405"),
 		OutDir:        outDir,
 		MaxConcurrent: concurrency,
-		AllowLegacy:   opts.AllowLegacy,
 	}
 	items := make([]ResearchItem, 0, len(topics))
 	for i, topic := range topics {

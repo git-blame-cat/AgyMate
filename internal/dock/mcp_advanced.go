@@ -175,8 +175,7 @@ func (s *MCPServer) callAdvancedTool(ctx context.Context, name string, args map[
 		opts := ResearchOptions{
 			Topics: mcpStrings(args, "topics"), OutDir: mcpStr(args, "out_dir"),
 			Dir: mcpStr(args, "dir"), Concurrency: int(mcpFloat(args, "concurrency", 4)),
-			TimeoutMin:  mcpFloat(args, "timeout_min", 30),
-			AllowLegacy: true,
+			TimeoutMin: mcpFloat(args, "timeout_min", 30),
 		}
 		started, err := s.manager.StartResearch(ctx, opts)
 		if err != nil {

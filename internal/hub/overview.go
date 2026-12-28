@@ -161,14 +161,9 @@ func (s *Server) BuildOverview() OverviewPayload {
 	}
 	var fleetSnapPtr *dock.FleetSnapshot
 	if s.fleetCollector != nil {
-		legacy := s.fleetCollector.Collect(false, 10)
-		native := dock.FleetSnapshot{}
-		if dockSnapPtr != nil {
-			native = dock.NativeSnapshotToFleet(*dockSnapPtr, now)
-		}
-		merged := dock.MergeFleetSnapshots(native, legacy)
-		if merged.Available {
-			fleetSnapPtr = &merged
+		fs := s.fleetCollector.Collect(false, 10)
+		if fs.Available {
+			fleetSnapPtr = &fs
 		}
 	}
 

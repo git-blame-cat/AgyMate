@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/realchendahuang/AgyMate/internal/config"
 	"github.com/realchendahuang/AgyMate/internal/dock"
@@ -72,9 +71,6 @@ func (s *Server) handleDockGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGeminiDockFleet(w http.ResponseWriter, r *http.Request) {
-	if s.fleetCollector == nil {
-		s.fleetCollector = dock.NewFleetCollector("")
-	}
 	refresh := r.URL.Query().Get("refresh") == "1"
 	limit := 15
 	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
@@ -82,9 +78,7 @@ func (s *Server) handleGeminiDockFleet(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	legacy := s.fleetCollector.Collect(refresh, limit)
-	native := dock.NativeSnapshotToFleet(s.dockMgr.Snapshot(r.Context(), false), time.Now())
-	snap := dock.MergeFleetSnapshots(native, legacy)
+	snap := s.fleetCollector.Collect(refresh, limit)
 	if refresh && s.hasValidAuthToken(r) {
 		s.broadcast("dock")
 	}

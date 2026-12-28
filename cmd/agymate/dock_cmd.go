@@ -67,7 +67,6 @@ func cmdDock() *cobra.Command {
 		cmdDockInstallShellMCP(),
 		cmdDockPrintMCPConfig(),
 		cmdDockInstallShim(),
-		cmdDockMigrateLegacy(),
 		cmdDockChat(),
 		cmdDockMedia(),
 		cmdDockResearch(),
@@ -82,38 +81,33 @@ func cmdDock() *cobra.Command {
 
 func cmdDockRun() *cobra.Command {
 	var (
-		dir              string
-		briefPath        string
-		briefText        string
-		prompt           string
-		outPath          string
-		outDir           string
-		convID           string
-		convTitle        string
-		appTag           string
-		line             string
-		steerFile        string
-		qualityGate      bool
-		timeoutMin       float64
-		pollSec          float64
-		allowFolderMenu  bool
-		allowOpenPanel   bool
-		compatTier       string
-		compatProfile    string
-		backend          string
-		model            string
-		mode             string
-		tool             string
-		notebook         string
-		gem              string
-		attachments      []string
-		chatMode         bool
-		newConv          bool
-		asJSON           bool
-		compact          bool
-		reuseConv        bool
-		compatLockNeon   bool
-		compatNoFallback bool
+		dir             string
+		briefPath       string
+		briefText       string
+		prompt          string
+		outPath         string
+		outDir          string
+		convID          string
+		convTitle       string
+		appTag          string
+		line            string
+		steerFile       string
+		qualityGate     bool
+		timeoutMin      float64
+		pollSec         float64
+		allowFolderMenu bool
+		allowOpenPanel  bool
+		compatProfile   string
+		backend         string
+		model           string
+		mode            string
+		tool            string
+		notebook        string
+		gem             string
+		attachments     []string
+		chatMode        bool
+		newConv         bool
+		asJSON          bool
 	)
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -128,15 +122,10 @@ func cmdDockRun() *cobra.Command {
 					timeoutMin = dock.DefaultTimeoutMin
 				}
 			}
-			if compatTier != "" || compatLockNeon || compatNoFallback {
-				fmt.Fprintln(os.Stderr, "提示：--tier/--lock-neon/--no-fallback 仅记录；模型选择请用 --model。")
-			}
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
 			mode = strings.ToLower(strings.TrimSpace(mode))
-			_ = compact
-			_ = reuseConv
 			if chatMode || mode == "chat" {
 				res := eng.RunChat(ctx, dock.ChatOptions{
 					Dir: dir, BriefPath: briefPath, BriefText: firstStr(briefText, prompt), OutPath: outPath,
@@ -203,7 +192,6 @@ func cmdDockRun() *cobra.Command {
 				PollSec:         pollSec,
 				AllowFolderMenu: allowFolderMenu,
 				AllowOpenPanel:  allowOpenPanel,
-				RequestedTier:   compatTier,
 				Backend:         backend,
 				Profile:         compatProfile,
 				Mode:            mode,
@@ -247,7 +235,6 @@ func cmdDockRun() *cobra.Command {
 	cmd.Flags().Float64Var(&pollSec, "poll", dock.DefaultPollSec, "轮询 result.md 间隔秒数")
 	cmd.Flags().BoolVar(&allowFolderMenu, "allow-folder-menu", false, "无空闲槽位时允许短暂弹文件夹菜单建槽")
 	cmd.Flags().BoolVar(&allowOpenPanel, "allow-open-panel", false, "未连目录时允许回退系统文件选择框")
-	cmd.Flags().StringVar(&compatTier, "tier", "", "兼容 GeminiDock：请求档位（记录，不自动切换）")
 	cmd.Flags().StringVar(&compatProfile, "profile", "", "能力 Profile（code|research|ops|colab|creative|cloud-vm，控制工具路由与引导）")
 	cmd.Flags().StringVar(&backend, "backend", "", "执行后端（auto|gemini-app|windows-uia|gemini-cli|claude|codex|api）")
 	cmd.Flags().StringVar(&model, "model", "", "模型名（透传 helper --model）")
@@ -259,10 +246,6 @@ func cmdDockRun() *cobra.Command {
 	cmd.Flags().BoolVar(&chatMode, "chat", false, "轻量对话模式（等价于 --mode chat）")
 	cmd.Flags().BoolVar(&newConv, "new-conv", false, "强制新建对话")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
-	cmd.Flags().BoolVar(&compact, "compact", false, "紧凑输出（兼容 GeminiDock，当前忽略）")
-	cmd.Flags().BoolVar(&reuseConv, "reuse-conv", false, "兼容 GeminiDock：优先复用会话池（当前默认行为）")
-	cmd.Flags().BoolVar(&compatLockNeon, "lock-neon", false, "兼容 GeminiDock：锁定 Neon（记录）")
-	cmd.Flags().BoolVar(&compatNoFallback, "no-fallback", false, "兼容 GeminiDock：禁用降级（记录）")
 	return cmd
 }
 
@@ -417,9 +400,8 @@ func cmdDockStatus() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&showAll, "all", false, "显示全部历史任务记录")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 格式输出")
-	cmd.Flags().BoolVar(&fleetMode, "fleet", false, "合并显示原生与遗留 GeminiDock 任务（迁移期）")
-	cmd.Flags().Int("hours", 24, "兼容 GeminiDock fleet-status：时间窗口（当前固定 24h/7d）")
-	cmd.Flags().Bool("live", false, "兼容 GeminiDock fleet-status：持续刷新（当前忽略）")
+	cmd.Flags().BoolVar(&fleetMode, "fleet", false, "以 Fleet 遥测格式显示原生 Dock 任务与统计")
+	cmd.Flags().Int("hours", 24, "时间窗口（当前固定 24h/7d）")
 	return cmd
 }
 

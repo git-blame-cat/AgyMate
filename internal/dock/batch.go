@@ -53,7 +53,6 @@ type BatchSpec struct {
 	BatchID       string          `json:"batch_id,omitempty"`
 	OutDir        string          `json:"out_dir,omitempty"`
 	MaxConcurrent int             `json:"max_concurrent,omitempty"`
-	AllowLegacy   bool            `json:"allow_legacy,omitempty"`
 	Tasks         []BatchTaskSpec `json:"tasks"`
 }
 
@@ -158,12 +157,6 @@ func (m *Manager) StartBatch(ctx context.Context, spec BatchSpec) (BatchManifest
 	}
 	if len(spec.Tasks) == 0 {
 		return BatchManifest{}, fmt.Errorf("batch 任务列表不能为空")
-	}
-	if !spec.AllowLegacy {
-		legacy := NewFleetCollector("").Collect(true, 5)
-		if legacy.ActiveCount > 0 {
-			return BatchManifest{}, fmt.Errorf("检测到 %d 个遗留 Python 任务仍在运行；等它们结束，或显式传 allow_legacy/--allow-legacy 后再启动原生 batch", legacy.ActiveCount)
-		}
 	}
 	maxConcurrent := ClampMaxConcurrent(spec.MaxConcurrent, DefaultBatchMaxConcurrent)
 
