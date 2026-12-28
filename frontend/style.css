@@ -293,6 +293,9 @@ button {
 }
 button:disabled { cursor: not-allowed; opacity: var(--tone-opacity-disabled); }
 .tone-focus:focus-visible,
+.opt:focus-visible,
+.mnav-btn:focus-visible,
+.text:focus-visible,
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
@@ -301,7 +304,7 @@ textarea:focus-visible,
 summary:focus-visible,
 [tabindex]:focus-visible {
   outline: none;
-  box-shadow: var(--tone-shadow-focus);
+  box-shadow: 0 0 0 2px var(--tone-bg), 0 0 0 4px var(--tone-ring);
 }
 
 input,
@@ -367,6 +370,10 @@ textarea {
 @keyframes tone-pane-in {
   from { opacity: 0; transform: translate3d(0, 4px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes tone-view-enter {
+  from { opacity: 0.92; }
+  to { opacity: 1; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes flash {
@@ -539,7 +546,8 @@ textarea {
   overflow: visible;
 }
 #main-nav .thumb { display: none; }
-#sidebar .opt {
+#sidebar .opt,
+#nav-more .opt {
   width: 100%;
   height: var(--tone-control-h-sm);
   padding: 0 10px;
@@ -553,10 +561,9 @@ textarea {
   color: var(--tone-ink-secondary);
   background: transparent;
   transition:
-    background-color var(--tone-dur-press-in) var(--tone-ease-out),
-    border-color var(--tone-dur-press-in) var(--tone-ease-out),
-    color var(--tone-dur-press-in) var(--tone-ease-out),
-    box-shadow var(--tone-dur-press-in) var(--tone-ease-out);
+    background-color var(--tone-dur-control) var(--tone-ease-out),
+    border-color var(--tone-dur-control) var(--tone-ease-out),
+    color var(--tone-dur-control) var(--tone-ease-out);
 }
 #sidebar .opt svg {
   width: 15px;
@@ -885,6 +892,9 @@ html.desktop-panel .icon.panel-expand-btn { display: inline-flex; }
   flex-direction: column;
   gap: var(--tone-gap-section);
   min-width: 0;
+}
+.view-panel:not([hidden]) {
+  animation: tone-view-enter 140ms var(--tone-ease-out);
 }
 
 .page-header {
@@ -3330,6 +3340,9 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
  * ========================================================================== */
 @media (prefers-reduced-motion: reduce) {
   .sidebar,
+  #sidebar .opt,
+  #nav-more .opt,
+  .mnav-btn,
   .segs .thumb,
   .switch,
   .switch i,
@@ -3349,6 +3362,10 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
   .sidebar-create-btn {
     transition-duration: 120ms !important;
     animation-duration: 120ms !important;
+  }
+  .view-panel:not([hidden]) {
+    animation-duration: 0ms !important;
+    animation: none !important;
   }
   /* TONE-MOT-004：减弱动效下彻底禁止旋转与空间位移过渡，仅保留瞬切或透明度渐变 */
   .nav-more-chev,
@@ -3406,6 +3423,9 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
 }
 
 [data-tone-motion="instant"] .sidebar,
+[data-tone-motion="instant"] #sidebar .opt,
+[data-tone-motion="instant"] #nav-more .opt,
+[data-tone-motion="instant"] .mnav-btn,
 [data-tone-motion="instant"] .segs .thumb,
 [data-tone-motion="instant"] .switch,
 [data-tone-motion="instant"] .switch i,
@@ -3423,6 +3443,10 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
 [data-tone-motion="instant"] .sidebar-create-btn {
   transition-duration: 0ms !important;
   animation-duration: 0ms !important;
+}
+[data-tone-motion="instant"] .view-panel:not([hidden]) {
+  animation-duration: 0ms !important;
+  animation: none !important;
 }
 
 /* ==========================================================================
@@ -3458,6 +3482,15 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
   .dock-alert {
     flex-direction: column;
     align-items: stretch;
+  }
+  .dock-radar-card .acts,
+  .dock-radar-card .dock-radar-acts {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    align-self: flex-start;
+    width: auto;
+    gap: 6px;
   }
   .dock-cp-toolbar-left,
   .dock-cp-toolbar-right,
@@ -3513,10 +3546,9 @@ html.sidecar-mode .ring-pct { font-size: var(--tone-text-xs); }
   white-space: nowrap;
   flex: none;
   transition:
-    background-color var(--tone-dur-instant) var(--tone-ease-out),
-    border-color var(--tone-dur-instant) var(--tone-ease-out),
-    color var(--tone-dur-instant) var(--tone-ease-out),
-    box-shadow var(--tone-dur-instant) var(--tone-ease-out);
+    background-color var(--tone-dur-control) var(--tone-ease-out),
+    border-color var(--tone-dur-control) var(--tone-ease-out),
+    color var(--tone-dur-control) var(--tone-ease-out);
 }
 @media (hover: hover) and (pointer: fine) {
   .mnav-btn:hover:not(.on) { background: var(--tone-bg-hover); color: var(--tone-ink); }
@@ -3786,6 +3818,13 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
   font-size: var(--tone-text-xs);
   color: var(--tone-ink-muted);
   font-variant-numeric: tabular-nums;
+}
+.dock-radar-card .acts,
+.dock-radar-card .dock-radar-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }
 .dock-pre {
   margin-top: 8px;
@@ -4539,8 +4578,23 @@ html.desktop-panel .mobile-nav-bar .mnav-btn {
   -webkit-backdrop-filter: none;
 }
 
+:is(.dark, [data-theme="dark"], [data-tone-mode="dark"]) #sidebar .opt.on:focus-visible,
+:is(.dark, [data-theme="dark"], [data-tone-mode="dark"]) .mnav-btn.on:focus-visible,
+#sidebar .opt:focus-visible,
+#nav-more .opt:focus-visible,
+.opt:focus-visible,
+.mnav-btn:focus-visible,
+.text:focus-visible,
+button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--tone-bg), 0 0 0 4px var(--tone-ring);
+}
+
 @media (forced-colors: active) {
   .tone-focus:focus-visible,
+  .opt:focus-visible,
+  .mnav-btn:focus-visible,
+  .text:focus-visible,
   button:focus-visible,
   a:focus-visible,
   input:focus-visible,
