@@ -6,14 +6,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	_ "embed"
+	"embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,8 +23,40 @@ import (
 	"time"
 )
 
-//go:embed ax_helper.swift
-var embeddedAXHelperSwift []byte
+//go:embed axhelper/*.swift
+var embeddedAXHelperFS embed.FS
+
+type embeddedSwiftSource struct {
+	name string
+	data []byte
+}
+
+func readEmbeddedAXHelperSources() ([]embeddedSwiftSource, error) {
+	entries, err := fs.ReadDir(embeddedAXHelperFS, "axhelper")
+	if err != nil {
+		return nil, fmt.Errorf("读取内置 axhelper 源码目录失败：%w", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".swift") {
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return nil, errors.New("内置 axhelper 源码目录为空")
+	}
+	sources := make([]embeddedSwiftSource, 0, len(names))
+	for _, name := range names {
+		data, err := fs.ReadFile(embeddedAXHelperFS, "axhelper/"+name)
+		if err != nil {
+			return nil, fmt.Errorf("读取内置 Swift 源码 %s 失败：%w", name, err)
+		}
+		sources = append(sources, embeddedSwiftSource{name: name, data: data})
+	}
+	return sources, nil
+}
 
 type verifiedHelperCache struct {
 	path    string
@@ -90,8 +124,18 @@ func invalidateGeminiPIDCache() {
 }
 
 func init() {
-	sum := sha256.Sum256(embeddedAXHelperSwift)
-	embeddedHelperSum = hex.EncodeToString(sum[:])
+	sources, err := readEmbeddedAXHelperSources()
+	if err != nil {
+		panic(err)
+	}
+	h := sha256.New()
+	for _, src := range sources {
+		h.Write([]byte(src.name))
+		h.Write([]byte{0})
+		h.Write(src.data)
+		h.Write([]byte{0})
+	}
+	embeddedHelperSum = hex.EncodeToString(h.Sum(nil))
 }
 
 // ProbePlatform reports macOS 15+ Apple Silicon compatibility, Gemini.app install/run state,
@@ -278,7 +322,7 @@ func helperIsQuarantined(binPath string) bool {
 }
 
 // EnsureHelperBinary guarantees a fresh, architecture-matched, non-quarantined native Swift
-// accessibility helper compiled directly from the embedded ax_helper.swift source.
+// accessibility helper compiled directly from the embedded axhelper/*.swift sources.
 func (e *Engine) EnsureHelperBinary() (string, error) {
 	if override := strings.TrimSpace(e.cfg.HelperBin); override != "" {
 		return override, nil
@@ -338,18 +382,23 @@ func (e *Engine) EnsureHelperBinary() (string, error) {
 	cleanupStaleHelperTempFiles(dir)
 
 	e.logf("正在为 %s 编译内置 macOS 辅助功能助手 gemini-ax-helper ...", runtime.GOARCH)
-	tmpSrc, err := os.CreateTemp(dir, ".ax_helper.*.swift")
+	sources, err := readEmbeddedAXHelperSources()
 	if err != nil {
-		return "", fmt.Errorf("创建临时 Swift 源码文件失败：%w", err)
-	}
-	tmpSrcPath := tmpSrc.Name()
-	defer os.Remove(tmpSrcPath)
-	if _, err := tmpSrc.Write(embeddedAXHelperSwift); err != nil {
-		_ = tmpSrc.Close()
-		return "", fmt.Errorf("写入临时 Swift 源码失败：%w", err)
-	}
-	if err := tmpSrc.Close(); err != nil {
 		return "", err
+	}
+	tmpSrcDir, err := os.MkdirTemp(dir, ".ax_helper_src.*")
+	if err != nil {
+		return "", fmt.Errorf("创建临时 Swift 源码目录失败：%w", err)
+	}
+	defer os.RemoveAll(tmpSrcDir)
+
+	srcPaths := make([]string, 0, len(sources))
+	for _, src := range sources {
+		dstPath := filepath.Join(tmpSrcDir, src.name)
+		if err := os.WriteFile(dstPath, src.data, 0o600); err != nil {
+			return "", fmt.Errorf("写入临时 Swift 源码 %s 失败：%w", src.name, err)
+		}
+		srcPaths = append(srcPaths, dstPath)
 	}
 
 	tmpBinPath := filepath.Join(dir, fmt.Sprintf(".gemini-ax-helper.tmp.%d.%d", os.Getpid(), time.Now().UnixNano()))
@@ -357,15 +406,11 @@ func (e *Engine) EnsureHelperBinary() (string, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(
-		ctx,
-		swiftc,
-		"-O",
-		"-framework", "Cocoa",
-		"-framework", "ApplicationServices",
-		tmpSrcPath,
-		"-o", tmpBinPath,
-	)
+	swiftcArgs := make([]string, 0, 7+len(srcPaths))
+	swiftcArgs = append(swiftcArgs, "-O", "-framework", "Cocoa", "-framework", "ApplicationServices")
+	swiftcArgs = append(swiftcArgs, srcPaths...)
+	swiftcArgs = append(swiftcArgs, "-o", tmpBinPath)
+	cmd := exec.CommandContext(ctx, swiftc, swiftcArgs...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -421,14 +466,21 @@ func cleanupStaleHelperTempFiles(dir string) {
 	cutoff := time.Now().Add(-5 * time.Minute)
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, ".ax_helper.") && !strings.HasPrefix(name, ".gemini-ax-helper.tmp.") {
+		isSrcDir := strings.HasPrefix(name, ".ax_helper_src.")
+		isTmpFile := strings.HasPrefix(name, ".ax_helper.") || strings.HasPrefix(name, ".gemini-ax-helper.tmp.")
+		if !isSrcDir && !isTmpFile {
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil || info.IsDir() {
+		if err != nil {
 			continue
 		}
-		if info.ModTime().Before(cutoff) {
+		if !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if isSrcDir && info.IsDir() {
+			_ = os.RemoveAll(filepath.Join(dir, name))
+		} else if isTmpFile && !info.IsDir() {
 			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}
