@@ -4,6 +4,17 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-28
+
+### 修复
+- **彻底修复前端模块化后的跨 IIFE 作用域缺陷**：统一通过 `window.__agymate`（`NS`）共享 `syncDockNavBadge` 与 `telReqSeq`，并修复全量静态扫描发现的 `workbench.js` 漏解构 `shellQuote` 与 `app.js` 误调 `openColabLoginPicker`（实为 `openColabBindPop`），新增跨模块加载顺序与作用域回归测试 `TestFrontendCrossIIFEScopeAndLoadOrder`。
+- **修复 Tone UI `TONE-MOT-004` 无障碍降级动效违规**：在 `prefers-reduced-motion: reduce` 模式下彻底禁用 `.nav-more-chev`、`.status.lift` 及相关交互控件的空间 `transform`/旋转过渡，仅保留瞬切或纯透明度淡入。
+
+### 优化
+- **`GET /api/overview` 响应负载大幅瘦身（~175 KB → ~25 KB）**：在 `BuildOverview()` 中对概览内嵌的 `dock` 与 `geminiDockFleet` 快照剥离大体积 `recentTasks`、`pool.slots` 与运行中任务 `prompt` 正文，完整明细继续由 `/api/dock` 与 `/api/geminidock/fleet` 按需提供。
+- **合并重复 Dock 体检项并清理历史文案**：将 macOS 上重复的 `gemini_dock` 与 `geminidock-fusion` 检查项统一融合为一条 `AgyMate Dock 子代理与 Guardian`，并清除残留的 `legacy 状态目录` 字样。
+- **优化 Dock 槽位池保留窗口与陈旧槽位自动回收**：将默认槽位保留期由 2 小时收敛至 15 分钟（仍支持 `GEMINI_APP_RUN_RESERVE_SEC` 覆盖），新增单挂载目录 `MaxReservedPerMount = 8` 上限并在 `PruneIdlePoolEntries` 中自动释放超限陈旧 `reserved` 槽位。
+
 ## [0.15.0] - 2026-12-28
 
 ### 新增
