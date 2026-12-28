@@ -11,8 +11,8 @@ description: 把代码、多模态分析、深度调研、全媒体生成、云�
 
 1. **本机已就绪事实（免重复预检）**：
    - `/Users/zhangzhengwei/code` 已挂载，该目录下所有仓库直接派单，**无需**每次先跑 `resolve-mount`；
-   - `gemini-shell-mcp` 已绑定（`read_files` / `edit_file` / `rg_search` / `host_exec` / `read_log` 零弹窗直通）；
-   - 本机 `~/.gemini/GEMINI.md` 全局工程规范会由 `grun` 自动注入任务书，主控派单时**无需**重复粘贴全局规则；
+   - `gemini-shell-mcp` 已绑定（`read_files` / `edit_file` / `rg_search` / `host_exec` / `read_log` + `mcp_describe` / `mcp_call` 统一中转全部 Antigravity MCP）；
+   - 本机 `~/.gemini/GEMINI.md` 全局规则、全部个人 Skills 渐进索引与全部 Antigravity MCP 工具清单会由 `grun` 自动注入任务书，主控派单时**无需**重复粘贴全局规则、Skill 或 MCP 清单；
    - **Task 模式**可选模型仅有 `Neon`（主力推理）和 `Helium`（高速执行）；**Chat 模式**可选 `Neon High` / `Neon` / `Helium High` 等。
 2. **2 步直发，禁无效预检**：
    - 读完本文件后直接 1 条 `run_command` 派发；**禁止**常规派单前跑 `check` / `resolve-mount` / `list-models` / `--help`；
@@ -75,6 +75,6 @@ git fetch upstream && git merge upstream/main
 make install-dock
 ```
 
-- 合并冲突时保留本地源码修复（默认自动建槽兜底、自动注入 `~/.gemini/GEMINI.md` 全局规则、保留普通后台窗口不强行 `hide_gemini`、`withBackgroundFolderMenu` 与 `rename-conv` 隐藏态自愈、英文 `"Choose model"` 后缀解析、`batch --watch` 无 Hub 自动回退本地）以及本 Skill 的极速派活规范；确认无误后推送 `git push origin main`。
+- 合并冲突时保留本地源码修复（默认自动建槽兜底、自动注入 `~/.gemini/GEMINI.md` + Skills/MCP 索引、`shell-mcp` 内置 `mcp_describe`/`mcp_call` 懒加载中转、保留普通后台窗口不强行 `hide_gemini`、`withBackgroundFolderMenu` 与 `rename-conv` 隐藏态自愈、英文 `"Choose model"` 后缀解析、`batch --watch` 无 Hub 自动回退本地）以及本 Skill 的极速派活规范；确认无误后推送 `git push origin main`。
 - 本 Skill 通过软链直接挂载至 `~/.gemini/config/skills/gemini-app`，无需手动复制。
 - 若重编 `gemini-ax-helper` 后 `agymate dock check` 报退出码 `10`，提示用户在「系统设置 → 隐私与安全性 → 辅助功能」先点 `-` 移除 `gemini-ax-helper` 再点 `+` 重新添加。

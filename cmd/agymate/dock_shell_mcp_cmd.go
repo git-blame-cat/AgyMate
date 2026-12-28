@@ -77,7 +77,7 @@ func cmdDockInstallShellMCP() *cobra.Command {
 				if err := smokeTestShellMCPWrapper(outPath); err != nil {
 					return fmt.Errorf("握手自检失败：%w（可检查 %s 是否可执行，或重试：agymate dock install-shell-mcp --native-bin \"$(which agymate)\"）", err, nativeBin)
 				}
-				fmt.Println("✓ 握手自检通过：host_exec / read_log / read_files / edit_file / rg_search 均已就绪。")
+				fmt.Println("✓ 握手自检通过：host_exec / read_log / read_files / edit_file / rg_search / mcp_describe / mcp_call 均已就绪。")
 			}
 			if det, ok := dock.DetectRegisteredLocalShellMCP(); ok {
 				fmt.Printf("✓ 检测到 Gemini.app 已注册本地 MCP：%s（工具：%s），无需重复绑定。\n", det.ServerName, det.ToolName)
@@ -130,7 +130,7 @@ func smokeTestShellMCPWrapper(wrapperPath string) error {
 	for _, t := range listResp.Result.Tools {
 		seen[t.Name] = true
 	}
-	for _, want := range []string{"host_exec", "read_log", "read_files", "edit_file", "rg_search"} {
+	for _, want := range []string{"host_exec", "read_log", "read_files", "edit_file", "rg_search", "mcp_describe", "mcp_call"} {
 		if !seen[want] {
 			return fmt.Errorf("缺少必需工具：%s", want)
 		}

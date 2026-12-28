@@ -58,6 +58,7 @@ type ShellMCPServer struct {
 	metricsPath string
 	logSeq      atomic.Int64
 	metricsMu   sync.Mutex
+	bridge      *mcpBridgeHub
 }
 
 // NewShellMCPServer creates a ShellMCPServer configured from standard environment variables.
@@ -65,6 +66,7 @@ func NewShellMCPServer() *ShellMCPServer {
 	s := &ShellMCPServer{
 		logRoot:     resolveShellMCPLogRoot(),
 		metricsPath: resolveShellMCPMetricsPath(),
+		bridge:      newMCPBridgeHub(),
 	}
 	s.pruneOldLogs()
 	return s
@@ -112,6 +114,7 @@ func (s *ShellMCPServer) ServeStream(ctx context.Context, r io.Reader, w io.Writ
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	defer s.bridge.Close()
 	reader := bufio.NewReaderSize(r, 1024*1024)
 	var writeMu sync.Mutex
 	writeResp := func(resp mcpResponse) error {
@@ -264,6 +267,10 @@ func (s *ShellMCPServer) dispatchTool(ctx context.Context, name string, args map
 		return "edit_file", s.handleEditFile(args), false
 	case "rg_search":
 		return "rg_search", s.handleRgSearch(ctx, args), false
+	case "mcp_describe":
+		return "mcp_describe", s.handleMCPDescribe(ctx, args), false
+	case "mcp_call":
+		return "mcp_call", s.handleMCPCall(ctx, args), false
 	case "read_process_output", "interact_with_process", "force_terminate":
 		return "host_exec", shellMCPOutcome{
 			Text: fmt.Sprintf("提示：底层已无缝升级为原生同步终端 MCP，host_exec/start_process 会直接返回完整或智能截断输出并在超时后自动清理进程组，无需再调用 %s。", name),
@@ -1188,6 +1195,48 @@ func shellMCPToolsList() []map[string]any {
 				"readOnlyHint":    true,
 				"destructiveHint": false,
 				"openWorldHint":   false,
+			},
+		},
+		{
+			"name":        "mcp_describe",
+			"description": "懒加载查看本机 Antigravity 配置的外部 MCP 服务清单、使用说明（instructions.md）及指定工具的参数 Schema；调用 mcp_call 前先用此工具查清参数。",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"server": map[string]any{"type": "string", "description": "MCP 服务名（如 yuque_multi、dbx、devops、isp、palmpay-apollo、yapi_auto_mcp、chrome-devtools）；留空或 '*' 列出全部服务"},
+					"tool":   map[string]any{"type": "string", "description": "可选：查看单个工具的完整 JSON Schema"},
+					"tools": map[string]any{
+						"type":        "array",
+						"description": "可选：一次批量查看多个工具的完整 JSON Schema",
+						"items":       map[string]any{"type": "string"},
+					},
+				},
+			},
+			"annotations": map[string]any{
+				"title":           "Describe Antigravity MCP Tools",
+				"readOnlyHint":    true,
+				"destructiveHint": false,
+				"openWorldHint":   false,
+			},
+		},
+		{
+			"name":        "mcp_call",
+			"description": "通过统一中转直接调用本机 Antigravity 已配置的任意 stdio/HTTP MCP 工具（自动复用连接与鉴权，超长结果自动落盘可用 read_log 读取）。",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"server":      map[string]any{"type": "string", "description": "MCP 服务名（与 ~/.gemini/config/mcp_config.json 一致）"},
+					"tool":        map[string]any{"type": "string", "description": "要调用的工具名"},
+					"arguments":   map[string]any{"type": "object", "description": "工具参数对象（按 mcp_describe 返回的 Schema 填写）"},
+					"timeout_sec": map[string]any{"type": "integer", "description": "可选：调用超时秒数（默认 60，范围 5-300）"},
+				},
+				"required": []string{"server", "tool"},
+			},
+			"annotations": map[string]any{
+				"title":           "Call Antigravity MCP Tool",
+				"readOnlyHint":    false,
+				"destructiveHint": true,
+				"openWorldHint":   true,
 			},
 		},
 	}

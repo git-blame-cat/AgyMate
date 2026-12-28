@@ -352,6 +352,18 @@ func EnrichBriefWithRouting(briefPath, profile string) error {
 			}
 		}
 	}
+	// 自动动态注入个人 Skills 渐进披露索引（允许外援按需 read_files 读取对应 SKILL.md）
+	if !strings.Contains(orig, "<!-- geminidock:skills-index -->") {
+		if block := buildSkillsIndexBlock(); block != "" {
+			additions = append(additions, block)
+		}
+	}
+	// 自动动态注入 Antigravity MCP 懒加载工具目录（经 gemini-shell-mcp:mcp_describe / mcp_call 统一中转）
+	if prof != "cloud-vm" && LocalMCPBridgeAvailable() && !strings.Contains(orig, "<!-- geminidock:mcp-index -->") {
+		if block := buildMCPIndexBlock(); block != "" {
+			additions = append(additions, block)
+		}
+	}
 	if len(additions) == 0 {
 		return nil
 	}
