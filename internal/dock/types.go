@@ -112,7 +112,7 @@ const (
 	ExtendStepSec                 = 1800.0
 	MaxTimeoutMultiplier          = 3.0
 	MinExtendTestSec              = 0.05
-	ReserveSeconds                = 2 * 60 * 60
+	ReserveSeconds                = 15 * 60
 	MaxConvTitleChars             = 28
 	RenameHelperTimeoutSec        = 10.0
 	AppTagLen                     = 4
@@ -130,6 +130,7 @@ const (
 	MinLockWaitTestSec            = 0.05
 	MaxIdleConvsPerMount          = 3
 	MinIdleConvsPerMount          = 1
+	MaxReservedPerMount           = 8
 	HelperMetricsMaxLines         = 200
 	HelperMetricsKeepLines        = 100
 	SlowConvStatusWindow          = 5

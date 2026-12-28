@@ -186,16 +186,69 @@ func (e *Engine) WaitForGlobalRunningSlot(
 	}
 }
 
-// PruneIdlePoolEntries keeps at most limit idle slots per canonical mount_dir.
-// Active busy slots and slots inside their owner reservation window are never pruned.
+// PruneIdlePoolEntries keeps at most limit idle slots and at most MaxReservedPerMount
+// active reserved slots per canonical mount_dir.
+// Active busy slots are never pruned. When non-busy reserved slots under a mount exceed
+// MaxReservedPerMount, the oldest reserved slots (by LastUsedTS) automatically release
+// their reservation and enter normal idle pruning so the pool stays bounded.
 func PruneIdlePoolEntries(pool *PoolState, limit int, now time.Time) int {
-	if pool == nil || len(pool.Conversations) <= limit {
+	if pool == nil || len(pool.Conversations) == 0 {
 		return 0
 	}
 	if limit < MinIdleConvsPerMount {
 		limit = MinIdleConvsPerMount
 	}
 	nowTS := float64(now.UnixNano()) / 1e9
+
+	// 1. Cap active reserved (non-busy) slots per canonical mount_dir.
+	type reservedCand struct {
+		lastUsedTS    float64
+		reservedUntil float64
+		cid           string
+	}
+	reservedByMount := map[string][]reservedCand{}
+	for cid, entry := range pool.Conversations {
+		if entry == nil {
+			continue
+		}
+		if entry.Status == "busy" && PIDAlive(entry.BusyPID) {
+			continue
+		}
+		if entry.ReservedUntil <= nowTS {
+			continue
+		}
+		mountKey := ""
+		if entry.MountDir != "" {
+			mountKey = CanonicalPath(entry.MountDir)
+		}
+		reservedByMount[mountKey] = append(reservedByMount[mountKey], reservedCand{
+			lastUsedTS:    entry.LastUsedTS,
+			reservedUntil: entry.ReservedUntil,
+			cid:           cid,
+		})
+	}
+	for _, rlist := range reservedByMount {
+		if len(rlist) <= MaxReservedPerMount {
+			continue
+		}
+		// Keep the newest MaxReservedPerMount reserved slots; unreserve older ones.
+		sort.Slice(rlist, func(i, j int) bool {
+			if rlist[i].lastUsedTS != rlist[j].lastUsedTS {
+				return rlist[i].lastUsedTS > rlist[j].lastUsedTS
+			}
+			if rlist[i].reservedUntil != rlist[j].reservedUntil {
+				return rlist[i].reservedUntil > rlist[j].reservedUntil
+			}
+			return rlist[i].cid < rlist[j].cid
+		})
+		for _, stale := range rlist[MaxReservedPerMount:] {
+			if entry := pool.Conversations[stale.cid]; entry != nil {
+				entry.ReservedUntil = 0
+			}
+		}
+	}
+
+	// 2. Prune idle/unhealthy (including newly unreserved) slots beyond limit per mount.
 	type cand struct {
 		healthRank int
 		negLastTS  float64
@@ -360,7 +413,7 @@ func (e *Engine) PoolCandidatesForMount(pool *PoolState, mountDir string, now ti
 }
 
 // ReleasePoolLease releases a leased conversation slot under high-priority lock.
-// When completed cleanly, it sets the 2-hour owner reservation window.
+// When completed cleanly, it sets the owner reservation window (default 15 minutes).
 func (e *Engine) ReleasePoolLease(ctx context.Context, convID string, ownerPID int, taskID string, lastDone *bool, lastOutcome string) {
 	if strings.TrimSpace(convID) == "" {
 		return
