@@ -59,17 +59,20 @@ type BatchSpec struct {
 // BatchTaskRecord is the on-disk manifest entry, wire-compatible with GeminiDock's
 // batches/<batch_id>.json format.
 type BatchTaskRecord struct {
-	TaskID     string `json:"task_id"`
-	PID        int    `json:"pid,omitempty"`
-	Dir        string `json:"dir,omitempty"`
-	Name       string `json:"name,omitempty"`
-	Topic      string `json:"topic,omitempty"`
-	ReportPath string `json:"report_path,omitempty"`
-	ResultPath string `json:"result_path,omitempty"`
-	StateFile  string `json:"state_file,omitempty"`
-	LogPath    string `json:"log_path,omitempty"`
-	Status     string `json:"status,omitempty"`
-	Error      string `json:"error,omitempty"`
+	TaskID       string `json:"task_id"`
+	PID          int    `json:"pid,omitempty"`
+	Dir          string `json:"dir,omitempty"`
+	RepoRoot     string `json:"repo_root,omitempty"`
+	WorktreePath string `json:"worktree_path,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Topic        string `json:"topic,omitempty"`
+	ReportPath   string `json:"report_path,omitempty"`
+	ResultPath   string `json:"result_path,omitempty"`
+	StateFile    string `json:"state_file,omitempty"`
+	LogPath      string `json:"log_path,omitempty"`
+	Status       string `json:"status,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 // BatchManifest is persisted at <stateDir>/batches/<batch_id>.json.
@@ -239,6 +242,7 @@ func (m *Manager) runBatch(ctx context.Context, manifest BatchManifest, specs []
 
 	sem := make(chan struct{}, maxConcurrent)
 	var wg sync.WaitGroup
+	var wtMu sync.Mutex
 	for i := range specs {
 		wg.Add(1)
 		go func(idx int) {
@@ -255,18 +259,23 @@ func (m *Manager) runBatch(ctx context.Context, manifest BatchManifest, specs []
 
 			item := specs[idx]
 			dir := item.Dir
+			var repoRoot, wtPath, branch string
 			if item.Worktree {
-				root := CanonicalPath(item.Dir)
+				repoRoot = CanonicalPath(item.Dir)
 				wtBase := filepath.Join(m.Engine().StateDir(), "worktrees")
-				wtPath, wtErr := ResolveContainedPath(wtBase, "batch-"+manifest.BatchID, fmt.Sprintf("%02d", idx+1))
+				var wtErr error
+				wtPath, wtErr = ResolveContainedPath(wtBase, "batch-"+manifest.BatchID, fmt.Sprintf("%02d", idx+1))
 				if wtErr != nil {
-					rec := BatchTaskRecord{TaskID: fmt.Sprintf("error-%d", idx+1), Dir: root, Status: "failed", Error: wtErr.Error()}
+					rec := BatchTaskRecord{TaskID: fmt.Sprintf("error-%d", idx+1), Dir: repoRoot, RepoRoot: repoRoot, Status: "failed", Error: wtErr.Error()}
 					m.updateBatchRecord(manifest.BatchID, idx, rec)
 					return
 				}
-				branch := fmt.Sprintf("batch/%s/%02d", manifest.BatchID, idx+1)
-				if err := createSwarmWorktree(ctx, root, wtPath, branch, "HEAD"); err != nil {
-					rec := BatchTaskRecord{TaskID: fmt.Sprintf("error-%d", idx+1), Dir: root, Status: "failed", Error: err.Error()}
+				branch = fmt.Sprintf("batch/%s/%02d", manifest.BatchID, idx+1)
+				wtMu.Lock()
+				wtErr = createSwarmWorktree(ctx, repoRoot, wtPath, branch, "HEAD")
+				wtMu.Unlock()
+				if wtErr != nil {
+					rec := BatchTaskRecord{TaskID: fmt.Sprintf("error-%d", idx+1), Dir: repoRoot, RepoRoot: repoRoot, Status: "failed", Error: wtErr.Error()}
 					m.updateBatchRecord(manifest.BatchID, idx, rec)
 					return
 				}
@@ -295,9 +304,12 @@ func (m *Manager) runBatch(ctx context.Context, manifest BatchManifest, specs []
 			}
 			taskID, err := m.StartAsyncTask(ctx, opts)
 			rec := BatchTaskRecord{
-				TaskID: taskID,
-				Dir:    dir,
-				Name:   firstNonEmptyStr(item.Name, item.ID),
+				TaskID:       taskID,
+				Dir:          dir,
+				RepoRoot:     repoRoot,
+				WorktreePath: wtPath,
+				Branch:       branch,
+				Name:         firstNonEmptyStr(item.Name, item.ID),
 			}
 			if err != nil {
 				rec.TaskID = fmt.Sprintf("error-%d", idx+1)
@@ -351,6 +363,15 @@ func (m *Manager) updateBatchRecord(batchID string, index int, rec BatchTaskReco
 	}
 	if rec.Dir != "" {
 		existing.Dir = rec.Dir
+	}
+	if rec.RepoRoot != "" {
+		existing.RepoRoot = rec.RepoRoot
+	}
+	if rec.WorktreePath != "" {
+		existing.WorktreePath = rec.WorktreePath
+	}
+	if rec.Branch != "" {
+		existing.Branch = rec.Branch
 	}
 	if rec.Name != "" {
 		existing.Name = rec.Name
@@ -550,6 +571,66 @@ func (m *Manager) CancelBatch(ctx context.Context, batchID string) (BatchStatus,
 		}
 	}
 	return m.ReadBatch(batchID)
+}
+
+// CleanBatchWorktrees safely removes Git worktrees and temporary branches created
+// for a batch inside <stateDir>/worktrees/batch-<batchID>/.
+func (m *Manager) CleanBatchWorktrees(ctx context.Context, batchID string) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	batchID = strings.TrimSpace(batchID)
+	if err := ValidateBatchID(batchID); err != nil {
+		return 0, err
+	}
+	manifest, err := readBatchManifest(m.batchesDir(), batchID)
+	if err != nil {
+		return 0, err
+	}
+	wtBase := filepath.Join(m.Engine().StateDir(), "worktrees")
+	batchWTDir, err := ResolveContainedPath(wtBase, "batch-"+batchID)
+	if err != nil {
+		return 0, err
+	}
+	expectedBranchPrefix := fmt.Sprintf("batch/%s/", batchID)
+	cleaned := 0
+	for idx, rec := range manifest.Tasks {
+		wtPath := strings.TrimSpace(rec.WorktreePath)
+		if wtPath == "" {
+			if cand := strings.TrimSpace(rec.Dir); cand != "" {
+				if safe, werr := EnsurePathWithin(batchWTDir, cand); werr == nil {
+					wtPath = safe
+				}
+			}
+		}
+		branch := strings.TrimSpace(rec.Branch)
+		if branch == "" && wtPath != "" {
+			branch = fmt.Sprintf("batch/%s/%02d", batchID, idx+1)
+		}
+		repoRoot := strings.TrimSpace(rec.RepoRoot)
+		if wtPath != "" {
+			if safeWT, werr := EnsurePathWithin(batchWTDir, wtPath); werr == nil {
+				existed := false
+				if _, serr := os.Stat(safeWT); serr == nil {
+					existed = true
+				}
+				if repoRoot != "" {
+					_ = runGit(ctx, repoRoot, "worktree", "remove", "--force", safeWT)
+				}
+				if _, serr := os.Stat(safeWT); serr == nil {
+					_ = os.RemoveAll(safeWT)
+				}
+				if existed {
+					cleaned++
+				}
+			}
+		}
+		if branch != "" && strings.HasPrefix(branch, expectedBranchPrefix) && repoRoot != "" {
+			_ = runGit(ctx, repoRoot, "branch", "-D", branch)
+		}
+	}
+	_ = os.Remove(batchWTDir)
+	return cleaned, nil
 }
 
 // ListBatches returns recent batch statuses, newest first.

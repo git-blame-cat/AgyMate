@@ -1,7 +1,6 @@
 package dock
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"time"
 )
+
+var cliBackendOutputCap = 10 * 1024 * 1024
 
 // CLIBackend executes tasks via headless coding CLIs (gemini-cli, claude, codex)
 // across macOS, Windows, and Linux.
@@ -149,15 +150,39 @@ func (b *CLIBackend) Run(ctx context.Context, eng *Engine, opts RunOptions) RunR
 	defer cancel()
 
 	args := b.buildArgs(prompt, opts.Model)
-	cmd := exec.CommandContext(rctx, binPath, args...)
+	cmd := exec.Command(binPath, args...)
 	cmd.Dir = setup.projectDir
 	cmd.Env = buildShellMCPEnv()
+	configureShellExecCmd(cmd)
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := newCappedBuffer(cliBackendOutputCap)
+	stderr := newCappedBuffer(cliBackendOutputCap)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
-	runErr := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		msg := fmt.Sprintf("CLI 后端 %s 启动失败：%v", b.name, err)
+		return setup.finalize(ExitHelperError, "failed", "failed", "", msg)
+	}
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- cmd.Wait()
+	}()
+
+	var runErr error
+	select {
+	case runErr = <-doneCh:
+	case <-rctx.Done():
+		killShellExecProcessGroup(cmd)
+		select {
+		case runErr = <-doneCh:
+		case <-time.After(2 * time.Second):
+		}
+	}
+
+	stdoutBytes, _ := stdout.snapshot()
+	stderrBytes, _ := stderr.snapshot()
 
 	if errors.Is(rctx.Err(), context.DeadlineExceeded) {
 		msg := fmt.Sprintf("CLI 后端 %s 执行超时（超过 %.2f 分钟）", b.name, setup.timeoutMin)
@@ -174,9 +199,9 @@ func (b *CLIBackend) Run(ctx context.Context, eng *Engine, opts RunOptions) RunR
 		if errors.As(runErr, &exitErr) && exitErr.ExitCode() != 0 {
 			rc = exitErr.ExitCode()
 		}
-		errOut := strings.TrimSpace(stderr.String())
+		errOut := strings.TrimSpace(string(stderrBytes))
 		if errOut == "" {
-			errOut = strings.TrimSpace(stdout.String())
+			errOut = strings.TrimSpace(string(stdoutBytes))
 		}
 		if len(errOut) > 1000 {
 			errOut = errOut[:1000] + "..."
@@ -185,7 +210,7 @@ func (b *CLIBackend) Run(ctx context.Context, eng *Engine, opts RunOptions) RunR
 		return setup.finalize(rc, "failed", "failed", "", msg)
 	}
 
-	resText, err := ensureResultFileWithDone(setup.resultPath, stdout.String())
+	resText, err := ensureResultFileWithDone(setup.resultPath, string(stdoutBytes))
 	if err != nil {
 		msg := fmt.Sprintf("CLI 后端 %s 退出码为 0，但写入结果文件失败：%v", b.name, err)
 		return setup.finalize(ExitHelperError, "failed", "failed", "", msg)

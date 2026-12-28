@@ -225,6 +225,65 @@ func TestSidebarGCThreeTierProtection(t *testing.T) {
 	}
 }
 
+func TestSelectSidebarGCCandidatesReadOnlyDoesNotSavePool(t *testing.T) {
+	stateDir := t.TempDir()
+	mountDir := t.TempDir()
+	eng := NewEngine(EngineConfig{
+		StateDir:        stateDir,
+		MaxIdlePerMount: 1,
+		LogFunc:         func(string, ...any) {},
+	})
+
+	now := time.Now()
+	oldISO := now.Add(-48 * time.Hour).Format("2006-01-02T15:04:05")
+	falseVal := false
+	const deadCID = "sidebar.conversation.c_dead_busy"
+
+	if err := AppendConvLedger(stateDir, ConvLedgerEntry{
+		ConvID:    deadCID,
+		Mode:      "task",
+		CreatedAt: oldISO,
+		Status:    "done",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	poolPath := filepath.Join(stateDir, "conv_pool.json")
+	origPool := &PoolState{
+		Conversations: map[string]*PoolEntry{
+			deadCID: {
+				MountDir:    mountDir,
+				Status:      "busy",
+				BusyPID:     99999999, // dead PID
+				LastDone:    &falseVal,
+				LastOutcome: "failed",
+			},
+		},
+	}
+	if err := WriteJSONAtomic(poolPath, origPool, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeRaw, err := os.ReadFile(poolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-dry-run selectSidebarGCCandidates must remain strictly read-only on disk
+	// while still reaping the dead busy lease in memory so it is not falsely protected.
+	candidates, _ := eng.selectSidebarGCCandidates(now, now.Add(-6*time.Hour), 0, false)
+	if !reflect.DeepEqual(candidates, []string{deadCID}) {
+		t.Fatalf("expected dead busy conv %q as candidate, got %v", deadCID, candidates)
+	}
+
+	afterRaw, err := os.ReadFile(poolPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterRaw) != string(beforeRaw) {
+		t.Fatalf("selectSidebarGCCandidates must not write conv_pool.json without dispatch.lock:\nbefore=%s\nafter=%s", string(beforeRaw), string(afterRaw))
+	}
+}
+
 func TestGCContextSidebarDryRunAndApplyConvergence(t *testing.T) {
 	stateDir := t.TempDir()
 	mountDir := t.TempDir()

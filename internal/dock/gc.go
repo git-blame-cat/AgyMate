@@ -360,7 +360,7 @@ func (e *Engine) GCContext(ctx context.Context, opts GCOptions) (GCResult, error
 //  2. Active warm-pool slots: live busy slots, reserved hot-window slots, and up to
 //     maxIdlePerMount() healthiest idle slots per canonical mount_dir;
 //  3. Retention policy: newest `keep` managed conversations and any conversation active after `cutoff`.
-func (e *Engine) selectSidebarGCCandidates(now, cutoff time.Time, keep int, dryRun bool) (candidates []string, protectedCount int) {
+func (e *Engine) selectSidebarGCCandidates(now, cutoff time.Time, keep int, _ bool) (candidates []string, protectedCount int) {
 	managed := LoadManagedConvs(e.StateDir())
 	if len(managed) == 0 {
 		return nil, 0
@@ -385,10 +385,10 @@ func (e *Engine) selectSidebarGCCandidates(now, cutoff time.Time, keep int, dryR
 	}
 
 	// Layer 2: pool busy / reserved / healthiest idle slots per mount_dir.
+	// Keep this computation strictly read-only (reap dead leases in memory only without
+	// calling SavePool outside dispatch.lock) to avoid lost-update races on conv_pool.json.
 	pool := e.LoadPool()
-	if ReapDeadPoolLeases(pool) && !dryRun {
-		_ = e.SavePool(pool)
-	}
+	ReapDeadPoolLeases(pool)
 	nowTS := float64(now.UnixNano()) / 1e9
 	idleLimit := e.maxIdlePerMount()
 	if idleLimit < MinIdleConvsPerMount {

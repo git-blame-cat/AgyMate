@@ -285,14 +285,23 @@ func runWindowsUIAHelper(ctx context.Context, args []string, timeout time.Durati
 	if len(args) == 0 {
 		return ExitBadArgs, HelperResponse{OK: false, Code: ExitBadArgs, Error: "缺少子命令参数"}, true
 	}
-	if timeout <= 0 {
-		timeout = 30 * time.Second
+	subcmd := args[0]
+	rctx := ctx
+	var cancel context.CancelFunc
+	if subcmd == "guardian-loop" {
+		if timeout > 0 {
+			rctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+	} else {
+		if timeout <= 0 {
+			timeout = 30 * time.Second
+		}
+		rctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
 	}
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
 	sel := LoadWindowsUIASelectors()
-	subcmd := args[0]
 
 	switch subcmd {
 	case "check":

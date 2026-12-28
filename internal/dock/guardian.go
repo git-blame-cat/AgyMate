@@ -326,8 +326,20 @@ func approvalTimestamp(row map[string]any) int64 {
 	return 0
 }
 
+const guardianLaunchctlTimeout = 10 * time.Second
+
+func checkLaunchAgentPlatform(goos string) error {
+	if goos != "darwin" {
+		return fmt.Errorf("Guardian LaunchAgent 仅支持 macOS（当前平台：%s）", goos)
+	}
+	return nil
+}
+
 // InstallGuardianLaunchAgent writes and bootstraps the guardian LaunchAgent.
 func InstallGuardianLaunchAgent(interval, scope string) (string, error) {
+	if runtime.GOOS != "darwin" {
+		return "", checkLaunchAgentPlatform(runtime.GOOS)
+	}
 	interval = strings.TrimSpace(interval)
 	if interval == "" {
 		interval = "2s"
@@ -377,8 +389,14 @@ func InstallGuardianLaunchAgent(interval, scope string) (string, error) {
 		return "", err
 	}
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	_ = exec.Command("launchctl", "bootout", domain+"/"+label).Run()
-	if out, err := exec.Command("launchctl", "bootstrap", domain, path).CombinedOutput(); err != nil {
+	bootoutCtx, bootoutCancel := context.WithTimeout(context.Background(), guardianLaunchctlTimeout)
+	_ = exec.CommandContext(bootoutCtx, "launchctl", "bootout", domain+"/"+label).Run()
+	bootoutCancel()
+
+	bootCtx, bootCancel := context.WithTimeout(context.Background(), guardianLaunchctlTimeout)
+	out, err := exec.CommandContext(bootCtx, "launchctl", "bootstrap", domain, path).CombinedOutput()
+	bootCancel()
+	if err != nil {
 		return "", fmt.Errorf("launchctl bootstrap: %v %s", err, strings.TrimSpace(string(out)))
 	}
 	return path, nil
@@ -386,10 +404,15 @@ func InstallGuardianLaunchAgent(interval, scope string) (string, error) {
 
 // UninstallGuardianLaunchAgent removes the guardian LaunchAgent.
 func UninstallGuardianLaunchAgent() error {
+	if runtime.GOOS != "darwin" {
+		return checkLaunchAgentPlatform(runtime.GOOS)
+	}
 	label := "com.agymate.dock.guardian"
 	home := hostHome()
 	path := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
-	_ = exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Run()
+	bootoutCtx, bootoutCancel := context.WithTimeout(context.Background(), guardianLaunchctlTimeout)
+	_ = exec.CommandContext(bootoutCtx, "launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Run()
+	bootoutCancel()
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -564,6 +587,44 @@ func (e *Engine) RunGuardianDaemon(ctx context.Context, interval time.Duration, 
 		helper, err := e.EnsureHelperBinary()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[guardian] 准备 gemini-ax-helper 失败: %v\n", err)
+		} else if helper == BuiltinWindowsUIAHelper {
+			if builtinHelperRunner == nil {
+				fmt.Fprintf(os.Stderr, "[guardian] 内置 Windows UIA 守护不可用\n")
+			} else {
+				sweepInterval := interval
+				if sweepInterval <= 0 {
+					sweepInterval = 2 * time.Second
+				}
+				sweepSec := sweepInterval.Seconds()
+				if sweepSec < 0.5 {
+					sweepSec = 0.5
+				}
+				builtinArgs := []string{
+					"guardian-loop",
+					"--interval", strconv.FormatFloat(sweepSec, 'f', -1, 64),
+				}
+				pol := strings.TrimSpace(policyPath)
+				if pol == "" {
+					pol = GuardianPolicyPath()
+				} else {
+					pol = configExpandPath(pol)
+				}
+				polState := ResolveEffectiveGuardianPolicy(pol)
+				if polState.FailClosed || (polState.Exists && !polState.AllowAutoApprove) || strings.TrimSpace(scope) == "pause" {
+					builtinArgs = append(builtinArgs, "--dry-run")
+				}
+				startedAt := time.Now()
+				code, resp, ok := builtinHelperRunner(ctx, builtinArgs, 0)
+				if ctx.Err() != nil {
+					return nil
+				}
+				if time.Since(startedAt) > 30*time.Second {
+					backoff = 2 * time.Second
+				}
+				if !ok || code != ExitOK || !resp.OK {
+					fmt.Fprintf(os.Stderr, "[guardian] 内置事件守护退出（code=%d，将退避 %s 后重拉）: %s\n", code, backoff, firstNonEmptyStr(resp.Error, resp.Message))
+				}
+			}
 		} else {
 			args := e.guardianHelperArgs(interval, scope, policyPath, false)
 			cmd := exec.Command(helper, args...)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -183,14 +184,59 @@ func (b *APIBackend) Run(ctx context.Context, eng *Engine, opts RunOptions) RunR
 	return setup.finalize(ExitOK, "done", "done", resText, "")
 }
 
+var sensitiveQueryParamRe = regexp.MustCompile(`(?i)([?&](?:key|api_key|apikey|token|access_token)=)[^&\s"'<>]+`)
+
+func sanitizeAPIError(err error, secrets ...string) error {
+	if err == nil {
+		return nil
+	}
+	orig := err.Error()
+	sanitized := sensitiveQueryParamRe.ReplaceAllString(orig, `${1}[REDACTED]`)
+	for _, sec := range secrets {
+		s := strings.TrimSpace(sec)
+		if s == "" {
+			continue
+		}
+		sanitized = strings.ReplaceAll(sanitized, s, "[REDACTED]")
+		if esc := url.QueryEscape(s); esc != "" && esc != s {
+			sanitized = strings.ReplaceAll(sanitized, esc, "[REDACTED]")
+		}
+	}
+	if sanitized == orig {
+		return err
+	}
+	return errors.New(sanitized)
+}
+
+func extractHeaderSecrets(headers map[string]string) []string {
+	var secrets []string
+	for k, v := range headers {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "x-goog-api-key" || lk == "authorization" || strings.Contains(lk, "key") || strings.Contains(lk, "token") {
+			secrets = append(secrets, v)
+			if strings.HasPrefix(strings.ToLower(v), "bearer ") {
+				if tok := strings.TrimSpace(v[7:]); tok != "" {
+					secrets = append(secrets, tok)
+				}
+			}
+		}
+	}
+	return secrets
+}
+
 func (b *APIBackend) doJSONPost(ctx context.Context, endpoint string, headers map[string]string, payload any) ([]byte, error) {
+	secrets := extractHeaderSecrets(headers)
 	rawReq, err := json.Marshal(payload)
 	if err != nil {
-		return nil, fmt.Errorf("序列化请求失败：%w", err)
+		return nil, sanitizeAPIError(fmt.Errorf("序列化请求失败：%w", err), secrets...)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawReq))
 	if err != nil {
-		return nil, fmt.Errorf("构造 HTTP 请求失败：%w", err)
+		return nil, sanitizeAPIError(fmt.Errorf("构造 HTTP 请求失败：%w", err), secrets...)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
@@ -204,19 +250,19 @@ func (b *APIBackend) doJSONPost(ctx context.Context, endpoint string, headers ma
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeAPIError(err, secrets...)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return nil, fmt.Errorf("读取响应体失败：%w", err)
+		return nil, sanitizeAPIError(fmt.Errorf("读取响应体失败：%w", err), secrets...)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := strings.TrimSpace(string(body))
 		if len(snippet) > 600 {
 			snippet = snippet[:600] + "..."
 		}
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet)
+		return nil, sanitizeAPIError(fmt.Errorf("HTTP %d: %s", resp.StatusCode, snippet), secrets...)
 	}
 	return body, nil
 }
@@ -399,11 +445,14 @@ type geminiGenerateResponse struct {
 
 func (b *APIBackend) runGeminiLoop(ctx context.Context, cfg apiResolvedConfig, mcpSrv *ShellMCPServer, systemPrompt, userPrompt string) (string, error) {
 	endpoint := fmt.Sprintf(
-		"%s/v1beta/models/%s:generateContent?key=%s",
+		"%s/v1beta/models/%s:generateContent",
 		strings.TrimRight(cfg.baseURL, "/"),
 		url.PathEscape(cfg.model),
-		url.QueryEscape(cfg.apiKey),
 	)
+	headers := map[string]string{}
+	if strings.TrimSpace(cfg.apiKey) != "" {
+		headers["x-goog-api-key"] = cfg.apiKey
+	}
 
 	contents := []geminiContent{
 		{
@@ -424,7 +473,7 @@ func (b *APIBackend) runGeminiLoop(ctx context.Context, cfg apiResolvedConfig, m
 			"contents": contents,
 			"tools":    tools,
 		}
-		rawResp, err := b.doJSONPost(ctx, endpoint, nil, reqBody)
+		rawResp, err := b.doJSONPost(ctx, endpoint, headers, reqBody)
 		if err != nil {
 			return "", fmt.Errorf("第 %d 轮调用 Gemini REST API 失败：%w", turn+1, err)
 		}

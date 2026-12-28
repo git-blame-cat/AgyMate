@@ -444,7 +444,7 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 			return mcpToolErr("batch 启动失败: " + err.Error()), false
 		}
 		out, _ := json.MarshalIndent(manifest, "", "  ")
-		return mcpToolOK(string(out)), true
+		return mcpToolOK(string(out)), false
 
 	case "watch":
 		batchID := mcpStr(args, "batch_id")
