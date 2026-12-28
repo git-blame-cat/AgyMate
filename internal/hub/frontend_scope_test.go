@@ -522,3 +522,110 @@ func TestFrontendReducedMotionCSS(t *testing.T) {
 		}
 	}
 }
+
+// TestFrontendI18nEnglishCoverage 在 Node vm 中以 ?lang=en 加载 frontend/i18n.js，
+// 验证总览与核心视图的静态与动态中文短语均已完整翻译，且结果不含任何中文字符。
+func TestFrontendI18nEnglishCoverage(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("本机未安装 node，跳过前端 i18n 英文覆盖回归单测")
+	}
+	feDir := frontendDir(t)
+
+	i18nTestScript := `
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const feDir = process.argv[1];
+const i18nCode = fs.readFileSync(path.join(feDir, 'i18n.js'), 'utf8');
+
+const docStub = {
+  readyState: 'complete',
+  documentElement: { lang: '' },
+  title: '',
+  body: null,
+  getElementById() { return null; },
+  addEventListener() {},
+};
+
+const winStub = {
+  document: docStub,
+  location: { search: '?lang=en' },
+  navigator: { language: 'zh-CN' },
+  localStorage: { getItem() { return null; }, setItem() {} },
+  URLSearchParams,
+  CustomEvent: function (name, opts) { this.type = name; this.detail = opts && opts.detail; },
+  dispatchEvent() {},
+  queueMicrotask,
+  console,
+};
+winStub.window = winStub;
+winStub.self = winStub;
+winStub.globalThis = winStub;
+
+const ctx = vm.createContext(winStub);
+vm.runInContext(i18nCode, ctx, { filename: 'i18n.js' });
+
+const i18n = ctx.window.AgyI18n;
+if (!i18n || i18n.getLang() !== 'en') {
+  console.error('AgyI18n 未以 en 语言初始化:', i18n && i18n.getLang());
+  process.exit(1);
+}
+
+const cases = [
+  // 总览与核心视图静态短语
+  ['更多模块', 'More'],
+  ['进入子代理', 'Open Subagents'],
+  ['重新体检', 'Re-run Doctor'],
+  ['立即扫描', 'Scan Now'],
+  ['暂无可清理缓存记录', 'No cleanable cache found'],
+  // recap / workbench / utils 高频静态短语
+  ['Antigravity 用量复盘', 'Antigravity Usage Recap'],
+  ['本月回本倍率', 'Monthly ROI'],
+  ['缓存省下', 'Cache Saved'],
+  ['未检测到 Antigravity.app', 'Antigravity.app not detected'],
+  ['已暂停', 'Paused'],
+  ['子代理就绪', 'Subagents Ready'],
+  ['空闲', 'Idle'],
+  ['待升级', 'Update Available'],
+  // 配额动态规则
+  ['Gemini · 周配额 · 100%', 'Gemini · Weekly Quota · 100%'],
+  ['Claude · 周配额 · 85%', 'Claude · Weekly Quota · 85%'],
+  ['Gemini · 5h配额 · 64%', 'Gemini · 5h Quota · 64%'],
+  ['Claude · 5h配额 · 42%', 'Claude · 5h Quota · 42%'],
+  // 子代理雷达动态组合规则
+  ['槽位空闲 4/16 · 24h 152 次 (90%) · 均值 7m 48s', 'Slots 4/16 idle · 24h 152 runs (90%) · avg 7m 48s'],
+  ['槽位空闲 2/8 · 24h 1,234 次 (98.5%) · 均值 12.4s', 'Slots 2/8 idle · 24h 1,234 runs (98.5%) · avg 12.4s'],
+  ['槽位空闲 3/6 · 24h 12 次', 'Slots 3/6 idle · 24h 12 runs'],
+  ['槽位空闲 1/4', 'Slots 1/4 idle'],
+  // 调用/任务动态模式
+  ['42 次调用', '42 calls'],
+  ['1,280 次调用', '1,280 calls'],
+  ['7 次任务', '7 tasks'],
+  ['12k/m · 18 次调用', '12k/m · 18 calls'],
+];
+
+const cjkRe = /[\u4e00-\u9fff]/;
+const failures = [];
+
+for (const [src, expected] of cases) {
+  const got = i18n.t(src);
+  if (cjkRe.test(got)) {
+    failures.push('仍含中文字符: ' + JSON.stringify(src) + ' => ' + JSON.stringify(got));
+  } else if (got !== expected) {
+    failures.push('译文不匹配: ' + JSON.stringify(src) + ' => ' + JSON.stringify(got) + ' (expected ' + JSON.stringify(expected) + ')');
+  }
+}
+
+if (failures.length > 0) {
+  console.error(failures.join('\n'));
+  process.exit(1);
+}
+`
+
+	cmd := exec.Command(nodeBin, "-e", i18nTestScript, feDir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("前端 i18n 英文覆盖回归单测失败: %v\n%s", err, string(out))
+	}
+}
