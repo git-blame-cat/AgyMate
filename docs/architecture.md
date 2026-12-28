@@ -10,7 +10,7 @@
 AgyMate 的架构围绕四条硬约束展开：
 
 1. **单二进制 Pure Go 内核（`CGO_ENABLED=0`）**
-   主程序 `cmd/agymate` 在 macOS / Linux / Windows 全平台保持纯 Go 零 CGO 编译，将 Web 控制台（`frontend/`）、MCP App 单文件包（`internal/mcpapp/dist/app.html`）、Antigravity/Magpie 插件资源（`embeds.go`）及 Swift 辅助源码（`internal/dock/ax_helper.swift`）全部内嵌进同一可执行文件，消除运行时外部目录或 Python 解释器依赖。
+   主程序 `cmd/agymate` 在 macOS / Linux / Windows 全平台保持纯 Go 零 CGO 编译，将 Web 控制台（`frontend/`）、MCP App 单文件包（`internal/mcpapp/dist/app.html`）、Antigravity 插件资源（`embeds.go`）及 Swift 辅助源码（`internal/dock/ax_helper.swift`）全部内嵌进同一可执行文件，消除运行时外部目录或 Python 解释器依赖。
 2. **数据面绝对只读，控制面严格显式**
    所有遥测与账单采集均严格只读（Antigravity SQLite 以 `mode=ro&_pragma=query_only(1)` 打开，Gemini CLI 会话日志只读扫描）；官方客户端 `main` 与 `ide` 禁止被 `stop` / `heal` / `delete` 变更；只对用户主动创建的隔离沙盒或显式下发的任务执行写操作。
 3. **100% 本地回环与零远端遥测**

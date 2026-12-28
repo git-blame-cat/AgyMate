@@ -119,8 +119,8 @@ agymate profile sync --restart # 同时优雅重启仍运行旧版二进制的�
 ### Q13：为什么 Gemini.app 并发硬上限是 15，而推荐设为 8–12？
 实测 macOS `/Applications/Gemini.app` 同时运行的后台任务数存在 **15 个硬上限**（超出后客户端会直接提示正在运行的任务过多）。AgyMate 引擎在 `pool` / `batch` / `swarm` / `research` 全链路都内置了 15 路全局闸门。日常推荐将 `--max-concurrent` 设为 `8–12`，给前台临时手动对话、追问或辅助任务留出安全余量。
 
-### Q14：为什么传了 `--tier` 模型却没切换？
-`--tier` 与 `--lock-neon` 仅用于兼容历史参数记录，不会操控 Gemini.app UI 切换模型档位。**切换模型请始终显式传 `--model`**（例如 `--model Neon` / `--model Helium` / `--model Carbon`），或在 `gswarm` 的 `plan.json` 每个节点中显式写 `"model": "Neon"`。派发后可用 `agymate dock read-model` 核验当前生效模型。
+### Q14：如何准确指定与核验 Gemini.app 模型档位？
+**切换模型请始终显式传 `--model`**（例如 `--model Neon` / `--model Helium` / `--model Carbon`），或在 `gswarm` 的 `plan.json` 每个节点中显式写 `"model": "Neon"`。派发后可用 `agymate dock read-model` 核验当前生效模型。
 
 ### Q15：如何排查并发派发变慢或锁等待偏高？
 运行内置性能账本诊断命令，查看最近 24 小时排队/派发/生成耗时、锁等待 P50/P95 及 `shell-mcp` 工具耗时分布：
