@@ -566,8 +566,12 @@ func MergeSwarmRun(ctx context.Context, state SwarmRunState, dryRun bool, verify
 				continue
 			}
 			if !dryRun && n.WorktreePath != "" {
-				if safeWT, werr := EnsurePathWithin(worktreesBase, n.WorktreePath); werr == nil {
-					_ = autoCommitSwarmWorktree(ctx, safeWT, state.RunID, id)
+				safeWT, werr := EnsurePathWithin(worktreesBase, n.WorktreePath)
+				if werr != nil {
+					return state, fmt.Errorf("worktree 路径校验失败（%s）：%w", id, werr)
+				}
+				if cerr := autoCommitSwarmWorktree(ctx, safeWT, state.RunID, id); cerr != nil {
+					return state, fmt.Errorf("快照提交 %s 失败（已保留 worktree 防止丢代码）：%w", id, cerr)
 				}
 			}
 			if dryRun {
@@ -583,7 +587,12 @@ func MergeSwarmRun(ctx context.Context, state SwarmRunState, dryRun bool, verify
 					return state, fmt.Errorf("验收命令失败，已回滚：%w", err)
 				}
 			}
-			_ = runGit(ctx, root, "commit", "-m", "swarm: merge "+id)
+			if runGit(ctx, root, "diff", "--cached", "--quiet") != nil {
+				if err := runGit(ctx, root, "commit", "-m", "swarm: merge "+id); err != nil {
+					_ = runGit(ctx, root, "reset", "--hard", "HEAD")
+					return state, fmt.Errorf("提交合并 %s 失败：%w", id, err)
+				}
+			}
 		}
 	}
 	if cleanup {
@@ -673,9 +682,15 @@ func autoCommitSwarmWorktree(ctx context.Context, wtPath, runID, nodeID string) 
 	if err != nil || strings.TrimSpace(string(out)) == "" {
 		return err
 	}
-	add := exec.CommandContext(ctx, "git", "-C", wtPath, "add", "-A", "--", ".", ":(exclude).gemini-task", ":(exclude).gemini-swarm")
+	// Stage all non-ignored changes first, then unstage runtime metadata directories
+	// so repos that already ignore .gemini-task/.gemini-swarm never fail git add.
+	add := exec.CommandContext(ctx, "git", "-C", wtPath, "add", "-A")
 	if addOut, addErr := add.CombinedOutput(); addErr != nil {
 		return fmt.Errorf("git add worktree 失败：%v %s", addErr, strings.TrimSpace(string(addOut)))
+	}
+	_ = exec.CommandContext(ctx, "git", "-C", wtPath, "reset", "-q", "HEAD", "--", ".gemini-task", ".gemini-swarm").Run()
+	if runGit(ctx, wtPath, "diff", "--cached", "--quiet") == nil {
+		return nil
 	}
 	commit := exec.CommandContext(ctx, "git", "-C", wtPath, "commit", "-m", fmt.Sprintf("swarm(%s): %s", runID, nodeID))
 	if commitOut, commitErr := commit.CombinedOutput(); commitErr != nil {
