@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -247,7 +249,14 @@ func newStdioMCPSession(ctx context.Context, name string, cfg antigravityMCPServ
 		args[i] = a
 	}
 	cmd := exec.Command(cmdPath, args...)
-	cmd.Env = mergeEnvWithOverrides(buildShellMCPEnv(), cfg.Env)
+	baseEnv := buildShellMCPEnv()
+	if caFile := resolveLocalCAFile(); caFile != "" {
+		baseEnv = mergeEnvWithOverrides(baseEnv, map[string]string{
+			"SSL_CERT_FILE":       caFile,
+			"NODE_EXTRA_CA_CERTS": caFile,
+		})
+	}
+	cmd.Env = mergeEnvWithOverrides(baseEnv, cfg.Env)
 	configureShellExecCmd(cmd)
 
 	stdin, err := cmd.StdinPipe()
@@ -460,6 +469,52 @@ type httpMCPSession struct {
 	nextID    atomic.Int64
 }
 
+func resolveLocalCAFile() string {
+	candidates := []string{
+		strings.TrimSpace(os.Getenv("SSL_CERT_FILE")),
+		"/etc/ssl/cert.pem",
+		"/opt/homebrew/etc/ca-certificates/cert.pem",
+		"/etc/ssl/certs/ca-certificates.crt",
+	}
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
+			return p
+		}
+	}
+	return ""
+}
+
+// buildMCPBridgeHTTPClient 显式从本地 PEM 文件构建 RootCAs，使 Go 走纯用户态 X.509 校验，
+// 避免在 macOS Gemini.app App Sandbox 内因 trustd Mach IPC 被拒而触发 OSStatus -26276。
+func buildMCPBridgeHTTPClient() *http.Client {
+	pool := x509.NewCertPool()
+	loaded := false
+	for _, p := range []string{
+		strings.TrimSpace(os.Getenv("SSL_CERT_FILE")),
+		"/etc/ssl/cert.pem",
+		"/opt/homebrew/etc/ca-certificates/cert.pem",
+		"/etc/ssl/certs/ca-certificates.crt",
+	} {
+		if p == "" {
+			continue
+		}
+		if raw, err := os.ReadFile(p); err == nil && pool.AppendCertsFromPEM(raw) {
+			loaded = true
+		}
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if loaded {
+		tr.TLSClientConfig = &tls.Config{
+			RootCAs:    pool,
+			MinVersion: tls.VersionTLS12,
+		}
+	}
+	return &http.Client{Transport: tr}
+}
+
 func newHTTPMCPSession(ctx context.Context, name string, cfg antigravityMCPServerConfig, fp string) (*httpMCPSession, error) {
 	hdrs := make(map[string]string, len(cfg.Headers))
 	for k, v := range cfg.Headers {
@@ -470,7 +525,7 @@ func newHTTPMCPSession(ctx context.Context, name string, cfg antigravityMCPServe
 		fp:       fp,
 		endpoint: cfg.endpointURL(),
 		headers:  hdrs,
-		client:   &http.Client{},
+		client:   buildMCPBridgeHTTPClient(),
 	}
 	initCtx, cancel := context.WithTimeout(ctx, mcpBridgeHandshakeTimeout)
 	defer cancel()
