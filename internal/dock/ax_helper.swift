@@ -3586,8 +3586,8 @@ func shouldAlwaysBackgroundGemini() -> Bool {
 }
 
 /// 纯函数：根据原桌面快照计算需要执行的恢复步骤。
-/// 仅在原态就是 minimized/hidden 时才最小化/隐藏；普通后台窗口（behind）仅切回原前台应用并恢复焦点，
-/// 避免把普通后台窗口强行 app.hide() 导致后续 rename-conv 触发 code=14 及文件夹 AXMenu 渲染失败。
+/// 在 macOS 14+ 后台进程调用无参 prevApp.activate() 易被系统协作激活策略忽略，
+/// 因此 alwaysBackground=true 且原态为 behind/hidden 时一并执行 hide_gemini，确保 Gemini 立刻退居后台不遮挡原窗口。
 func computeDesktopRestoreSteps(
     geminiPrevState: String,
     hasPrevNonGeminiApp: Bool,
@@ -3597,7 +3597,7 @@ func computeDesktopRestoreSteps(
     var steps: [String] = []
     if geminiPrevState == "minimized" {
         steps.append("minimize_gemini")
-    } else if geminiPrevState == "hidden" {
+    } else if geminiPrevState == "hidden" || (alwaysBackground && geminiPrevState != "front") {
         steps.append("hide_gemini")
     }
     if hasPrevNonGeminiApp && (alwaysBackground || geminiPrevState != "front") {

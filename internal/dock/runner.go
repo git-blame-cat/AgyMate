@@ -584,6 +584,11 @@ func (e *Engine) RenameConv(ctx context.Context, convID, title string) (int, Hel
 }
 
 func (e *Engine) renameConversationBestEffort(ctx context.Context, convID, title string) (bool, string) {
+	// 派发流程默认跳过自动重命名，避免侧栏 AXSheet 弹窗把 Gemini.app 拉到前台打断工作；
+	// 如确需派发自动改名，可显式设置环境变量 GEMINI_APP_ENABLE_RENAME=1，或单独执行 grun rename-conv。
+	if strings.TrimSpace(os.Getenv("GEMINI_APP_ENABLE_RENAME")) != "1" {
+		return false, ""
+	}
 	cid := strings.TrimSpace(convID)
 	title = truncateRunes(title, MaxConvTitleChars)
 	if cid == "" || title == "" {
@@ -594,7 +599,6 @@ func (e *Engine) renameConversationBestEffort(ctx context.Context, convID, title
 		return true, ""
 	}
 	errStr := firstNonEmptyStr(resp.Error, resp.Message, fmt.Sprintf("exit %d", code))
-	// 隐藏/最小化状态下主动跳过重命名属于静默保护，不刷告警日志
 	if code == ExitSendFailed && strings.Contains(errStr, "跳过重命名") {
 		return false, errStr
 	}

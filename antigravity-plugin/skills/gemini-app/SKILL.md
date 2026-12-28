@@ -76,6 +76,6 @@ git fetch upstream && git merge upstream/main
 make install-dock
 ```
 
-- 合并冲突时保留本地源码修复（默认自动建槽兜底、自动注入 `~/.gemini/GEMINI.md` + Skills/MCP 索引、`shell-mcp` 内置 `mcp_describe`/`mcp_call` 懒加载中转、保留普通后台窗口不强行 `hide_gemini`、`withBackgroundFolderMenu` 隐藏态自愈、`rename-conv` 隐藏跳过并复用桌面快照恢复前台焦点、英文 `"Choose model"` 后缀解析、`batch --watch` 无 Hub 自动回退本地）以及本 Skill 的极速派活规范；确认无误后推送 `git push origin main`。
+- 合并冲突时保留本地源码修复（默认自动建槽兜底、自动注入 `~/.gemini/GEMINI.md` + Skills/MCP 索引、`shell-mcp` 内置 `mcp_describe`/`mcp_call` 懒加载中转、派发默认跳过 `rename-conv` 防弹窗抢前台、`withBackgroundFolderMenu` 隐藏态自愈、`rename-conv` 隐藏跳过并复用桌面快照恢复前台焦点、英文 `"Choose model"` 后缀解析、`batch --watch` 无 Hub 自动回退本地）以及本 Skill 的极速派活规范；确认无误后推送 `git push origin main`。
 - 本 Skill 通过软链直接挂载至 `~/.gemini/config/skills/gemini-app`，无需手动复制。
 - 若重编 `gemini-ax-helper` 后 `agymate dock check` 报退出码 `10`，提示用户在「系统设置 → 隐私与安全性 → 辅助功能」先点 `-` 移除 `gemini-ax-helper` 再点 `+` 重新添加。
