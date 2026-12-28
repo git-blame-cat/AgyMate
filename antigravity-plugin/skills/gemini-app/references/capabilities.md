@@ -115,5 +115,5 @@ grun perf --hours 24 --json
 # 夜间定时巡检（macOS LaunchAgent）
 grun nightshift recipes --json
 grun nightshift run sidebar-gc --dry-run --json
-grun nightshift schedule status --json
+grun nightshift schedule status
 ```

@@ -31,7 +31,7 @@ grun --chat --brief <brief.md> --out <out.md> --model Neon [--tool deep_research
 
 # 2. 多路并发批处理与实时观测/纠偏/取消
 grun batch --spec <tasks.json> --json && grun watch --batch <batch_id> [--json]
-grun peek <task_id> [--tail 15] [--json]
+grun peek <task_id> [--json]
 grun steer --conv-id <conv_id> --dir <目录> --text "修正方向"
 grun cancel <task_id>
 
@@ -41,21 +41,28 @@ grun media --kind image|video|music --prompt "..." [--attach <参考图>] [--bat
 grun notebooks --json | grun gems --json | grun library --json | grun scheduled --json | grun list-models --json
 grun gc [--max-age-hours 6] [--keep 15] [--dry-run] [--json]
 grun perf [--hours 24] [--json]
-grun guardian status|install|uninstall|mode|policy|logs|approve-all [--dry-run] [--json]
-grun nightshift recipes|run|schedule|history [--dry-run] [--json]
+grun guardian status
+grun guardian install
+grun guardian mode <strict|balanced|auto|off|all|managed|pause>
+grun guardian policy show
+grun guardian approve-all [--dry-run] [--json]
+grun nightshift recipes [--json]
+grun nightshift run <recipe> [--dry-run] [--json]
+grun nightshift schedule status
+grun nightshift history [--json]
 
 # 4. 多 Agent DAG + 自动 Worktree 隔离 +（可选）对抗 Review + 断点续跑 + 原子合码回滚
 gswarm init --out plan.json [--template code|research|ui-audit|colab-ml|content-media]
 gswarm validate plan.json && gswarm run plan.json --max-concurrent 12 [--dry-run] [--json]
-gswarm resume <id|latest> [--nodes id1,id2] [--json] | gswarm status <id|latest> | gswarm board <id|latest>
-gswarm merge <id|latest> [--dry-run] [--strategy squash|merge] [--verify-cmd "<cmd>"] [--cleanup] [--json]
-gswarm clean <id|latest> [--delete-branches]
+gswarm resume <id|latest> [--max-concurrent 12] [--json] | gswarm status <id|latest> | gswarm board <id|latest>
+gswarm merge <id|latest> [--dry-run] [--verify-cmd "<cmd>"] [--cleanup] [--json]
+gswarm clean <id|latest>
 ```
 
 ## 派活硬约束
 - **目录须已挂载**：Task 模式先跑 `grun resolve-mount --dir <目录>` 确认位于 Gemini.app 已连接父目录下；纯对话/生图/写作可改用 `--chat` 跳过挂载与 worktree。
 - **同仓多路必隔离**：并发改同仓一律开 `"worktree": true` 并划分互不重叠 `owned_paths`，收口用 `gswarm merge --verify-cmd`。
-- **模型选择显式指定**：`--tier` 仅用于记录，切模型请显式传 `--model Neon`（或在 `plan.json` 每节点显式写 `"model": "Neon"`）；派发后可用 `grun read-model` 核验。
+- **模型选择显式指定**：切模型请显式传 `--model Neon`（常规主力）、`--model Helium`（高速批处理）或 `--model Carbon`（重推理），或在 `plan.json` 每节点显式写 `"model": "Neon"`；派发后可用 `grun read-model` 核验。
 - **零弹窗与高速回合**：已绑定 `gemini-shell-mcp` 后，引擎会自动引导 Worker 走 `read_files` / `edit_file` / `rg_search` / `host_exec` 批量执行，避免触发内置沙箱弹窗；需要完全无人值守放行确认框时可开启 `agymate dock guardian install`。
 - **防递归**：Gemini.app Worker 侧规则应禁止递归调用 `agymate dock` / `grun` / `gswarm`。
 
