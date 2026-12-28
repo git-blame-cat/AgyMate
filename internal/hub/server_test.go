@@ -1457,18 +1457,35 @@ func TestTelemetryCSVContentDispositionSanitized(t *testing.T) {
 }
 
 func TestFrontendOpaqueOriginSandboxSafety(t *testing.T) {
-	appPath := filepath.Join("..", "..", "frontend", "app.js")
-	appBytes, err := os.ReadFile(appPath)
+	subModules, err := filepath.Glob(filepath.Join("..", "..", "frontend", "js", "*.js"))
 	if err != nil {
-		t.Fatalf("read frontend/app.js: %v", err)
+		t.Fatalf("glob frontend/js/*.js: %v", err)
 	}
-	appSrc := string(appBytes)
-	// Ensure frontend/app.js never evaluates bare localStorage/sessionStorage outside getLocalStorage().
-	if strings.Contains(appSrc, "safeStorageGet(localStorage") ||
-		strings.Contains(appSrc, "safeStorageSet(localStorage") ||
-		strings.Contains(appSrc, "safeStorageRemove(localStorage") ||
-		strings.Contains(appSrc, "sessionStorage") {
-		t.Fatal("frontend/app.js contains unsafe direct storage reference that throws SecurityError in sandbox='allow-scripts' iframes")
+	if len(subModules) < 3 {
+		t.Fatalf("expected at least 3 frontend/js/*.js submodules, got %d", len(subModules))
+	}
+	scanFiles := append([]string{filepath.Join("..", "..", "frontend", "app.js")}, subModules...)
+	for _, p := range scanFiles {
+		raw, rerr := os.ReadFile(p)
+		if rerr != nil {
+			t.Fatalf("read %s: %v", p, rerr)
+		}
+		src := string(raw)
+		// Ensure frontend JS never evaluates bare localStorage/sessionStorage outside getLocalStorage().
+		if strings.Contains(src, "safeStorageGet(localStorage") ||
+			strings.Contains(src, "safeStorageSet(localStorage") ||
+			strings.Contains(src, "safeStorageRemove(localStorage") ||
+			strings.Contains(src, "sessionStorage") {
+			t.Fatalf("%s contains unsafe direct storage reference that throws SecurityError in sandbox='allow-scripts' iframes", p)
+		}
+		// Outside frontend/js/utils.js's getLocalStorage() wrapper, no bare localStorage token is allowed.
+		cleaned := strings.ReplaceAll(src, "getLocalStorage", "")
+		if filepath.Base(p) == "utils.js" {
+			cleaned = strings.ReplaceAll(cleaned, "try { return window.localStorage || null; } catch { return null; }", "")
+		}
+		if strings.Contains(cleaned, "localStorage") {
+			t.Fatalf("%s contains bare localStorage reference outside getLocalStorage()", p)
+		}
 	}
 
 	nodeBin, err := exec.LookPath("node")
@@ -1524,6 +1541,21 @@ assert.ok(sandbox.window.AgyI18n, 'AgyI18n should initialize under opaque origin
 assert.strictEqual(sandbox.window.AgyI18n.toggle(), 'zh');
 assert.strictEqual(sandbox.window.AgyI18n.toggle(), 'en');
 assert.strictEqual(sandbox.window.AgyI18n.t('未开 CDP'), 'No CDP');
+
+// 2. Verify all frontend/js/*.js submodules boot cleanly in load order under opaque origin.
+const ctx = vm.createContext(sandbox);
+for (const mod of ['utils.js', 'modals.js', 'charts.js', 'workbench.js', 'recap.js']) {
+  const modSrc = fs.readFileSync('../../frontend/js/' + mod, 'utf8');
+  vm.runInContext(modSrc, ctx, { filename: 'frontend/js/' + mod });
+}
+assert.ok(sandbox.window.__agymate, '__agymate namespace should initialize under opaque origin');
+assert.strictEqual(sandbox.window.__agymate.getLocalStorage(), null);
+assert.strictEqual(sandbox.window.__agymate.safeStorageGet('agymate-theme'), null);
+sandbox.window.__agymate.safeStorageSet('agymate-theme', 'dark');
+sandbox.window.__agymate.safeStorageRemove('agymate-theme');
+for (const fn of ['fmtMoney', 'openModal', 'renderTrendSVG', 'renderColabWorkbench', 'buildRecapSVG']) {
+  assert.strictEqual(typeof sandbox.window.__agymate[fn], 'function', 'missing exported helper: ' + fn);
+}
 `
 	cmd := exec.Command(nodeBin, "-e", script)
 	if out, cerr := cmd.CombinedOutput(); cerr != nil {

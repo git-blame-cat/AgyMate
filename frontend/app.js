@@ -74,14 +74,102 @@
     recommendStrip: '',
   };
 
-  function activeLocale() {
-    const lang = window.AgyI18n?.getLang ? window.AgyI18n.getLang() : (document.documentElement.lang || 'zh');
-    return String(lang).toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN';
-  }
+  const NS = (window.__agymate = window.__agymate || {});
+  NS.state = state;
+  NS.renderFp = renderFp;
+  const {
+    activeLocale,
+    isEnglishUI,
+    $,
+    esc,
+    shellQuote,
+    numOr,
+    localizeColabState,
+    getLocalStorage,
+    safeStorageGet,
+    safeStorageSet,
+    safeStorageRemove,
+    getSwitch,
+    setSwitch,
+    fmtTokens,
+    fmtBytes,
+    fmtMsShort,
+    fmtMoney,
+    fmtResetShort,
+    fmtExhaustShort,
+    fmtExhaustTip,
+    localizeQuotaGroupShort,
+    RING_C,
+    renderRingItem,
+    fmtResetLeft,
+    fmtDurationZh,
+    humanizeError,
+    CTX_GROUP_ZH,
+    localizeContextGroup,
+    localizeQuotaGroup,
+    shortPlanName,
+    localizeQuotaWindow,
+    localizeQuotaName,
+    sortQuotaBuckets,
+    localizeGranularity,
+    localizePresetLabel,
+    renderEmptyState,
+    localizeUpdaterIssue,
+    fmtDockSec,
+    fmtFleetDir,
+    fleetModelBadge,
+    fleetStatusBadge,
+    fmtCpTime,
+    isActiveConvStatus,
+    fmtDeadlineCountdown,
+    localizeBustReason,
+    localizeCompactAdvice,
+    positionTip,
+    showTip,
+    hideTip,
+    syncActiveTipAfterRender,
+    getActiveTipTarget,
+    showStatus,
+    flashEl,
+    copyText,
+    syncSegThumb,
+    syncAllSegs,
+    modalStack,
+    getFocusableElements,
+    openModal,
+    closeModal,
+    setBtnBusy,
+    openConfirmModal,
+    openDetailModal,
+    isModalBusy,
+    setModalBusy,
+    runActiveConfirm,
+    updatePopFocusVisual,
+    closePop,
+    openPopoverHost,
+    handlePopKeydown,
+    renderHeatmapCard,
+    renderTrendSVG,
+    renderFleetModelSplit,
+    render100DotGridHTML,
+    renderRestoredTranscriptHTML,
+    renderForensicsHTML,
+    renderExportToolbarHTML,
+    renderTurnCurveAndListHTML,
+    renderColabRadar,
+    buildUpdaterCardHtml,
+    renderDockRadar,
+    renderDockFleet,
+    syncColabNavBadge,
+    renderColabInspectBox,
+    renderColabWorkbench,
+    syncPerksNavBadge,
+    renderPerks,
+    buildRecapSVG,
+    renderRecapPreview,
+    svgToPngBlob,
+  } = NS;
 
-  function isEnglishUI() {
-    return activeLocale().startsWith('en');
-  }
 
   const SELECT_DEFS = {
     'tel-ws-filter': {
@@ -326,529 +414,7 @@
     },
   };
 
-  const $ = (id) => document.getElementById(id);
 
-  function esc(str) {
-    return String(str ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  function shellQuote(str) {
-    return "'" + String(str ?? '').replace(/'/g, "'\\''") + "'";
-  }
-
-  function numOr(id, def) {
-    const raw = $(id)?.value;
-    if (raw === undefined || raw === null) return def;
-    const trimmed = String(raw).trim();
-    if (trimmed === '') return def;
-    const n = Number(trimmed);
-    return Number.isFinite(n) ? n : def;
-  }
-
-  function localizeColabState(st) {
-    const map = {
-      provisioning: '配置中',
-      deploying: '部署中',
-      starting: '启动中',
-      running: '运行中',
-      ready: '已就绪',
-      done: '已完成',
-      open: '已打开',
-      queued: '排队中',
-      failed: '已失败',
-      stopped: '已停止',
-    };
-    const key = String(st || '').toLowerCase();
-    return map[key] || st || '--';
-  }
-
-  function getLocalStorage() {
-    try { return window.localStorage; } catch { return null; }
-  }
-  function safeStorageGet(key) {
-    try { return getLocalStorage()?.getItem(key) ?? null; } catch { return null; }
-  }
-  function safeStorageSet(key, val) {
-    try { getLocalStorage()?.setItem(key, val); } catch {}
-  }
-  function safeStorageRemove(key) {
-    try { getLocalStorage()?.removeItem(key); } catch {}
-  }
-
-  function getSwitch(id) {
-    const el = $(id);
-    return el ? el.getAttribute('aria-checked') === 'true' : false;
-  }
-  function setSwitch(id, on) {
-    const el = $(id);
-    if (el) el.setAttribute('aria-checked', on ? 'true' : 'false');
-  }
-
-  function fmtTokens(n) {
-    n = Number(n || 0);
-    if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
-    if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
-    if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
-    return String(Math.round(n));
-  }
-
-  function fmtBytes(b) {
-    b = Number(b || 0);
-    if (b >= 1024 ** 3) return (b / 1024 ** 3).toFixed(2) + ' GB';
-    if (b >= 1024 ** 2) return (b / 1024 ** 2).toFixed(1) + ' MB';
-    if (b >= 1024) return (b / 1024).toFixed(0) + ' KB';
-    return b + ' B';
-  }
-
-  function fmtMsShort(ms) {
-    const n = Number(ms || 0);
-    if (!Number.isFinite(n) || n <= 0) return '--';
-    return n < 1000 ? `${Math.round(n)}ms` : `${(n / 1000).toFixed(2).replace(/\.?0+$/, '')}s`;
-  }
-
-  function fmtMoney(usd) {
-    const val = Number(usd || 0);
-    if (state.currency === 'CNY') {
-      const cny = val * (state.usdToCny || 7.2);
-      return '¥' + (cny >= 1000 ? cny.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : cny.toFixed(2));
-    }
-    if (val >= 1000) {
-      return '$' + val.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-    }
-    return val >= 100 ? '$' + val.toFixed(1) : '$' + val.toFixed(2);
-  }
-
-  function fmtResetShort(unixSec) {
-    if (!unixSec || unixSec <= 0) return '';
-    const diff = unixSec - Math.floor(Date.now() / 1000);
-    if (diff <= 0) return '重置';
-    const mins = Math.floor(diff / 60);
-    const hrs = Math.floor(mins / 60);
-    const days = Math.floor(hrs / 24);
-    if (days > 0) return `${days}d↻`;
-    if (hrs > 0) return `${hrs}h↻`;
-    return `${Math.max(1, mins)}m↻`;
-  }
-
-  function fmtExhaustShort(b) {
-    if (!b) return '';
-    const mins = Number(b.minutesUntilEmpty || 0);
-    if (mins > 0 && mins < 90) {
-      return `余 ~${Math.max(1, Math.round(mins))}m`;
-    }
-    const hrs = Number(b.hoursUntilEmpty || 0);
-    if (hrs > 0) {
-      if (hrs < 1.5) return `余 ~${Math.max(1, Math.round(hrs * 60))}m`;
-      return `余 ~${hrs < 10 ? hrs.toFixed(1) : Math.round(hrs)}h`;
-    }
-    return '';
-  }
-
-  function fmtExhaustTip(b) {
-    if (!b) return '';
-    const mins = Number(b.minutesUntilEmpty || 0);
-    const hrs = Number(b.hoursUntilEmpty || 0);
-    const etaUnix = Number(b.exhaustAtUnix || 0);
-    const pace = Number(b.paceRatio || 0);
-    let dur = '';
-    if (mins > 0 && mins < 90) {
-      dur = `${Math.max(1, Math.round(mins))}m`;
-    } else if (hrs > 0) {
-      dur = hrs < 1.5 ? `${Math.max(1, Math.round(hrs * 60))}m` : `${hrs.toFixed(1)}h`;
-    }
-    if (!dur) return '';
-    let clock = '';
-    if (etaUnix > 0) {
-      try {
-        clock = new Date(etaUnix * 1000).toLocaleTimeString(activeLocale(), { hour: '2-digit', minute: '2-digit', hour12: false });
-      } catch {}
-    }
-    const parts = [`预计 ${dur} 后耗尽${clock ? ` (${clock})` : ''}`];
-    if (pace >= 1.15) parts.push(`速率 ${pace.toFixed(1)}×`);
-    return parts.join(' · ');
-  }
-
-  function localizeQuotaGroupShort(groupRaw) {
-    const g = String(groupRaw || '').trim();
-    if (!g) return '';
-    const low = g.toLowerCase();
-    if (low.includes('gemini')) return 'Gemini';
-    if (low.includes('claude') || low.includes('gpt') || low.includes('3p')) return 'Claude';
-    return g.replace(/\s+models$/i, '').trim();
-  }
-
-  const RING_C = 2 * Math.PI * 23; // ~144.513
-  function renderRingItem({ ringKey = '', pct, label, sub = '', subWarn = false, tone = '', tipTitle = '', tip = '' }) {
-    const p = Math.max(0, Math.min(100, Number(pct || 0)));
-    const offset = (RING_C * (1 - p / 100)).toFixed(2);
-    const arcCls = [tone, p <= 0.1 ? 'empty' : ''].filter(Boolean).join(' ');
-    const pctCls = (tone === 'danger' || tone === 'warn') ? tone : '';
-    return `
-      <div class="ring-item"${ringKey ? ` data-ring-key="${esc(ringKey)}"` : ''}${tipTitle ? ` data-tip-title="${esc(tipTitle)}"` : ''}${tip ? ` data-tip="${esc(tip)}"` : ''}>
-        <div class="ring-wrap">
-          <svg class="ring-svg" viewBox="0 0 56 56" aria-hidden="true">
-            <circle class="ring-track" cx="28" cy="28" r="23"></circle>
-            <circle class="ring-arc ${arcCls}" cx="28" cy="28" r="23" stroke-dasharray="${RING_C.toFixed(2)}" stroke-dashoffset="${offset}"></circle>
-          </svg>
-          <span class="ring-pct ${pctCls}">${p.toFixed(0)}%</span>
-        </div>
-        <div class="ring-meta">
-          <span class="ring-lbl">${esc(label)}</span>
-          <span class="ring-sub${subWarn ? ' warn' : ''}"${sub ? '' : ' hidden'}>${esc(sub)}</span>
-        </div>
-      </div>`;
-  }
-
-  function fmtResetLeft(unixSec) {
-    if (!unixSec || unixSec <= 0) return '';
-    const diff = unixSec - Math.floor(Date.now() / 1000);
-    if (diff <= 0) return '即将重置';
-    const mins = Math.floor(diff / 60);
-    const hrs = Math.floor(mins / 60);
-    const days = Math.floor(hrs / 24);
-    if (days > 0) {
-      const remH = hrs % 24;
-      return remH > 0 ? `${days}天${remH}小时` : `${days}天`;
-    }
-    if (hrs > 0) {
-      const remM = mins % 60;
-      return remM > 0 ? `${hrs}小时${remM}分` : `${hrs}小时`;
-    }
-    return `${Math.max(1, mins)}分钟`;
-  }
-
-  function fmtDurationZh(sec) {
-    const s = Math.max(0, Math.round(Number(sec || 0)));
-    if (s < 60) return `${s}秒`;
-    const mins = Math.floor(s / 60);
-    const remS = s % 60;
-    if (mins < 60) return remS > 0 ? `${mins}分${remS}秒` : `${mins}分钟`;
-    const hrs = Math.floor(mins / 60);
-    const remM = mins % 60;
-    return remM > 0 ? `${hrs}小时${remM}分` : `${hrs}小时`;
-  }
-
-  function humanizeError(err) {
-    const raw = String((err && err.message) ? err.message : err || '未知错误').trim();
-    const low = raw.toLowerCase();
-    if (low.includes('failed to fetch') || low.includes('networkerror') || low.includes('load failed')) {
-      return '无法连接本地后台服务，请确认 AgyMate 服务正在运行';
-    }
-    if (low.includes('aborted') || low.includes('timeout')) {
-      return '请求响应超时，请稍后重试';
-    }
-    if (/^http\s+5\d\d$/i.test(raw)) {
-      return `后台服务暂时繁忙（状态码 ${raw.replace(/\D+/g, '')}）`;
-    }
-    if (/^http\s+404$/i.test(raw)) {
-      return '请求的接口不存在，请确认后台服务已更新至最新版本';
-    }
-    return raw;
-  }
-
-  // ---- 中文化语义兜底映射 ----
-  const CTX_GROUP_ZH = {
-    'system prompt': '系统提示词',
-    'system_prompt': '系统提示词',
-    'system instructions': '系统指令',
-    'system': '系统指令',
-    'tool definitions': '工具定义',
-    'tool_definitions': '工具定义',
-    'tools': '内置工具定义',
-    'mcp tools': '扩展工具 (MCP)',
-    'mcp_servers': '扩展工具服务',
-    'mcp': '扩展工具服务',
-    'subagents': '子代理配置',
-    'plugins': '插件目录',
-    'featured_plugins': '精选插件目录',
-    'chat messages': '对话消息历史',
-    'conversation history': '对话消息历史',
-    'chat history': '对话消息历史',
-    'messages': '对话消息',
-    'history': '历史上下文',
-    'tool outputs': '工具输出',
-    'tool results': '工具返回结果',
-    'tool_results': '工具返回结果',
-    'user messages': '用户输入',
-    'user input': '用户输入',
-    'assistant messages': '模型回复',
-    'model responses': '模型回复',
-    'workspace': '工作区上下文',
-    'files': '引用文件',
-    'file context': '文件上下文',
-    'code context': '代码上下文',
-    'memories': '长期记忆',
-    'memory': '长期记忆',
-    'rules': '自定义规则',
-    'user_rules': '用户全局规则',
-    'user rules': '用户全局规则',
-    'skills': '技能指令',
-    'identity': '身份设定',
-    'artifacts': '产物规范',
-    'conversation_transcript': '转录规范',
-    'guidelines': '安全准则',
-    'communication_style': '回复风格',
-    'slash_commands': '快捷命令',
-    'messaging': '异步消息机制',
-    'user_information': '工作区环境信息',
-    'swarm_worker': '多代理协作规范',
-    'other': '其他开销',
-    'misc': '其他内容',
-    'overhead': '协议开销',
-  };
-
-  function localizeContextGroup(name) {
-    const raw = String(name || '').trim();
-    if (!raw) return '未分类项';
-    const hit = CTX_GROUP_ZH[raw.toLowerCase()];
-    if (hit) return hit;
-    return raw;
-  }
-
-  function localizeQuotaGroup(groupRaw) {
-    const g = String(groupRaw || '').trim();
-    if (!g) return '';
-    const low = g.toLowerCase();
-    if (low === 'gemini models' || low === 'gemini') return 'Gemini';
-    if (low.includes('claude') && low.includes('gpt')) return 'Claude / GPT';
-    if (low === 'claude models' || low === 'claude') return 'Claude';
-    if (low === 'gpt models' || low === 'openai') return 'GPT';
-    return g.replace(/\s+models$/i, '');
-  }
-
-  function shortPlanName(plan) {
-    const raw = String(plan || '').trim();
-    if (!raw) return '';
-    const low = raw.toLowerCase();
-    if (low.includes('ultra')) return 'Ultra';
-    if (low.includes('pro')) return 'Pro';
-    if (low.includes('team')) return 'Team';
-    if (low.includes('enterprise')) return 'Enterprise';
-    if (low.includes('starter')) return 'Starter';
-    if (low.includes('free')) return 'Free';
-    return raw.replace(/^google\s+ai\s+/i, '').replace(/\s+quota$/i, '').trim();
-  }
-
-  function localizeQuotaWindow(bucket) {
-    const win = String(bucket.window || '').trim().toLowerCase();
-    const disp = String(bucket.displayName || '').trim();
-    const dlow = disp.toLowerCase();
-    if (win === '5h' || dlow.includes('five hour') || dlow.includes('5-hour') || dlow.includes('5 hour') || dlow === '5h') {
-      return '5h';
-    }
-    if (win === 'weekly' || win === '7d' || dlow.includes('weekly') || dlow.includes('7-day')) {
-      return '周';
-    }
-    if (win === 'daily' || win === '24h' || dlow.includes('daily')) {
-      return '日';
-    }
-    if (win === 'monthly' || dlow.includes('monthly')) {
-      return '月';
-    }
-    if (!disp) return '配额';
-    return disp
-      .replace(/\blimit\s+remaining\b/gi, '')
-      .replace(/\bremaining\b/gi, '')
-      .trim() || '配额';
-  }
-
-  function localizeQuotaName(bucket) {
-    if (!bucket) return '配额';
-    const grp = localizeQuotaGroup(bucket.groupName);
-    const winLabel = localizeQuotaWindow(bucket);
-    if (grp && !winLabel.toLowerCase().includes(grp.toLowerCase())) {
-      return `${grp} · ${winLabel}`;
-    }
-    return winLabel || grp || '配额';
-  }
-
-  function sortQuotaBuckets(buckets) {
-    const winRank = (b) => {
-      const w = String(b.window || '').toLowerCase();
-      const d = String(b.displayName || '').toLowerCase();
-      if (w === '5h' || d.includes('five hour') || d.includes('5-hour')) return 1;
-      if (w === 'daily' || d.includes('daily')) return 2;
-      if (w === 'weekly' || d.includes('weekly')) return 3;
-      return 4;
-    };
-    return (buckets || []).slice().sort((a, b) => {
-      if (!!a.disabled !== !!b.disabled) return a.disabled ? 1 : -1;
-      const ga = String(a.groupName || '');
-      const gb = String(b.groupName || '');
-      const cmp = ga.localeCompare(gb);
-      if (cmp !== 0) return cmp;
-      return winRank(a) - winRank(b);
-    });
-  }
-
-  function localizeGranularity(gran) {
-    const low = String(gran || '').trim().toLowerCase();
-    if (!low) return '';
-    if (low === 'hour' || low === 'hourly' || low === '1h' || low === '小时') return '按小时';
-    if (low === 'day' || low === 'daily' || low === '1d' || low === '天') return '按天';
-    if (low === '15m' || low === '15min') return '按15分钟';
-    if (low === '5m' || low === '5min') return '按5分钟';
-    if (low === 'month' || low === 'monthly' || low === '月') return '按月';
-    return gran;
-  }
-
-  function localizePresetLabel(label, preset) {
-    const map = {
-      today: '今日',
-      yesterday: '昨日',
-      last_5h: '近5小时',
-      last_7d: '近7天',
-      this_month: '本月',
-      all_time: '全部时间',
-    };
-    if (preset && map[preset]) return map[preset];
-    const raw = String(label || '').trim();
-    if (raw === '近5h') return '近5小时';
-    return raw || '当前区间';
-  }
-
-  function renderEmptyState(title, hint = '', actionHtml = '') {
-    return `
-      <div class="empty-state tone-empty-state">
-        <div class="empty-title"${hint ? ` data-tip="${esc(hint)}"` : ''}>${esc(title)}</div>
-        ${actionHtml ? `<div class="empty-act">${actionHtml}</div>` : ''}
-      </div>`;
-  }
-
-  // ---- 统一毛玻璃悬停提示管理器 (#tip-host) ----
-  let activeTipTarget = null;
-  let tipShowTimer = null;
-  let tipHideTimer = null;
-
-  function positionTip(el) {
-    const tip = $('tip-host');
-    if (!tip || !el || !el.isConnected) return;
-    const ar = el.getBoundingClientRect();
-    if (ar.width === 0 && ar.height === 0) {
-      hideTip(true);
-      return;
-    }
-    tip.style.left = '-9999px';
-    tip.style.top = '-9999px';
-    tip.hidden = false;
-    const tr = tip.getBoundingClientRect();
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 800;
-    const left = Math.max(8, Math.min(vw - tr.width - 8, Math.round(ar.left + ar.width / 2 - tr.width / 2)));
-    const spaceAbove = ar.top - 8;
-    const spaceBelow = vh - ar.bottom - 8;
-    const placeAbove = spaceAbove >= tr.height + 6 || (spaceAbove > spaceBelow && spaceBelow < tr.height + 6);
-    const rawTop = placeAbove ? (ar.top - tr.height - 7) : (ar.bottom + 7);
-    const top = Math.max(8, Math.min(vh - tr.height - 8, Math.round(rawTop)));
-    tip.classList.toggle('below', !placeAbove);
-    tip.style.left = left + 'px';
-    tip.style.top = top + 'px';
-  }
-
-  function showTip(el, instant = false) {
-    if (!el || !el.dataset || !el.dataset.tip) return;
-    if (tipHideTimer) { clearTimeout(tipHideTimer); tipHideTimer = null; }
-    if (tipShowTimer) { clearTimeout(tipShowTimer); tipShowTimer = null; }
-    const popHost = $('pop-host');
-    if (popHost && !popHost.hidden && !el.closest('#pop-host')) return;
-
-    const renderNow = () => {
-      const tip = $('tip-host');
-      if (!tip || !el.isConnected || !el.dataset.tip) return;
-      activeTipTarget = el;
-      const title = el.dataset.tipTitle || '';
-      const body = el.dataset.tip || '';
-      tip.innerHTML = `${title ? `<div class="tip-title">${esc(title)}</div>` : ''}<div class="tip-body">${esc(body)}</div>`;
-      positionTip(el);
-    };
-
-    if (instant || el.classList.contains('help-dot')) {
-      renderNow();
-    } else {
-      tipShowTimer = setTimeout(renderNow, 90);
-    }
-  }
-
-  function hideTip(immediate = false) {
-    if (tipShowTimer) { clearTimeout(tipShowTimer); tipShowTimer = null; }
-    const doHide = () => {
-      if (tipHideTimer) { clearTimeout(tipHideTimer); tipHideTimer = null; }
-      const tip = $('tip-host');
-      if (tip) tip.hidden = true;
-      activeTipTarget = null;
-    };
-    if (immediate) {
-      doHide();
-    } else {
-      if (tipHideTimer) clearTimeout(tipHideTimer);
-      tipHideTimer = setTimeout(doHide, 60);
-    }
-  }
-
-  function syncActiveTipAfterRender() {
-    if (activeTipTarget && !activeTipTarget.isConnected) {
-      hideTip(true);
-    }
-  }
-
-  // ---- 轻提示胶囊 Toast ----
-  let statusTimer = null;
-  const TOAST_ICONS = {
-    ok: '<svg width="13" height="13" viewBox="0 0 14 14" fill="none"><circle cx="7" cy="7" r="5.8" stroke="currentColor" stroke-width="1.4"/><path d="M4.5 7.2 6.2 8.9 9.6 5.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    err: '<svg width="13" height="13" viewBox="0 0 14 14" fill="none"><circle cx="7" cy="7" r="5.8" stroke="currentColor" stroke-width="1.4"/><path d="M7 4.3v3.3M7 9.6v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
-    warn: '<svg width="13" height="13" viewBox="0 0 14 14" fill="none"><path d="M7 2.2 12.6 11.8H1.4L7 2.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><path d="M7 5.8v2.6M7 10.1v.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
-    busy: '<span class="btn-spin"></span>',
-  };
-
-  function showStatus(msg, kind = '', ttlMs = 0) {
-    const el = $('status-pill');
-    if (!el) return;
-    const toneCls = (kind === 'ok' || kind === 'err' || kind === 'warn') ? kind : '';
-    const iconHtml = TOAST_ICONS[kind] ? `<span class="st-ico">${TOAST_ICONS[kind]}</span>` : '';
-    el.innerHTML = `${iconHtml}<span>${esc(msg)}</span>`;
-    el.className = 'status lift tone-glass-floating' + (toneCls ? ' ' + toneCls : '');
-    el.hidden = false;
-    clearTimeout(statusTimer);
-    if (kind === 'busy' && ttlMs <= 0) return;
-    const delay = ttlMs > 0 ? ttlMs : (kind === 'err' ? 4600 : 2800);
-    statusTimer = setTimeout(() => { el.hidden = true; }, delay);
-  }
-
-  function flashEl(el) {
-    if (!el) return;
-    el.classList.remove('flash');
-    void el.offsetWidth;
-    el.classList.add('flash');
-  }
-
-  async function copyText(text, label = '内容') {
-    const str = String(text ?? '');
-    if (!str) return false;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(str);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = str;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
-      }
-      showStatus(`已复制${label}`, 'ok');
-      return true;
-    } catch {
-      showStatus(`复制${label}失败，请手动选中复制`, 'warn');
-      return false;
-    }
-  }
 
   const HUB_TOKEN = document.querySelector('meta[name="agymate-token"]')?.content || '';
 
@@ -992,280 +558,7 @@
   }
 
   // ---- 分段滑块动画同步 ----
-  function syncSegThumb(segEl, instant = false) {
-    if (!segEl) return;
-    const thumb = segEl.querySelector('.thumb');
-    const active = segEl.querySelector('.opt.on');
-    if (!thumb || !active) return;
-    if (instant) segEl.classList.add('still');
-    thumb.style.width = active.offsetWidth + 'px';
-    thumb.style.transform = `translateX(${active.offsetLeft}px)`;
-    if (instant) {
-      void thumb.offsetWidth;
-      segEl.classList.remove('still');
-    }
-  }
-
-  function syncAllSegs(instant = false) {
-    document.querySelectorAll('.segs').forEach((s) => syncSegThumb(s, instant));
-  }
-
-  // ---- 统一模态框管理器（支持焦点锁定、Escape 关闭、防背景滚动、异步防重提） ----
-  const modalStack = [];
-  let modalBusy = false;
-  let openFocusTimer = null;
-
-  const MODAL_ICONS = {
-    danger: '<svg width="17" height="17" viewBox="0 0 16 16" fill="none"><path d="M8 2.2 14.2 13H1.8L8 2.2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 6.2v3.2M8 11.2v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
-    warn: '<svg width="17" height="17" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><path d="M8 5v3.5M8 10.7v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
-    accent: '<svg width="17" height="17" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.2v3.6M8 5.1v.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
-    ok: '<svg width="17" height="17" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/><path d="M5.2 8.2 7.1 10.1 11 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  };
-
-  function getFocusableElements(container) {
-    if (!container) return [];
-    return Array.from(
-      container.querySelectorAll('button:not(:disabled), input:not(:disabled), [href], [tabindex]:not([tabindex="-1"])'),
-    ).filter((el) => !el.hidden && el.offsetParent !== null);
-  }
-
-  function openModal(modalEl, focusEl = null) {
-    if (!modalEl) return;
-    hideTip(true);
-    closePop();
-    modalEl.__modalGen = (modalEl.__modalGen || 0) + 1;
-    const prevFocus = document.activeElement;
-    modalEl.classList.remove('closing');
-    modalEl.hidden = false;
-    document.body.classList.add('scroll-locked');
-
-    const existingIdx = modalStack.findIndex((m) => m.el === modalEl);
-    if (existingIdx >= 0) modalStack.splice(existingIdx, 1);
-    modalStack.push({ el: modalEl, prevFocus });
-
-    if (openFocusTimer) {
-      clearTimeout(openFocusTimer);
-      openFocusTimer = null;
-    }
-    const openGen = modalEl.__modalGen;
-    openFocusTimer = setTimeout(() => {
-      openFocusTimer = null;
-      if (modalEl.hidden || modalEl.__modalGen !== openGen) return;
-      const target = focusEl || getFocusableElements(modalEl)[0];
-      if (target && typeof target.focus === 'function') {
-        target.focus({ preventScroll: true });
-      }
-    }, 30);
-  }
-
-  function closeModal(modalEl, immediate = false) {
-    if (!modalEl || modalEl.hidden) return;
-    if (modalBusy) return;
-    if (!immediate && modalEl.classList.contains('closing')) return;
-    const gen = (modalEl.__modalGen = (modalEl.__modalGen || 0) + 1);
-    if (openFocusTimer) {
-      clearTimeout(openFocusTimer);
-      openFocusTimer = null;
-    }
-    closePop();
-
-    const idx = modalStack.findIndex((m) => m.el === modalEl);
-    const entry = idx >= 0 ? modalStack.splice(idx, 1)[0] : null;
-
-    let finished = false;
-    const finish = () => {
-      if (finished || modalEl.__modalGen !== gen) return;
-      finished = true;
-      modalEl.classList.remove('closing');
-      modalEl.hidden = true;
-      if (modalStack.length === 0) {
-        document.body.classList.remove('scroll-locked');
-      }
-      if (entry && entry.prevFocus && typeof entry.prevFocus.focus === 'function' && entry.prevFocus.isConnected) {
-        try { entry.prevFocus.focus({ preventScroll: true }); } catch {}
-      }
-    };
-
-    const reduceMotion = (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-      || document.documentElement.dataset.toneMotion === 'instant';
-    if (immediate || reduceMotion) {
-      finish();
-    } else {
-      modalEl.classList.add('closing');
-      const anims = typeof modalEl.getAnimations === 'function'
-        ? modalEl.getAnimations({ subtree: true }).filter((a) => {
-            if (a.playState !== 'running' && a.playState !== 'pending') return false;
-            const timing = a.effect && typeof a.effect.getTiming === 'function' ? a.effect.getTiming() : null;
-            return !timing || timing.iterations !== Infinity;
-          })
-        : [];
-      if (anims.length > 0) {
-        Promise.all(anims.map((a) => a.finished.catch(() => {}))).then(finish);
-        if (document.hidden) {
-          const checkStall = () => {
-            if (finished || modalEl.__modalGen !== gen) return;
-            const advancing = anims.some((a) => a.playState === 'running' && (Number(a.currentTime) || 0) > 0);
-            if (!advancing) finish();
-            else setTimeout(checkStall, 250);
-          };
-          setTimeout(checkStall, 300);
-        }
-      } else {
-        finish();
-      }
-    }
-  }
-
-  function setBtnBusy(btn, busy, busyLabel = '处理中…') {
-    if (!btn) return;
-    if (busy) {
-      if (!btn.dataset.origHtml) {
-        btn.dataset.origHtml = btn.innerHTML;
-        btn.dataset.origMinW = btn.style.minWidth || '';
-        const w = btn.offsetWidth;
-        if (w > 0) btn.style.minWidth = `${w}px`;
-      }
-      btn.disabled = true;
-      btn.innerHTML = `<span class="btn-spin" aria-hidden="true"></span><span>${esc(busyLabel)}</span>`;
-    } else {
-      btn.disabled = false;
-      if (btn.dataset.origHtml) {
-        btn.innerHTML = btn.dataset.origHtml;
-        btn.style.minWidth = btn.dataset.origMinW || '';
-        delete btn.dataset.origHtml;
-        delete btn.dataset.origMinW;
-      }
-    }
-  }
-
-  // 通用中文确认弹窗控制器
-  let activeConfirmAction = null;
-  function openConfirmModal(opts = {}) {
-    const modal = $('confirm-modal');
-    if (!modal) return;
-    const tone = opts.tone || (opts.danger !== false ? 'danger' : 'accent');
-    const iconBox = $('cfm-icon');
-    iconBox.className = `modal-icon ${tone}`;
-    iconBox.innerHTML = MODAL_ICONS[tone] || MODAL_ICONS.danger;
-
-    $('cfm-title').textContent = opts.title || '请确认操作';
-    const subEl = $('cfm-sub');
-    if (opts.sub) {
-      subEl.textContent = opts.sub;
-      subEl.hidden = false;
-    } else {
-      subEl.hidden = true;
-    }
-
-    $('cfm-desc').textContent = opts.desc || '';
-
-    const metaEl = $('cfm-meta');
-    const rows = Array.isArray(opts.meta) ? opts.meta.filter((r) => r && r.k) : [];
-    if (rows.length > 0) {
-      metaEl.innerHTML = rows.map((r) => `
-        <div class="cfm-kv">
-          <span>${esc(r.k)}</span>
-          <b class="${esc(r.cls || '')}">${esc(r.v)}</b>
-        </div>`).join('');
-      metaEl.hidden = false;
-    } else {
-      metaEl.innerHTML = '';
-      metaEl.hidden = true;
-    }
-
-    const errEl = $('cfm-error');
-    errEl.hidden = true;
-    errEl.textContent = '';
-
-    const cancelBtn = $('cfm-cancel-btn');
-    const okBtn = $('cfm-ok-btn');
-    cancelBtn.textContent = opts.cancelLabel || '取消';
-    delete okBtn.dataset.origHtml;
-    okBtn.disabled = false;
-    okBtn.textContent = opts.okLabel || '确认执行';
-    okBtn.className = opts.danger !== false ? 'text danger-fill' : 'text primary';
-
-    activeConfirmAction = async () => {
-      if (modalBusy) return;
-      errEl.hidden = true;
-      if (typeof opts.onConfirm !== 'function') {
-        closeModal(modal);
-        return;
-      }
-      modalBusy = true;
-      cancelBtn.disabled = true;
-      $('cfm-close-btn').disabled = true;
-      setBtnBusy(okBtn, true, opts.busyLabel || '执行中…');
-      try {
-        await opts.onConfirm();
-        modalBusy = false;
-        cancelBtn.disabled = false;
-        $('cfm-close-btn').disabled = false;
-        setBtnBusy(okBtn, false);
-        closeModal(modal);
-      } catch (err) {
-        modalBusy = false;
-        cancelBtn.disabled = false;
-        $('cfm-close-btn').disabled = false;
-        setBtnBusy(okBtn, false);
-        errEl.textContent = humanizeError(err);
-        errEl.hidden = false;
-      }
-    };
-
-    openModal(modal, opts.danger !== false ? cancelBtn : okBtn);
-  }
-
-  // 通用中文详情与引导模态框控制器
-  function openDetailModal(opts = {}) {
-    const modal = $('detail-modal');
-    if (!modal) return;
-    const tone = opts.tone || 'accent';
-    const iconBox = $('dtl-icon');
-    iconBox.className = `modal-icon ${tone}`;
-    iconBox.innerHTML = MODAL_ICONS[tone] || MODAL_ICONS.accent;
-
-    $('dtl-title').textContent = opts.title || '详情信息';
-    const subEl = $('dtl-sub');
-    if (opts.sub) {
-      subEl.textContent = opts.sub;
-      subEl.hidden = false;
-    } else {
-      subEl.hidden = true;
-    }
-
-    $('dtl-body').innerHTML = opts.bodyHtml || '';
-
-    const foot = $('dtl-foot');
-    const actions = Array.isArray(opts.actions) ? opts.actions : [];
-    const btnsHtml = actions.map((a, idx) => `
-      <button type="button" class="text ${esc(a.cls || '')}" data-dtl-act="${idx}">${esc(a.label)}</button>
-    `).join('') + `<button type="button" class="text ${actions.some((a) => (a.cls || '').includes('primary')) ? '' : 'primary'}" id="dtl-ok-btn">${esc(opts.closeLabel || '关闭')}</button>`;
-    foot.innerHTML = btnsHtml;
-
-    foot.querySelectorAll('button[data-dtl-act]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const actDef = actions[Number(btn.dataset.dtlAct)];
-        if (!actDef || typeof actDef.onClick !== 'function') return;
-        btn.disabled = true;
-        try {
-          const ret = await actDef.onClick();
-          if (actDef.closeOnDone && ret !== false) closeModal(modal);
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    });
-
-    $('dtl-ok-btn')?.addEventListener('click', () => closeModal(modal));
-    openModal(modal, $('dtl-ok-btn'));
-  }
-
   // ---- 自定义毛玻璃下拉菜单控制器（完整键盘可达性 + 边缘防裁剪） ----
-  let activePopField = null;
-  let activePopOptions = [];
-  let activePopOnPick = null;
-  let activePopFocusIdx = -1;
 
   function syncFieldLabel(id) {
     const def = SELECT_DEFS[id];
@@ -1276,6 +569,8 @@
     const vEl = btn.querySelector('.v');
     if (vEl && match) vEl.textContent = match.shortLabel || match.label;
   }
+
+  NS.syncFieldLabel = syncFieldLabel;
 
   function syncAllSelectLabels() {
     Object.keys(SELECT_DEFS).forEach(syncFieldLabel);
@@ -1357,110 +652,6 @@
       const btn = $(id);
       if (btn) btn.hidden = base.length <= 1 && def.get() === 'all';
     });
-  }
-
-  function updatePopFocusVisual() {
-    const host = $('pop-host');
-    if (!host || host.hidden) return;
-    const items = host.querySelectorAll('.pop-item');
-    items.forEach((el, idx) => {
-      const focused = idx === activePopFocusIdx;
-      el.classList.toggle('focus', focused);
-      if (focused) {
-        el.scrollIntoView({ block: 'nearest' });
-      }
-    });
-  }
-
-  function closePop(restoreFocus = false) {
-    const host = $('pop-host');
-    if (host) host.hidden = true;
-    const prevField = activePopField;
-    if (activePopField) {
-      activePopField.classList.remove('open');
-      activePopField.removeAttribute('aria-expanded');
-      activePopField = null;
-    }
-    activePopOptions = [];
-    activePopOnPick = null;
-    activePopFocusIdx = -1;
-    if (restoreFocus && prevField && typeof prevField.focus === 'function') {
-      prevField.focus({ preventScroll: true });
-    }
-  }
-
-  function openPopoverHost(anchorEl, options, curVal, onPick) {
-    const host = $('pop-host');
-    if (!anchorEl || !host || !Array.isArray(options) || !options.length) return;
-    hideTip(true);
-
-    if (activePopField === anchorEl && !host.hidden) {
-      closePop();
-      return;
-    }
-    closePop();
-
-    activePopField = anchorEl;
-    activePopOptions = options;
-    activePopOnPick = onPick;
-    anchorEl.classList.add('open');
-    anchorEl.setAttribute('aria-expanded', 'true');
-
-    const selIdx = curVal !== undefined ? options.findIndex((o) => o.value === curVal) : -1;
-    activePopFocusIdx = selIdx >= 0 ? selIdx : 0;
-
-    host.innerHTML = options.map((opt, idx) => {
-      const selected = curVal !== undefined && opt.value === curVal;
-      const focused = idx === activePopFocusIdx;
-      return `
-        <button type="button" class="pop-item ${selected ? 'on' : ''} ${focused ? 'focus' : ''}" role="option" aria-selected="${selected}" data-pop-idx="${idx}"${opt.desc ? ` data-tip="${esc(opt.desc)}"` : ''}>
-          <span class="pm-check">${selected ? '<svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.2 6.4 4.8 9 9.8 3.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>' : ''}</span>
-          <span class="pi-body">
-            <span class="pi-label">${esc(opt.label)}</span>
-          </span>
-        </button>`;
-    }).join('');
-
-    host.style.left = '8px';
-    host.style.top = '8px';
-    const rect = anchorEl.getBoundingClientRect();
-    const minW = Math.min(window.innerWidth - 16, Math.max(168, Math.round(rect.width)));
-    host.style.minWidth = minW + 'px';
-    host.hidden = false;
-
-    const popRect = host.getBoundingClientRect();
-    const spaceBelow = window.innerHeight - rect.bottom - 10;
-    const openUp = spaceBelow < Math.min(popRect.height, 220) && rect.top > spaceBelow;
-    host.classList.toggle('up', openUp);
-
-    let left = rect.left;
-    if (left + popRect.width > window.innerWidth - 8) {
-      left = window.innerWidth - popRect.width - 8;
-    }
-    left = Math.max(8, left);
-
-    const top = openUp
-      ? Math.max(8, rect.top - popRect.height - 6)
-      : Math.min(window.innerHeight - popRect.height - 8, rect.bottom + 6);
-
-    host.style.left = Math.round(left) + 'px';
-    host.style.top = Math.round(top) + 'px';
-    host.style.setProperty('--ox', Math.max(16, Math.min(popRect.width - 16, Math.round(rect.left - left + rect.width / 2))) + 'px');
-
-    host.querySelectorAll('.pop-item').forEach((item) => {
-      item.addEventListener('mouseenter', () => {
-        activePopFocusIdx = Number(item.dataset.popIdx);
-        updatePopFocusVisual();
-      });
-      item.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const picked = options[Number(item.dataset.popIdx)];
-        closePop(true);
-        if (picked && onPick) onPick(picked);
-      });
-    });
-
-    updatePopFocusVisual();
   }
 
   function openPop(fieldBtn) {
@@ -1601,13 +792,17 @@
     state.view = view;
     hideTip(true);
     closePop();
-    document.querySelectorAll('#main-nav .opt, #mobile-nav .mnav-btn').forEach((btn) => {
+    document.querySelectorAll('#sidebar .opt[data-view], #mobile-nav .mnav-btn').forEach((btn) => {
       const on = btn.dataset.view === view;
       btn.classList.toggle('on', on);
       if (btn.getAttribute('role') === 'tab') {
         btn.setAttribute('aria-selected', on ? 'true' : 'false');
       }
     });
+    if (view === 'colab' || view === 'perks' || view === 'doctor' || view === 'storage') {
+      const navMore = $('nav-more');
+      if (navMore && !navMore.open) navMore.open = true;
+    }
     const crumb = $('crumb-current');
     if (crumb) crumb.textContent = VIEW_TITLES[view] || view;
     document.querySelectorAll('.view-panel').forEach((sec) => {
@@ -1687,6 +882,8 @@
     if (warnDocs > 0) {
       docBadge.textContent = String(warnDocs);
       docBadge.hidden = false;
+      const navMore = $('nav-more');
+      if (navMore && !navMore.open) navMore.open = true;
     } else {
       docBadge.hidden = true;
     }
@@ -2312,195 +1509,6 @@
     el.hidden = false;
   }
 
-  function renderColabRadar(colab) {
-    const idleHost = $('colab-radar-host');
-    const urgentHost = $('colab-radar-urgent-host');
-    if (!idleHost && !urgentHost) return;
-    if (!colab || !colab.enabled) {
-      if (renderFp.colabRadar !== 'off') {
-        renderFp.colabRadar = 'off';
-        if (idleHost) idleHost.innerHTML = '';
-        if (urgentHost) urgentHost.innerHTML = '';
-      }
-      return;
-    }
-
-    const cards = Array.isArray(colab.accounts) && colab.accounts.length > 0
-      ? colab.accounts
-      : (colab.status === 'empty' || (!colab.ok && colab.status === 'missing_cli'))
-        ? []
-        : [colab];
-
-    const poolBal = Number(colab.currentBalance || 0);
-    const poolRate = Number(colab.consumptionRateHourly || 0);
-    const poolBurning = Number(colab.assignmentsCount || 0) > 0 || poolRate > 0.01;
-    const poolOrphan = Number(colab.orphanCount || 0) > 0;
-    const isUrgent = poolBurning || poolOrphan;
-
-    const colabFp = JSON.stringify([
-      isUrgent ? 1 : 0,
-      Math.round(poolBal * 10),
-      Math.round(poolRate * 100),
-      colab.assignmentsCount || 0,
-      colab.orphanCount || 0,
-      colab.status || '',
-      colab.ok ? 1 : 0,
-      cards.map((c) => [c.account, c.ok ? 1 : 0, c.status, Math.round((c.currentBalance || 0) * 10), c.assignmentsCount || 0, c.orphanCount || 0, c.activeMinutes || 0]),
-    ]);
-    if (renderFp.colabRadar === colabFp) return;
-    renderFp.colabRadar = colabFp;
-
-    // Essential First (Tone UI P0-03): When Colab is idle or needs re-auth, collapse into a quiet
-    // 38px hairline bar below accounts so quota rings stay above the fold.
-    if (!isUrgent) {
-      if (urgentHost) urgentHost.innerHTML = '';
-      if (!idleHost) return;
-      const needReauth = cards.find((c) => !c.ok && (c.status === 'unauthenticated' || c.source === 'oauth'));
-      const anyOk = cards.some((c) => c.ok);
-      const statusBadge = needReauth
-        ? '<span class="badge pill warn">需重连</span>'
-        : anyOk
-          ? `<span class="badge pill ok"><i class="b-dot"></i>空闲</span>`
-          : '<span class="badge pill">未绑定</span>';
-      const metaText = anyOk
-        ? `${poolBal.toFixed(1)} CCU · ${cards.length} 账号`
-        : (needReauth ? (needReauth.account || '需重新授权') : '未绑定 Colab 账号');
-      const primaryAct = needReauth
-        ? `<button type="button" class="text ghost" data-colab-act="relogin" data-email="${esc(needReauth.account || '')}">重连</button>`
-        : `<button type="button" class="text ghost" data-colab-act="bind-menu" id="btn-colab-bind">+ 绑定</button>`;
-      idleHost.innerHTML = `
-        <div class="colab-idle-bar">
-          <div class="colab-idle-main">
-            <span class="colab-idle-title">Colab 算力</span>
-            ${statusBadge}
-            <span class="colab-idle-meta">${esc(metaText)}</span>
-          </div>
-          <div class="acts">
-            <button type="button" class="text ghost" data-colab-act="workbench">工作台</button>
-            <button type="button" class="text ghost" data-colab-act="refresh">巡检</button>
-            ${primaryAct}
-          </div>
-        </div>
-      `;
-      return;
-    }
-
-    if (idleHost) idleHost.innerHTML = '';
-    const host = urgentHost || idleHost;
-    const poolMetaHtml = cards.length
-      ? `<span class="badge mono" data-tip="${poolBurning ? `${poolRate.toFixed(2)} CCU/h` : '当前空闲'}">${poolBal.toFixed(1)} CCU</span>`
-      : '';
-
-    const renderColabCard = (ca) => {
-      const bal = Number(ca.currentBalance || 0);
-      const allowance = Number(ca.monthlyAllowance || colab.monthlyAllowance || 2000);
-      const rate = Number(ca.consumptionRateHourly || 0);
-      const activeCount = Number(ca.assignmentsCount || 0);
-      const orphanCount = Number(ca.orphanCount || 0);
-      const burning = activeCount > 0 || rate > 0.01;
-      const hasOrphan = orphanCount > 0;
-      const email = ca.account || '';
-
-      const checkedTime = ca.checkedAt ? new Date(ca.checkedAt * 1000).toLocaleTimeString(activeLocale(), { hour12: false }) : '--';
-      const subMsg = ca.ok ? `${checkedTime} · 运行 ${activeCount} 台` : (ca.lastError || '需重新授权');
-
-      let statusBadge = `<span class="badge pill ok" data-tip="${esc(subMsg)}"><i class="b-dot"></i>空闲</span>`;
-      if (!ca.ok) {
-        const label = ca.status === 'unauthenticated' ? '需重连' : ca.status === 'missing_cli' ? '待配置' : '异常';
-        statusBadge = `<span class="badge pill ${ca.status === 'unauthenticated' ? 'warn' : 'err'}" data-tip="${esc(subMsg)}">${label}</span>`;
-      } else if (hasOrphan) {
-        statusBadge = `<span class="badge pill err" data-tip="${esc(subMsg)}"><i class="b-dot"></i>孤儿 ${orphanCount}</span>`;
-      } else if (burning) {
-        statusBadge = `<span class="badge pill warn" data-tip="${esc(subMsg)}"><i class="b-dot"></i>运行 ${activeCount || 1} · ${ca.activeMinutes || 0}m</span>`;
-      }
-
-      const pct = allowance > 0 ? Math.max(0, Math.min(100, (bal / allowance) * 100)) : 0;
-      const fillCls = ca.ok ? (pct <= 10 ? 'danger' : pct <= 25 ? 'warn' : '') : '';
-
-      const gpuPills = (ca.eligibleGpus || []).map((g) => `<span class="badge accent">${esc(g)}</span>`).join('');
-      const tpuPills = (ca.eligibleTpus || []).map((t) => `<span class="badge">TPU ${esc(t)}</span>`).join('');
-
-      const sessions = ca.sessions || [];
-      const sessHTML = sessions.length
-        ? `<div class="colab-sess">${sessions.map((s) => `
-            <div class="colab-sess-item">
-              <span><b>${s.orphan ? '孤儿实例' : esc(s.name || '节点')}</b> <span class="badge ${s.orphan ? 'err' : 'warn'}">${esc(s.accelerator || 'GPU')}</span></span>
-              <span class="mono muted-text">${esc(s.endpoint)}</span>
-            </div>`).join('')}</div>`
-        : '';
-
-      const reloginBtn = (ca.source === 'oauth' || ca.status === 'unauthenticated')
-        ? `<button type="button" class="text ghost" data-colab-act="relogin" data-email="${esc(email)}">重连</button>`
-        : '';
-      const nukeBtn = ca.ok
-        ? `<button type="button" class="text ${burning || hasOrphan ? 'danger' : 'ghost'}" data-colab-act="nuke" data-email="${esc(email)}" data-active="${activeCount}" data-orphan="${orphanCount}">清场</button>`
-        : '';
-      const removeBtn = (ca.removable && email)
-        ? `<button type="button" class="text ghost" data-colab-act="remove" data-email="${esc(email)}" data-source="${esc(ca.source || '')}">${ca.source === 'colab-safe' ? '隐藏' : '解绑'}</button>`
-        : '';
-      const hasActs = Boolean(reloginBtn || nukeBtn || removeBtn);
-      const balTip = ca.ok ? `估值 ${fmtMoney(ca.estimatedValueUsd)} / 基准 ${Math.round(allowance)}` : '';
-      const rateTip = !ca.ok ? '' : burning ? `${fmtMoney(ca.burnUsdPerHour)}/h${ca.hoursUntilEmpty > 0 ? ` · 约 ${ca.hoursUntilEmpty.toFixed(1)}h` : ''}` : '空闲';
-
-      return `
-        <article class="subscription-card is-online${hasOrphan ? ' orphan' : burning ? ' burning' : ''}">
-          <div class="subscription-head">
-            <b data-tip="${esc(email || 'Colab')}">${esc(email || 'Colab')}</b>
-            <div class="subscription-head-right">
-              ${statusBadge}
-            </div>
-          </div>
-          <div class="colab-cols">
-            <div class="colab-col"${balTip ? ` data-tip="${esc(balTip)}"` : ''}>
-              <span class="k">余额</span>
-              <span class="v">${ca.ok ? `${bal.toFixed(1)}` : '--'}</span>
-              <div class="quota-track"><i class="${fillCls}" style="width:${pct}%"></i></div>
-            </div>
-            <div class="colab-col"${rateTip ? ` data-tip="${esc(rateTip)}"` : ''}>
-              <span class="k">速率</span>
-              <span class="v${burning ? ' warn-text' : ''}">${ca.ok ? `${rate.toFixed(2)}/h` : '--'}</span>
-            </div>
-            <div class="colab-col">
-              <span class="k">算力</span>
-              <div class="colab-chips">${gpuPills || tpuPills || '<span class="mono muted-text">--</span>'}</div>
-            </div>
-          </div>
-          ${sessHTML}
-          ${hasActs ? `<div class="subscription-foot"><span></span><div class="acts">${reloginBtn}${nukeBtn}${removeBtn}</div></div>` : ''}
-        </article>`;
-    };
-
-    const bodyHTML = cards.length > 0
-      ? cards.map(renderColabCard).join('')
-      : `<div class="list">${renderEmptyState(
-          '未绑定 Colab 账号',
-          '',
-          '<button type="button" class="text primary" data-colab-act="bind-menu">+ 绑定</button>',
-        )}</div>`;
-
-    host.innerHTML = `
-      <div class="section-block">
-        <div class="row-head">
-          <div class="head-with-tip">
-            <span class="label">Colab 算力</span>
-            ${poolMetaHtml}
-          </div>
-          <div class="acts colab-head-tools">
-            <button type="button" class="text ghost" data-colab-act="workbench">工作台</button>
-            <button type="button" class="text ghost" data-colab-act="refresh">巡检</button>
-            <button type="button" class="text" data-colab-act="bind-menu" id="btn-colab-bind">+ 绑定</button>
-            ${(poolBurning || poolOrphan) ? `<button type="button" class="text danger-outline" data-colab-act="nuke" data-email="" data-active="${colab.assignmentsCount || 0}" data-orphan="${colab.orphanCount || 0}">清场</button>` : ''}
-          </div>
-        </div>
-        <div class="subscription-usage${cards.length <= 1 ? ' single' : ''}">
-          ${bodyHTML}
-        </div>
-      </div>
-    `;
-  }
-
-  // ---- 视图 2：账单与趋势 ----
-  let telReqSeq = 0;
   async function loadTelemetry() {
     const seq = ++telReqSeq;
     try {
@@ -2760,144 +1768,6 @@
     syncActiveTipAfterRender();
   }
 
-  function renderHeatmapCard(hm) {
-    const card = $('tel-heatmap-card');
-    const host = $('tel-heatmap-host');
-    if (!card || !host) return;
-    const days = hm?.days || [];
-    if (!days.length) {
-      card.hidden = true;
-      return;
-    }
-    card.hidden = false;
-    let cols = '';
-    for (let i = 0; i < days.length; i += 7) {
-      const colDays = days.slice(i, i + 7);
-      cols += `<div class="hm-col-7">${colDays.map((d) => {
-        const tip = `${d.date} · ${d.calls} 次调用 · ${fmtTokens(d.tokens)} tok · ${fmtMoney(d.costUsd)}`;
-        return `<span class="hm-dot" data-l="${d.level || 0}" data-tip="${esc(tip)}"></span>`;
-      }).join('')}</div>`;
-    }
-    host.innerHTML = cols;
-    host.onmouseover = (e) => {
-      const cell = e.target.closest?.('.hm-dot[data-tip]');
-      if (cell && $('hm-tooltip')) $('hm-tooltip').textContent = cell.getAttribute('data-tip') || '';
-    };
-    host.onmouseleave = () => {
-      if ($('hm-tooltip')) $('hm-tooltip').textContent = '';
-    };
-  }
-
-  function renderTrendSVG(trend) {
-    const host = $('tel-chart-host');
-    const pop = $('chart-hover-pop');
-    if (pop) pop.hidden = true;
-    if (!trend.length) {
-      host.innerHTML = renderEmptyState('暂无趋势数据', '可切换顶部时间区间（如「近7天」或「本月」）查看用量分布');
-      return;
-    }
-
-    const availW = Math.max(320, (host.clientWidth || 640));
-    const maxTok = Math.max(1, ...trend.map((b) => (b.inputTokens || 0) + (b.cacheTokens || 0) + (b.outputTokens || 0)));
-    const H = 192;
-    const padL = 68;
-    const padR = 12;
-    const padB = 26;
-    const padT = 12;
-    const chartH = H - padB - padT;
-    const plotW = Math.max(220, availW - padL - padR);
-    const n = trend.length;
-    const minSlot = n > 24 ? 14 : 24;
-    const innerW = Math.max(plotW, n * minSlot);
-    const W = padL + innerW + padR;
-    const slotW = innerW / Math.max(1, n);
-    const barW = Math.max(9, Math.min(36, Math.round(slotW * 0.56)));
-
-    const gridYs = [
-      { y: padT, lbl: fmtTokens(maxTok) },
-      { y: padT + chartH * 0.5, lbl: fmtTokens(maxTok * 0.5) },
-      { y: padT + chartH, lbl: '0' },
-    ];
-    const gridHtml = gridYs.map((g, idx) => `
-      <line x1="${padL}" y1="${g.y.toFixed(1)}" x2="${W - padR}" y2="${g.y.toFixed(1)}" stroke="${idx === 2 ? 'var(--tone-border)' : 'var(--tone-border-subtle)'}" stroke-width="1"></line>
-      <text x="${padL - 8}" y="${(g.y + 4).toFixed(1)}" text-anchor="end" font-size="12" font-family="var(--tone-font-sans)" fill="var(--tone-ink-faint)" style="font-variant-numeric:tabular-nums">${esc(g.lbl)}</text>
-    `).join('');
-
-    const clipDefs = [];
-    const bars = trend.map((b, i) => {
-      const slotX = padL + i * slotW;
-      const x = slotX + (slotW - barW) / 2;
-      const tot = (b.inputTokens || 0) + (b.cacheTokens || 0) + (b.outputTokens || 0);
-      const rawCache = Math.round(((b.cacheTokens || 0) / maxTok) * chartH);
-      const rawIn = Math.round(((b.inputTokens || 0) / maxTok) * chartH);
-      const rawOut = Math.round(((b.outputTokens || 0) / maxTok) * chartH);
-      const hCache = (b.cacheTokens || 0) > 0 ? Math.max(2, rawCache) : 0;
-      const hIn = (b.inputTokens || 0) > 0 ? Math.max(2, rawIn) : 0;
-      const hOut = (b.outputTokens || 0) > 0 ? Math.max(2, rawOut) : 0;
-      const totalH = Math.min(chartH, hCache + hIn + hOut);
-      const scale = (hCache + hIn + hOut) > chartH ? chartH / (hCache + hIn + hOut) : 1;
-      const sCache = hCache * scale;
-      const sIn = hIn * scale;
-      const sOut = hOut * scale;
-      const yBase = H - padB;
-      const yTop = yBase - totalH;
-      const yCache = yBase - sCache;
-      const yIn = yCache - sIn;
-      const yOut = yIn - sOut;
-      const clipId = `tb-clip-${i}`;
-      if (totalH > 0) {
-        clipDefs.push(`<clipPath id="${clipId}"><rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW}" height="${(totalH + 6).toFixed(1)}" rx="4"></rect></clipPath>`);
-      }
-      const maxLabels = availW < 420 ? 6 : 12;
-      const showLbl = n <= maxLabels || i % Math.ceil(n / maxLabels) === 0;
-      return `
-        <g class="tbar" data-tbar-idx="${i}" data-x="${(x + barW / 2).toFixed(1)}">
-          <rect x="${slotX.toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${chartH}" rx="4" fill="transparent"></rect>
-          ${tot > 0 ? `
-          <g clip-path="url(#${clipId})">
-            <rect x="${x.toFixed(1)}" y="${yCache.toFixed(1)}" width="${barW}" height="${sCache.toFixed(1)}" fill="var(--c3)"></rect>
-            <rect x="${x.toFixed(1)}" y="${yIn.toFixed(1)}" width="${barW}" height="${sIn.toFixed(1)}" fill="var(--c2)"></rect>
-            <rect x="${x.toFixed(1)}" y="${yOut.toFixed(1)}" width="${barW}" height="${sOut.toFixed(1)}" fill="var(--c4)"></rect>
-          </g>` : ''}
-          ${showLbl ? `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="12" font-family="var(--tone-font-sans)" fill="var(--tone-ink-faint)" style="font-variant-numeric:tabular-nums">${esc(b.label)}</text>` : ''}
-        </g>`;
-    }).join('');
-
-    host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="display:block;min-width:100%"><defs>${clipDefs.join('')}</defs>${gridHtml}${bars}</svg>`;
-
-    const showBarTip = (g) => {
-      const idx = Number(g.dataset.tbarIdx);
-      const b = trend[idx];
-      if (!b) return;
-      const tot = (b.inputTokens || 0) + (b.cacheTokens || 0) + (b.outputTokens || 0);
-      $('chart-tooltip').textContent = `${b.label} · ${b.calls || 0} 次调用 · ${fmtMoney(b.totalUsd)} · 共 ${fmtTokens(tot)}`;
-      if (!pop) return;
-      pop.innerHTML = `
-        <div class="chart-pop-head">
-          <span>${esc(b.label)}（${b.calls || 0} 次调用）</span>
-          <em>${fmtMoney(b.totalUsd)}</em>
-        </div>
-        <div class="chart-pop-row"><span><i class="chart-swatch-cache"></i>缓存命中</span><b>${fmtTokens(b.cacheTokens)}</b></div>
-        <div class="chart-pop-row"><span><i class="chart-swatch-in"></i>输入</span><b>${fmtTokens(b.inputTokens)}</b></div>
-        <div class="chart-pop-row"><span><i class="chart-swatch-out"></i>输出</span><b>${fmtTokens(b.outputTokens)}</b></div>
-      `;
-      pop.hidden = false;
-      const stageW = host.parentElement ? host.parentElement.clientWidth : availW;
-      const popW = pop.offsetWidth || 184;
-      const barCenter = Number(g.dataset.x || 0) - (host.scrollLeft || 0);
-      const left = Math.max(6, Math.min(stageW - popW - 6, Math.round(barCenter - popW / 2)));
-      pop.style.left = left + 'px';
-    };
-
-    host.querySelectorAll('.tbar').forEach((g) => {
-      g.addEventListener('mouseenter', () => showBarTip(g));
-      g.addEventListener('click', () => showBarTip(g));
-    });
-    host.addEventListener('mouseleave', () => {
-      if (pop) pop.hidden = true;
-      $('chart-tooltip').textContent = state.defaultChartMeta;
-    });
-  }
 
   // ---- 视图 3：会话与上下文 ----
   // ---- 页面可见性感知、单飞合并与 SSE 节流刷新（防止隐藏桌面窗口/标签空转耗电） ----
@@ -3323,177 +2193,6 @@
     return run;
   }
 
-  function localizeUpdaterIssue(it) {
-    if (!it) return { summary: '', hint: '' };
-    const code = String(it.code || '').toLowerCase();
-    const map = {
-      app_running: {
-        summary: 'Antigravity 正在运行',
-        hint: '替换应用包前需退出 Antigravity（点击一键安全更新时将自动优雅退出）。',
-      },
-      ownership_mismatch: {
-        summary: '应用目录属主异常',
-        hint: '当前目录归属其他用户，可能导致自动更新失败，建议先修复属主。',
-      },
-      quarantine_present: {
-        summary: '检测到 macOS 隔离属性',
-        hint: '应用包带有 com.apple.quarantine 标记，建议清除后重新校验签名。',
-      },
-      pending_corrupted: {
-        summary: '待安装包校验异常',
-        hint: '缓存中的更新包不完整或已损坏，建议等待客户端重新下载。',
-      },
-      sha512_missing: {
-        summary: '缺少 SHA-512 校验清单',
-        hint: '未找到更新包校验摘要，已跳过自动安装以确保安全。',
-      },
-      sha512_mismatch: {
-        summary: 'SHA-512 校验不匹配',
-        hint: '待安装包哈希与官方清单不一致，请清理缓存后重新下载。',
-      },
-      plist_parse_error: {
-        summary: '无法读取应用版本信息',
-        hint: 'Antigravity.app 的 Info.plist 异常，请确认应用安装完整。',
-      },
-      app_not_installed: {
-        summary: '未检测到 Antigravity.app',
-        hint: '请确认已将 Antigravity 安装在 /Applications 目录。',
-      },
-    };
-    if (map[code]) return map[code];
-    return {
-      summary: it.summary || '',
-      hint: it.hint || '',
-    };
-  }
-
-  function buildUpdaterCardHtml(mode) {
-    const u = state.updater;
-    const isSettings = mode === 'settings';
-    if (!u) {
-      if (!isSettings || !state.updaterError) return '';
-      return `
-        <div class="updater-card is-ok">
-          <div class="updater-head">
-            <div class="updater-head-left">
-              <b>AGY 更新助手</b>
-              <span class="badge">暂不可用</span>
-              <span class="updater-meta">${esc(state.updaterError)}</span>
-            </div>
-            <div class="updater-acts">
-              <button type="button" class="text ghost" data-updater-act="refresh">重新检测</button>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-    if (u.supported === false) {
-      if (!isSettings) return '';
-      return `
-        <div class="updater-card is-ok">
-          <div class="updater-head">
-            <div class="updater-head-left">
-              <b>AGY 更新助手</b>
-              <span class="badge">当前环境不支持</span>
-            </div>
-            <div class="updater-acts">
-              <button type="button" class="text ghost" data-updater-act="refresh">重新检测</button>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-
-    const issues = Array.isArray(u.issues) ? u.issues : [];
-    const hasMismatch = !!u.ownershipMismatch;
-    const hasUpdate = !!u.updateAvailable && u.sha512Valid && u.state !== 'corrupted_pending';
-    const actionableIssues = issues.filter((it) => {
-      if (!it) return false;
-      const sev = String(it.severity || '').toLowerCase();
-      if (sev === 'info' && !hasUpdate && !hasMismatch) return false;
-      return true;
-    });
-    const hasErrorIssue = actionableIssues.some((it) => it.severity === 'error' || it.severity === 'critical');
-    const needsAttention = hasMismatch || hasUpdate || actionableIssues.length > 0;
-    if (!isSettings && !needsAttention) return '';
-    const toneCls = (hasMismatch || hasErrorIssue) ? 'is-err' : (needsAttention ? 'is-warn' : 'is-ok');
-
-    let statusBadge = '<span class="badge ok">已是最新</span>';
-    if (hasMismatch) statusBadge = '<span class="badge err">目录属主异常</span>';
-    else if (hasUpdate) statusBadge = '<span class="badge warn">发现新版本</span>';
-    else if (actionableIssues.length > 0) statusBadge = `<span class="badge warn">待处理 (${actionableIssues.length})</span>`;
-
-    const verParts = [];
-    if (u.installedVersion) verParts.push(`当前 v${u.installedVersion}`);
-    else if (u.appExists === false) verParts.push('未检测到 Antigravity.app');
-    if (u.pendingExists && u.pendingVersion) {
-      const sizeTxt = Number(u.pendingSizeBytes || 0) > 0 ? ` (${fmtBytes(u.pendingSizeBytes)})` : '';
-      verParts.push(`待装 v${u.pendingVersion}${sizeTxt}`);
-    }
-    if (u.ownerName) {
-      verParts.push(hasMismatch && u.currentUser ? `属主 ${u.ownerName} ≠ ${u.currentUser}` : `属主 ${u.ownerName}`);
-    }
-    const shaBadge = u.pendingExists
-      ? (u.sha512Valid === false
-        ? '<span class="badge err">校验失败</span>'
-        : (u.sha512Valid === true ? '<span class="badge ok">SHA-512 已校验</span>' : ''))
-      : '';
-
-    const issueItems = [];
-    if (hasMismatch) {
-      const ownerTxt = u.ownerName || 'root:wheel';
-      const userTxt = u.currentUser || '当前用户';
-      issueItems.push(`
-        <div class="updater-issue-item">
-          <strong>应用归属 ${esc(ownerTxt)}，可能影响自动更新</strong>
-          <span>可直接更新或单独修复属主为 ${esc(userTxt)}，原应用将保留备份。</span>
-        </div>
-      `);
-    }
-    actionableIssues.forEach((it) => {
-      const loc = localizeUpdaterIssue(it);
-      if (!loc.summary && !loc.hint) return;
-      issueItems.push(`
-        <div class="updater-issue-item">
-          ${loc.summary ? `<strong>${esc(loc.summary)}</strong>` : ''}
-          ${loc.hint ? `<span>${esc(loc.hint)}</span>` : ''}
-        </div>
-      `);
-    });
-
-    const cmdHtml = (needsAttention && u.fixCommand)
-      ? `<div class="updater-cmd-row">
-          <pre class="dock-alert-cmd mono" data-no-i18n><code>${esc(u.fixCommand)}</code></pre>
-          <button type="button" class="text ghost" data-updater-act="copy-cmd">复制命令</button>
-        </div>`
-      : '';
-
-    const acts = [];
-    if (hasMismatch) {
-      acts.push(`<button type="button" class="text ${hasUpdate ? '' : 'primary'}" data-updater-act="fix-permissions">修复目录权限</button>`);
-    }
-    if (hasUpdate) {
-      acts.push('<button type="button" class="text primary" data-updater-act="apply">一键安全更新</button>');
-    }
-    acts.push('<button type="button" class="text ghost" data-updater-act="refresh">重新检测</button>');
-
-    return `
-      <div class="updater-card ${toneCls}">
-        <div class="updater-head">
-          <div class="updater-head-left">
-            <b>AGY 更新助手</b>
-            ${statusBadge}
-            ${shaBadge}
-            ${verParts.length ? `<span class="updater-meta mono" data-no-i18n>${esc(verParts.join(' · '))}</span>` : ''}
-          </div>
-          <div class="updater-acts">${acts.join('')}</div>
-        </div>
-        ${issueItems.length ? `<div class="updater-issues">${issueItems.join('')}</div>` : ''}
-        ${cmdHtml}
-      </div>
-    `;
-  }
-
   function renderUpdaterCards() {
     const ovHost = $('updater-card-overview-host');
     if (ovHost) ovHost.innerHTML = buildUpdaterCardHtml('overview');
@@ -3645,168 +2344,6 @@
     }
   }
 
-  function renderDockRadar(dockSnap, accounts, fleetSnap) {
-    syncDockNavBadge(dockSnap);
-    const host = $('dock-radar-host');
-    if (!host) return;
-    const fl = fleetSnap || state.fleet || null;
-    const fleetActive = Number(fl?.activeCount || 0);
-    const fleetRuns24 = Number(fl?.totalRuns24h || 0);
-    const hasFleetSignal = Boolean(fl && fl.available && (fleetActive > 0 || fleetRuns24 > 0));
-    if ((!dockSnap || !dockSnap.platform?.supported) && !hasFleetSignal) {
-      host.innerHTML = '';
-      return;
-    }
-    const running = Math.max((dockSnap?.runningTasks || []).length, fleetActive);
-    const queued = (dockSnap?.queuedTasks || []).length;
-    const attn = (dockSnap?.runningTasks || []).filter((t) => t.app_state === 'needs_attention').length;
-    const paused = !!dockSnap?.health?.paused;
-    const idleSlots = Number(dockSnap?.pool?.idle || 0);
-    const totalSlots = Number(dockSnap?.pool?.total || 0);
-    const warnPct = Number(state.config?.quotaWarnPct || 20);
-    let hasLowQuota = false;
-    for (const a of accounts || []) {
-      for (const b of a.buckets || []) {
-        if (!b.disabled && Number(b.remainingPct) <= warnPct) {
-          hasLowQuota = true;
-          break;
-        }
-      }
-      if (hasLowQuota) break;
-    }
-
-    if (!paused && running === 0 && queued === 0 && !hasFleetSignal && !(hasLowQuota && idleSlots > 0)) {
-      if (renderFp.dockRadar !== 'off') {
-        renderFp.dockRadar = 'off';
-        host.innerHTML = '';
-      }
-      return;
-    }
-
-    const fleetRate = fleetRuns24 > 0 ? `${Number(fl.successRate || 0).toFixed(0)}%` : '';
-    const fleetLat = Number(fl?.avgLatencySec || 0) > 0 ? fmtDockSec(fl.avgLatencySec) : '';
-    const dockFp = [paused ? 1 : 0, running, queued, attn, idleSlots, totalSlots, hasLowQuota ? 1 : 0, dockSnap?.health?.pause?.reason || '', fleetRuns24, fleetRate, fleetLat].join('|');
-    if (renderFp.dockRadar === dockFp) return;
-    renderFp.dockRadar = dockFp;
-
-    let cls = '';
-    let pill = `<span class="badge pill ok"><i class="b-dot"></i>空闲 ${idleSlots} 槽</span>`;
-    let msg = `主配额偏低，可将单测/文档/局部修改卸载至 Gemini.app 后台执行`;
-    if (paused) {
-      cls = ' err';
-      pill = `<span class="badge pill err"><i class="b-dot"></i>停工熔断</span>`;
-      msg = `连续同类失败触发保护（${dockSnap.health?.pause?.reason || '已暂停'}）`;
-    } else if (attn > 0) {
-      cls = ' warn';
-      pill = `<span class="badge pill warn"><i class="b-dot"></i>等待确认 ${attn}</span>`;
-      msg = `有 ${attn} 个后台任务正等待人工确认，请检查 Gemini.app`;
-    } else if (running > 0 || queued > 0 || hasFleetSignal) {
-      pill = running > 0
-        ? `<span class="badge pill ok"><i class="b-dot"></i>运行 ${running}${queued ? ` · 排队 ${queued}` : ''}</span>`
-        : `<span class="badge pill ok"><i class="b-dot"></i>空闲</span>`;
-      const parts = [];
-      if (totalSlots > 0) parts.push(`槽位空闲 ${idleSlots}/${totalSlots}`);
-      if (fleetRuns24 > 0) parts.push(`24h ${fleetRuns24} 次${fleetRate ? ` (${fleetRate})` : ''}`);
-      if (fleetLat) parts.push(`均值 ${fleetLat}`);
-      msg = parts.join(' · ') || '子代理就绪';
-    }
-
-    host.innerHTML = `
-      <div class="dock-radar-card${cls}">
-        <div class="dock-radar-left">
-          <b>子代理</b>
-          ${pill}
-          <span class="dock-radar-meta">${esc(msg)}</span>
-        </div>
-        <div class="acts">
-          ${paused ? '<button type="button" class="text" data-dock-radar-act="resume">恢复派发</button>' : ''}
-          <button type="button" class="text ghost" data-dock-radar-act="open">进入子代理</button>
-        </div>
-      </div>
-    `;
-  }
-
-  function fmtDockSec(sec) {
-    const s = Math.max(0, Math.floor(Number(sec || 0)));
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const r = s % 60;
-    if (h > 0) return `${h}h ${m}m`;
-    if (m > 0) return `${m}m ${r}s`;
-    return `${r}s`;
-  }
-
-  function fmtFleetDir(dir) {
-    const s = String(dir || '').trim();
-    if (!s) return '-';
-    const parts = s.replace(/\/+$/, '').split('/');
-    return parts[parts.length - 1] || s;
-  }
-
-  function fleetModelBadge(model) {
-    const m = String(model || '').trim();
-    if (!m) return '';
-    let cls = 'badge';
-    if (m === 'Helium') cls = 'badge ok';
-    else if (m === 'Neon') cls = 'badge accent';
-    return `<span class="${cls}" data-no-i18n>${esc(m)}</span>`;
-  }
-
-  function fleetStatusBadge(status, exitCode) {
-    const s = String(status || '').toLowerCase();
-    if (s === 'running' || s === 'dispatching') return '<span class="badge pill accent"><i class="b-dot"></i>运行中</span>';
-    if (s === 'queued') return '<span class="badge pill">排队中</span>';
-    if (s === 'done') return '<span class="badge pill ok"><i class="b-dot"></i>已完成</span>';
-    if (s === 'timeout') return '<span class="badge pill warn">超时</span>';
-    if (s === 'cancelled') return '<span class="badge">已取消</span>';
-    return `<span class="badge pill err">失败${exitCode ? ` (${exitCode})` : ''}</span>`;
-  }
-
-  function renderFleetModelSplit(dist, labelText, profileDist) {
-    const d = dist || {};
-    const he = Number(d.Helium || 0);
-    const ne = Number(d.Neon || 0);
-    const ca = Number(d.Carbon || 0);
-    const sum = he + ne + ca;
-    if (sum > 0) {
-      const pct = (v) => ((v * 100) / sum).toFixed(1);
-      return `
-        <div class="fleet-split-wrap">
-          <div class="fleet-split-head">
-            <span>${esc(labelText || '模型分布 (24h)')}</span>
-            <div class="fleet-split-legend">
-              <span class="fleet-legend-item"><i class="fleet-legend-dot helium"></i><span data-no-i18n>Helium</span> ${he}</span>
-              <span class="fleet-legend-item"><i class="fleet-legend-dot neon"></i><span data-no-i18n>Neon</span> ${ne}</span>
-              <span class="fleet-legend-item"><i class="fleet-legend-dot carbon"></i><span data-no-i18n>Carbon</span> ${ca}</span>
-            </div>
-          </div>
-          <div class="fleet-split-bar" role="img" aria-label="Helium ${he}, Neon ${ne}, Carbon ${ca}">
-            ${he > 0 ? `<span class="fleet-seg-helium" style="width:${pct(he)}%"></span>` : ''}
-            ${ne > 0 ? `<span class="fleet-seg-neon" style="width:${pct(ne)}%"></span>` : ''}
-            ${ca > 0 ? `<span class="fleet-seg-carbon" style="width:${pct(ca)}%"></span>` : ''}
-          </div>
-        </div>
-      `;
-    }
-    const profEntries = Object.entries(profileDist || {}).filter(([, v]) => Number(v || 0) > 0);
-    if (profEntries.length === 0) return '';
-    const pSum = profEntries.reduce((acc, [, v]) => acc + Number(v || 0), 0);
-    const pTitle = String(labelText || '').includes('7d') ? '任务画像 (7d)' : '任务画像 (24h)';
-    return `
-      <div class="fleet-split-wrap">
-        <div class="fleet-split-head">
-          <span>${esc(pTitle)}</span>
-          <div class="fleet-split-legend">
-            ${profEntries.map(([k, v], i) => `<span class="fleet-legend-item"><i class="fleet-legend-dot ${i === 0 ? 'neon' : i === 1 ? 'helium' : 'carbon'}"></i><span data-no-i18n>${esc(k)}</span> ${Number(v)}</span>`).join('')}
-          </div>
-        </div>
-        <div class="fleet-split-bar" aria-hidden="true">
-          ${profEntries.map(([, v], i) => `<span class="${i === 0 ? 'fleet-seg-neon' : i === 1 ? 'fleet-seg-helium' : 'fleet-seg-carbon'}" style="width:${((Number(v) * 100) / pSum).toFixed(1)}%"></span>`).join('')}
-        </div>
-      </div>
-    `;
-  }
-
   function renderOverviewFleet() {
     // 概览页已将子代理舰队关键指标收口至单行 dock-radar-host，完整遥测与控制面保留在「子代理」视图，确保首屏聚焦账号与配额。
     const host = $('geminidock-fleet-host');
@@ -3833,138 +2370,6 @@
     })();
     fleetInFlight = run;
     return run;
-  }
-
-  function renderDockFleet() {
-    const fl = state.fleet || state.overview?.geminiDockFleet;
-    const metaHost = $('dock-fleet-meta');
-    const summaryHost = $('dock-fleet-summary');
-    const tasksHost = $('dock-fleet-tasks');
-    if (!summaryHost || !tasksHost) return;
-
-    if (!fl || !fl.available) {
-      if (metaHost) {
-        metaHost.innerHTML = `<span class="badge">空闲</span>${fl?.stateDir ? `<span class="badge mono" data-no-i18n>${esc(fl.stateDir)}</span>` : ''}<button type="button" class="text ghost" data-fleet-act="refresh">刷新遥测</button>`;
-      }
-      summaryHost.innerHTML = '';
-      tasksHost.innerHTML = renderEmptyState('暂无 Dock 任务记录');
-      return;
-    }
-
-    const active = Number(fl.activeCount || 0);
-    const runs24 = Number(fl.totalRuns24h || 0);
-    const runs7d = Number(fl.totalRuns7d || 0);
-    const rate = runs24 > 0 ? `${Number(fl.successRate || 0).toFixed(1)}%` : '--';
-    const lat = Number(fl.avgLatencySec || 0) > 0 ? fmtDockSec(fl.avgLatencySec) : '--';
-    const fb = Number(fl.fallbackCount || 0);
-    const dist = runs24 > 0 ? fl.modelDistribution : (fl.window7d?.modelDistribution || fl.modelDistribution || {});
-    const profDist = runs24 > 0 ? (fl.window24h?.profileDistribution || fl.profileDistribution) : (fl.window7d?.profileDistribution || fl.profileDistribution);
-    const splitLabel = runs24 > 0 ? '模型分布 (24h)' : '模型分布 (7d)';
-
-    if (metaHost) {
-      const pill = active > 0
-        ? `<span class="badge pill accent"${fl.stateDir ? ` data-tip="${esc(fl.stateDir)}"` : ''}><i class="b-dot"></i>运行 ${active}</span>`
-        : `<span class="badge pill ok"${fl.stateDir ? ` data-tip="${esc(fl.stateDir)}"` : ''}><i class="b-dot"></i>空闲</span>`;
-      metaHost.innerHTML = `${pill}<button type="button" class="text ghost" data-fleet-act="refresh">刷新遥测</button>`;
-    }
-
-    const activeBatches = fl.activeBatches || [];
-    const recentBatches = (fl.recentBatches || []).slice(0, 3);
-    const activeSwarms = (fl.activeSwarms || []).filter((sw) => sw.activeNodes > 0 || sw.status === 'running');
-    const batchesHtml = (activeBatches.length > 0 || activeSwarms.length > 0 || recentBatches.length > 0)
-      ? `<div class="fleet-batches-bar">
-          ${activeBatches.map((b) => `<span class="badge accent mono" data-no-i18n>${esc(b.batchId)} · ${b.done}/${b.total}</span>`).join('')}
-          ${activeSwarms.map((sw) => `<span class="badge accent mono" data-no-i18n>swarm:${esc(sw.runId)} · ${sw.doneNodes}/${sw.totalNodes}</span>`).join('')}
-          ${activeBatches.length === 0 ? recentBatches.map((b) => `<span class="badge mono" data-no-i18n>${esc(b.batchId || b.id || 'batch')} · ${b.done ?? b.completed ?? 0}/${b.total ?? 0}</span>`).join('') : ''}
-        </div>`
-      : '';
-
-    summaryHost.innerHTML = `
-      <div class="fleet-summary-panel">
-        <div class="fleet-metrics">
-          <div class="fleet-metric">
-            <span class="fleet-metric-label">舰队负载</span>
-            <span class="fleet-metric-val">${active}</span>
-            <span class="fleet-metric-sub">${activeBatches.length > 0 ? `活跃批次 ${activeBatches.length}` : '当前并行'}</span>
-          </div>
-          <div class="fleet-metric">
-            <span class="fleet-metric-label">24h 运行</span>
-            <span class="fleet-metric-val">${runs24}</span>
-            <span class="fleet-metric-sub">7d 累计 ${runs7d}</span>
-          </div>
-          <div class="fleet-metric">
-            <span class="fleet-metric-label">成功率</span>
-            <span class="fleet-metric-val">${rate}</span>
-            <span class="fleet-metric-sub">完成 ${fl.window24h?.doneCount || 0} / 失败 ${fl.window24h?.failedCount || 0}</span>
-          </div>
-          <div class="fleet-metric">
-            <span class="fleet-metric-label">平均耗时</span>
-            <span class="fleet-metric-val">${lat}</span>
-            <span class="fleet-metric-sub">${fb > 0 ? `模型回退 ${fb} 次` : '无降级回退'}</span>
-          </div>
-        </div>
-        ${renderFleetModelSplit(dist, splitLabel, profDist)}
-        ${batchesHtml}
-      </div>
-    `;
-
-    const recent = fl.recentTasks || [];
-    if (recent.length === 0) {
-      tasksHost.innerHTML = renderEmptyState('暂无 Dock 任务记录');
-      return;
-    }
-
-    tasksHost.innerHTML = recent.map((t) => {
-      const tsTxt = t.timestamp ? new Date(t.timestamp * 1000).toLocaleTimeString(activeLocale(), { hour12: false }) : '';
-      const subParts = [];
-      if (t.dir) subParts.push(`<span data-no-i18n>${esc(t.dir)}</span>`);
-      subParts.push(`<span>耗时 ${esc(fmtDockSec(t.elapsedSec))}</span>`);
-      if (t.profile) subParts.push(`<span data-no-i18n>${esc(t.profile)}</span>`);
-      if (t.batchId) subParts.push(`<span data-no-i18n>${esc(t.batchId)}</span>`);
-      if (tsTxt) subParts.push(`<span data-no-i18n>${esc(tsTxt)}</span>`);
-      if (t.error) subParts.push(`<span data-no-i18n>${esc(t.error)}</span>`);
-
-      return `
-        <div class="row">
-          <div class="who">
-            <div class="name" data-no-i18n>${esc(fmtFleetDir(t.dir))} <span class="mono dock-task-id">${esc(t.taskId)}</span></div>
-            <div class="sub mono">${subParts.join(' · ')}</div>
-          </div>
-          <div class="acts">
-            ${t.fallbackFrom ? `<span class="badge warn" data-no-i18n>← ${esc(t.fallbackFrom)}</span>` : ''}
-            ${fleetModelBadge(t.actualModel)}
-            ${fleetStatusBadge(t.status, t.exitCode)}
-          </div>
-        </div>
-      `;
-    }).join('');
-  }
-
-  // ---- Dock 深度控制平面 (Guardian / 对话台账 / Skills 清单) ----
-  function fmtCpTime(val) {
-    if (val === null || val === undefined || val === '') return '--';
-    let d = null;
-    if (typeof val === 'number') {
-      d = new Date(val > 1e12 ? val : val * 1000);
-    } else if (/^\d+$/.test(String(val).trim())) {
-      const n = Number(val);
-      d = new Date(n > 1e12 ? n : n * 1000);
-    } else {
-      d = new Date(val);
-    }
-    if (!d || Number.isNaN(d.getTime())) return String(val);
-    return d.toLocaleString(activeLocale(), {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-  }
-
-  function isActiveConvStatus(status) {
-    const s = String(status || '').toLowerCase();
-    return s === 'running' || s === 'queued' || s === 'starting' || s === 'active' || s === 'in_progress' || s === 'waiting_approval' || s === 'pending';
   }
 
   function setDockCpTab(tab) {
@@ -4744,25 +3149,6 @@
   }
 
   // ---- 视图 3.6：算力 (Colab 云端模型工作台，吸收 colab-playground) ----
-  function syncColabNavBadge(wbSnap) {
-    const badge = $('badge-colab');
-    if (!badge) return;
-    if (!wbSnap) {
-      badge.hidden = true;
-      return;
-    }
-    const activeDeps = (wbSnap.deployments || []).filter((d) => ['provisioning', 'running', 'ready'].includes(d.state)).length;
-    const activeVMs = Number(wbSnap.pool?.assignmentsCount || 0) || (wbSnap.sessions || []).filter((s) => s.status === 'ready').length;
-    const n = Math.max(activeDeps, activeVMs);
-    if (n > 0) {
-      badge.textContent = String(n);
-      badge.className = 'opt-badge';
-      badge.hidden = false;
-    } else {
-      badge.hidden = true;
-    }
-  }
-
   async function loadColabWorkbench(refresh = false) {
     if (!refresh && colabInFlight) return colabInFlight;
     const run = (async () => {
@@ -4780,270 +3166,6 @@
     return run;
   }
 
-  function fmtDeadlineCountdown(epoch) {
-    if (!epoch || epoch <= 0) return '--';
-    const sec = epoch - Math.floor(Date.now() / 1000);
-    if (sec <= 0) return '已到期';
-    const hrs = Math.floor(sec / 3600);
-    const mins = Math.floor((sec % 3600) / 60);
-    return hrs > 0 ? `${hrs}h ${mins}m` : `${Math.max(1, mins)}m`;
-  }
-
-  function renderColabInspectBox() {
-    const box = $('cw-inspect-result');
-    if (!box) return;
-    const insp = state.colabInspect;
-    if (!insp) {
-      box.hidden = true;
-      box.innerHTML = '';
-      return;
-    }
-    box.hidden = false;
-    const previews = (insp.previews || []).map((p) => {
-      if (p.fits && p.choice) {
-        const c = p.choice;
-        return `<div class="cw-fit-pill ok">
-          <div><b>${esc(p.profile)}</b> <span class="badge ok mono">${esc(c.quant)}</span></div>
-          <div class="sub mono">Ctx ${c.ctx} · KV ${esc(c.kv)} · ~${(c.estimateMib / 1024).toFixed(1)} GiB</div>
-        </div>`;
-      }
-      return `<div class="cw-fit-pill no">
-        <div><b>${esc(p.profile)}</b> <span class="badge">显存不足</span></div>
-        <div class="sub">建议换更大显存卡</div>
-      </div>`;
-    }).join('');
-    const mmNote = (insp.mmproj || []).length ? ` · 含视觉编码器 (${esc(insp.mmproj[0].path)})` : '';
-    box.innerHTML = `
-      <div><b>${esc(insp.repo)}</b> · 发现 ${(insp.variants || []).length} 个 GGUF 量化档位${mmNote}</div>
-      <div class="cw-inspect-grid">${previews}</div>`;
-  }
-
-  function renderColabWorkbench() {
-    const wb = state.colabWB;
-    if (!wb) return;
-    syncColabNavBadge(wb);
-
-    const cli = wb.cli || {};
-    const pool = wb.pool || {};
-    const sessions = wb.sessions || [];
-    const deps = wb.deployments || [];
-    const tunnels = wb.tunnels || [];
-    const presets = wb.presets || [];
-
-    const cliPill = $('colab-wb-cli-pill');
-    if (cliPill) {
-      if (cli.ready) {
-        cliPill.textContent = `colab ${cli.colabVersion || 'ok'} · SSH 就绪`;
-        cliPill.className = 'badge ok mono';
-      } else {
-        cliPill.textContent = cli.colabInstalled ? `colab ${cli.colabVersion || '?'} 待升级` : '未装 google-colab-cli';
-        cliPill.className = 'badge warn mono';
-      }
-    }
-
-    const banner = $('colab-cli-banner');
-    if (banner) {
-      if (!cli.ready) {
-        const hint = cli.installHint || "uv tool install 'google-colab-cli>=0.8.1'";
-        const rawErr = cli.error || '安装后执行 colab login 即可挂载云端模型。';
-        const cleanErr = rawErr.replace(/\s*[（(]运行\s*`[^`]+`[）)]\s*$/, '').trim();
-        const hintHashIdx = hint.indexOf(' # ');
-        const hintCmd = hintHashIdx >= 0 ? hint.slice(0, hintHashIdx) : hint;
-        const hintComment = hintHashIdx >= 0 ? hint.slice(hintHashIdx + 1) : '';
-        banner.hidden = false;
-        banner.innerHTML = `<div class="dock-alert warn">
-          <div class="dock-alert-text">
-            <b>需安装 google-colab-cli (&gt;=0.8.1) 与 SSH 客户端</b>
-            <span>${esc(cleanErr)}</span>
-            <span class="mono dock-alert-cmd"><code data-no-i18n>${esc(hintCmd)}</code>${hintComment ? ` <span>${esc(hintComment)}</span>` : ''}</span>
-          </div>
-          <div class="dock-alert-acts">
-            <button type="button" class="text" data-copy-text="${esc(hint)}" data-copy-label="安装命令">复制安装命令</button>
-            <button type="button" class="text primary" data-cw-recheck="1">重新检测</button>
-          </div>
-        </div>`;
-      } else {
-        banner.hidden = true;
-        banner.innerHTML = '';
-      }
-    }
-
-    const activeVMs = Number(pool.assignmentsCount || 0);
-    const activeTunnels = tunnels.filter((t) => t.state === 'open' || t.state === 'starting').length;
-    const readyDeps = deps.filter((d) => d.state === 'ready' || d.state === 'done').length;
-    const kpiHost = $('colab-wb-kpis');
-    if (kpiHost) {
-      const balText = pool.ok ? `${Number(pool.currentBalance || 0).toFixed(1)} CCU` : '--';
-      const valSub = pool.ok ? `约 ${fmtMoney(pool.estimatedValueUsd || 0)} · 月基 ${Math.round(pool.monthlyAllowance || 2000)} CCU` : '未绑定账号';
-      const rateText = pool.ok ? `${Number(pool.consumptionRateHourly || 0).toFixed(2)}/h` : '--';
-      const rateSub = pool.hoursUntilEmpty > 0 ? `预计续航 ${pool.hoursUntilEmpty.toFixed(1)}h` : '当前空闲';
-      kpiHost.innerHTML = `
-        <div class="kpi"><div class="kpi-head"><span class="kpi-label">总 CCU 余额</span></div><div class="kpi-val"><b>${esc(balText)}</b></div><span class="kpi-sub">${esc(valSub)}</span></div>
-        <div class="kpi"><div class="kpi-head"><span class="kpi-label">实时燃速</span></div><div class="kpi-val"><b>${esc(rateText)}</b></div><span class="kpi-sub">${esc(rateSub)}</span></div>
-        <div class="kpi"><div class="kpi-head"><span class="kpi-label">活跃云端 GPU</span></div><div class="kpi-val"><b>${activeVMs}</b><span class="u">台</span></div><span class="kpi-sub">受管 ${sessions.filter((s) => s.status === 'ready').length} 台 · 孤儿 ${Number(pool.orphanCount || 0)} 台</span></div>
-        <div class="kpi"><div class="kpi-head"><span class="kpi-label">本地挂载端点</span></div><div class="kpi-val"><b>${activeTunnels}</b><span class="u">条</span></div><span class="kpi-sub">就绪部署 ${readyDeps} 个 · 127.0.0.1</span></div>`;
-    }
-
-    const presetBar = $('colab-presets-bar');
-    if (presetBar) {
-      presetBar.innerHTML = presets.map((p) => `
-        <button type="button" class="cw-preset-chip"
-          data-cw-preset-repo="${esc(p.repo)}"
-          data-cw-preset-gpu="${esc(p.recommendedGpu)}"
-          data-cw-preset-vram="${Number(p.minVramGib || 0)}"
-          data-cw-preset-ctx="${Number(p.defaultCtx || 0)}"
-          data-tip="${esc(p.description)}">
-          <span>${esc(p.name)}</span>
-          <span class="tag">${esc(p.recommendedGpu)} · ${esc(p.tag)}</span>
-        </button>`).join('');
-    }
-
-    renderColabInspectBox();
-
-    const depMeta = $('colab-deployments-meta');
-    if (depMeta) depMeta.innerHTML = `<span class="badge mono">${deps.length} 条记录</span>`;
-    const depList = $('colab-deployments-list');
-    if (depList) {
-      if (!deps.length) {
-        depList.innerHTML = renderEmptyState('暂无模型部署');
-      } else {
-        depList.innerHTML = deps.map((d) => {
-          const isReady = d.state === 'ready' || d.state === 'done';
-          const isFail = d.state === 'failed';
-          const isStop = d.state === 'stopped';
-          const cls = isReady ? 'ok' : isFail ? 'err' : isStop ? '' : 'warn';
-          const pct = Math.max(4, Math.min(100, Math.round(Number(d.progress || 0) * 100)));
-          const title = d.kind === 'notebook-job' ? (d.notebookUrl || d.id) : (d.repo || d.id);
-          const payloadJSON = JSON.stringify({ model: d.alias || 'colab-gguf', messages: [{ role: 'user', content: 'Hello' }] });
-          const curlSnippet = d.openaiBaseUrl
-            ? `curl ${shellQuote(d.openaiBaseUrl + '/chat/completions')} -H 'Content-Type: application/json' -d ${shellQuote(payloadJSON)}`
-            : '';
-          const envSnippet = d.openaiBaseUrl
-            ? `export OPENAI_BASE_URL=${shellQuote(d.openaiBaseUrl)}\nexport OPENAI_API_KEY=${shellQuote(d.hasApiKey ? 'YOUR_KEY' : 'colab-local')}`
-            : '';
-          const endpointHtml = isReady ? `
-            <div class="cw-endpoint-bar">
-              ${d.openaiBaseUrl ? `<span class="cw-endpoint-code">${esc(d.openaiBaseUrl)}</span>
-                <button type="button" class="text" data-copy-text="${esc(d.openaiBaseUrl)}" data-copy-label="OpenAI Base URL">复制 Base URL</button>
-                <button type="button" class="text" data-copy-text="${esc(envSnippet)}" data-copy-label="接入环境变量">复制配置</button>
-                <button type="button" class="text ghost" data-copy-text="${esc(curlSnippet)}" data-copy-label="curl 测试命令">复制 curl</button>` : ''}
-              ${d.webUiUrl ? `<button type="button" class="text ghost" data-open-ext="${esc(d.webUiUrl)}">${d.kind === 'notebook-job' ? '打开产物目录' : '打开 Web 对话'}</button>` : ''}
-            </div>` : '';
-          const stopBtn = (!isStop && !isFail)
-            ? `<button type="button" class="text danger-outline" data-cw-dep-stop="${esc(d.id)}">停止并释放 VM</button>`
-            : '';
-          const depSubParts = [
-            `<span data-no-i18n>${esc(d.gpu || 'GPU')}</span>`,
-            d.quant ? `<span data-no-i18n>${esc(d.quant)}</span>` : '',
-            d.stage ? `<span data-no-i18n>${esc(d.stage)}</span>` : '',
-            d.session ? `<span>会话</span> <span data-no-i18n>${esc(d.session)}</span>` : '',
-            (d.message || d.lastError) ? `<span data-no-i18n>${esc(d.message || d.lastError)}</span>` : '',
-          ].filter(Boolean);
-          return `<div class="row">
-            <div class="who">
-              <div class="name">
-                <span class="badge pill ${cls}">${esc(localizeColabState(d.state))}</span>
-                <span class="mono" data-no-i18n>${esc(title)}</span>
-              </div>
-              <div class="sub mono">${depSubParts.join(' · ')}</div>
-              ${!isStop ? `<div class="cw-prog-track"><div class="cw-prog-fill ${cls}" style="width:${pct}%"></div></div>` : ''}
-              ${endpointHtml}
-            </div>
-            <div class="acts">${stopBtn}</div>
-          </div>`;
-        }).join('');
-      }
-    }
-
-    const sessMeta = $('colab-sessions-meta');
-    const unmanaged = (pool.sessions || []).filter((ps) => !sessions.some((ms) => ms.name === ps.name && ms.status === 'ready'));
-    if (sessMeta) {
-      sessMeta.innerHTML = `<span class="badge mono">受管 ${sessions.filter((s) => s.status === 'ready').length} · 外部/孤儿 ${unmanaged.length}</span>`;
-    }
-    const sessList = $('colab-sessions-list');
-    if (sessList) {
-      const rows = [];
-      for (const s of sessions) {
-        const cls = s.status === 'ready' ? 'ok' : s.status === 'failed' ? 'err' : s.status === 'stopped' ? '' : 'warn';
-        const gpuLabel = s.actualGpu || s.requestedGpu || 'GPU';
-        const vramTxt = s.vramGib > 0 ? `${s.vramGib.toFixed(0)} GiB` : '';
-        const guardParts = [
-          `<span data-no-i18n>${esc(gpuLabel + (vramTxt ? ` ${vramTxt}` : ''))}</span>`,
-          s.region ? `<span data-no-i18n>${esc(s.region)}</span>` : '',
-          s.deadlineEpoch ? `<span>看门狗余 ${esc(fmtDeadlineCountdown(s.deadlineEpoch))}</span>` : '',
-          s.idleTimeoutMin ? `<span>空闲 ${esc(s.idleTimeoutMin)}m 释放</span>` : '',
-          s.spendingCapCcu > 0 ? `<span>上限 ${esc(s.spendingCapCcu)} CCU</span>` : '',
-          s.balanceFloorCcu > 0 ? `<span>底线 ${esc(s.balanceFloorCcu)} CCU</span>` : '',
-        ].filter(Boolean);
-        const sessSubHtml = guardParts.length
-          ? guardParts.join(' · ')
-          : (s.lastError ? `<span data-no-i18n>${esc(s.lastError)}</span>` : '<span>受管会话</span>');
-        rows.push(`<div class="row">
-          <div class="who">
-            <div class="name">
-              <span class="badge pill ${cls}">${esc(localizeColabState(s.status))}</span>
-              <span class="mono" data-no-i18n>${esc(s.name)}</span>
-            </div>
-            <div class="sub">${sessSubHtml}</div>
-          </div>
-          <div class="acts">
-            ${s.status === 'ready' ? `
-              <button type="button" class="text" data-cw-sess-extend="${esc(s.name)}">+2h 续时</button>
-              <button type="button" class="text" data-cw-sess-fwd="${esc(s.name)}">填转发</button>
-              <button type="button" class="text danger-outline" data-cw-sess-stop="${esc(s.name)}">停止计费</button>` : ''}
-          </div>
-        </div>`);
-      }
-      for (const ps of unmanaged) {
-        const extParts = [
-          `<span data-no-i18n>${esc(ps.accelerator || 'GPU')}</span>`,
-          ps.account ? `<span data-no-i18n>${esc(ps.account)}</span>` : '',
-          '<span>非工作台托管实例 · 消耗 CCU 中</span>',
-        ].filter(Boolean);
-        rows.push(`<div class="row">
-          <div class="who">
-            <div class="name">
-              <span class="badge pill ${ps.orphan ? 'err' : 'warn'}">${ps.orphan ? '孤儿 VM' : '外部运行中'}</span>
-              <span class="mono" data-no-i18n>${esc(ps.name || ps.endpoint)}</span>
-            </div>
-            <div class="sub">${extParts.join(' · ')}</div>
-          </div>
-        </div>`);
-      }
-      sessList.innerHTML = rows.length ? rows.join('') : renderEmptyState('暂无运行中的 GPU');
-    }
-
-    const tunList = $('colab-tunnels-list');
-    if (tunList) {
-      if (!tunnels.length) {
-        tunList.innerHTML = renderEmptyState('暂无端口转发');
-      } else {
-        tunList.innerHTML = tunnels.map((t) => {
-          const cls = t.state === 'open' ? (t.healthy ? 'ok' : 'warn') : t.state === 'failed' ? 'err' : 'warn';
-          const tunSubParts = [
-            t.label ? `<span data-no-i18n>${esc(t.label)}</span>` : '<span>SSH 回环转发</span>',
-            t.reconnects > 0 ? `<span>重连 ${t.reconnects} 次</span>` : '',
-            t.lastError ? `<span data-no-i18n>${esc(t.lastError)}</span>` : '',
-          ].filter(Boolean);
-          return `<div class="row">
-            <div class="who">
-              <div class="name">
-                <span class="badge pill ${cls}">${esc(localizeColabState(t.state))}${t.healthy ? ' · 健康' : ''}</span>
-                <span class="mono" data-no-i18n>${esc(t.localUrl)} → ${esc(t.session)}:${t.remotePort}</span>
-              </div>
-              <div class="sub">${tunSubParts.join(' · ')}</div>
-            </div>
-            <div class="acts">
-              <button type="button" class="text" data-copy-text="${esc(t.localUrl)}" data-copy-label="本地地址">复制地址</button>
-              <button type="button" class="text ghost" data-open-ext="${esc(t.localUrl)}">打开</button>
-              <button type="button" class="text danger-outline" data-cw-tun-stop="${esc(t.id)}">关闭隧道</button>
-            </div>
-          </div>`;
-        }).join('');
-      }
-    }
-  }
-
   function openColabStartModal() {
     const errBox = $('cs-error');
     if (errBox) errBox.hidden = true;
@@ -5051,25 +3173,6 @@
   }
 
   // ---- 视图 3.7：权益 (Google AI Ultra 全家桶权益宝库 + GCP/API 防反薅工作台) ----
-  function syncPerksNavBadge(snap) {
-    const badge = $('badge-perks');
-    if (!badge) return;
-    if (!snap || !snap.roi) {
-      badge.hidden = true;
-      return;
-    }
-    let todo = 0;
-    if (!snap.roi.gcpClaimedThisMonth) todo++;
-    if (!snap.gcloud?.hasBudgetGuard) todo++;
-    if (todo > 0) {
-      badge.textContent = String(todo);
-      badge.className = 'opt-badge warn';
-      badge.hidden = false;
-    } else {
-      badge.hidden = true;
-    }
-  }
-
   async function loadPerks(refresh = false) {
     if (!refresh && perksInFlight) return perksInFlight;
     const run = (async () => {
@@ -5085,210 +3188,6 @@
     })();
     perksInFlight = run;
     return run;
-  }
-
-  function renderPerks() {
-    const snap = state.perks;
-    if (!snap) return;
-    syncPerksNavBadge(snap);
-
-    const roi = snap.roi || {};
-    const gc = snap.gcloud || {};
-    const ak = snap.apiKey || {};
-
-    state.perksTier = roi.configuredTier || 'auto';
-    syncFieldLabel('perks-tier-select');
-
-    // 1. Combined ROI Hero Card
-    const hero = $('perks-roi-hero');
-    if (hero) {
-      const total = Math.max(0.01, Number(roi.totalExtractedUsd || 0));
-      const agW = Math.round((Number(roi.antigravityMonthUsd || 0) / total) * 100);
-      const colabW = Math.round((Number(roi.colabUsedValueUsd || 0) / total) * 100);
-      const gcpW = Math.round((Number(roi.gcpCreditClaimedUsd || 0) / total) * 100);
-      const dockW = Math.max(0, 100 - agW - colabW - gcpW);
-      const mult = Number(roi.roiMultiple || 0);
-      const multCls = mult >= 1.0 ? '' : 'warn';
-      const surplus = Number(roi.netSurplusUsd || 0);
-      const surplusTxt = surplus >= 0
-        ? `净赚 ${fmtMoney(surplus)} 超额回报`
-        : `距回本还差 ${fmtMoney(Math.abs(surplus))}`;
-
-      hero.innerHTML = `
-        <div class="perks-hero-top">
-          <div>
-            <div class="label">${esc(roi.monthKey || '本月')} 已用价值 · 余 ${Number(roi.monthDaysLeft || 0)} 天</div>
-            <div class="perks-hero-val">${esc(fmtMoney(roi.totalExtractedUsd || 0))} <span class="perks-hero-denom">/ ${esc(fmtMoney(roi.planMonthlyUsd || 0))}</span></div>
-          </div>
-          <div class="perks-hero-mult ${multCls}" data-tip="${esc(surplusTxt)}">${mult.toFixed(2)}x 回本</div>
-        </div>
-        <div class="perks-stack-bar" title="各独立权益池贡献占比">
-          ${agW > 0 ? `<div class="perks-seg-ag" style="width:${agW}%"></div>` : ''}
-          ${colabW > 0 ? `<div class="perks-seg-colab" style="width:${colabW}%"></div>` : ''}
-          ${gcpW > 0 ? `<div class="perks-seg-gcp" style="width:${gcpW}%"></div>` : ''}
-          ${dockW > 0 && Number(roi.dockEstimatedValueUsd || 0) > 0 ? `<div class="perks-seg-dock" style="width:${dockW}%"></div>` : ''}
-        </div>
-        <div class="perks-breakdown">
-          <div class="perks-bk-item">
-            <span class="k"><i class="perks-dot perks-seg-ag"></i>Antigravity 主力等值</span>
-            <span class="v">${esc(fmtMoney(roi.antigravityMonthUsd || 0))}</span>
-          </div>
-          <div class="perks-bk-item">
-            <span class="k"><i class="perks-dot perks-seg-colab"></i>Colab 云算力消耗</span>
-            <span class="v">${esc(fmtMoney(roi.colabUsedValueUsd || 0))} <span class="sub">余 ${Math.round(roi.colabBalanceCcu || 0)} CCU</span></span>
-          </div>
-          <div class="perks-bk-item">
-            <span class="k"><i class="perks-dot perks-seg-gcp"></i>GCP/API 月度赠金</span>
-            <span class="v">${esc(fmtMoney(roi.gcpCreditClaimedUsd || 0))} <span class="sub">/ ${esc(fmtMoney(roi.gcpCreditPotentialUsd || 0))}</span></span>
-          </div>
-          <div class="perks-bk-item">
-            <span class="k"><i class="perks-dot perks-seg-dock"></i>GeminiDock 后台分流</span>
-            <span class="v">${esc(fmtMoney(roi.dockEstimatedValueUsd || 0))} <span class="sub">${Number(roi.dockCompletedTasks || 0)} 次任务</span></span>
-          </div>
-        </div>`;
-    }
-
-    // 2. 7 Independent Quota Pools Matrix
-    const matrix = $('perks-matrix');
-    if (matrix) {
-      const statusLabel = { active: '已激活', action_needed: '待操作', partial: '待加护栏', available: '可启用' };
-      const statusCls = { active: 'ok', action_needed: 'warn', partial: 'warn', available: '' };
-      matrix.innerHTML = (snap.perks || []).map((p) => {
-        const navBtn = p.actionView
-          ? `<button type="button" class="text primary" data-perk-view="${esc(p.actionView)}">${esc(p.actionLabel || '前往')}</button>`
-          : (p.actionUrl ? `<button type="button" class="text" data-open-ext="${esc(p.actionUrl)}">${esc(p.actionLabel || '打开')}</button>` : '');
-        const checkBtn = p.checkKey
-          ? `<button type="button" class="text ${p.checked ? 'ghost' : 'primary'}" data-perk-check="${esc(p.checkKey)}" data-perk-val="${p.checked ? '0' : '1'}">${p.checked ? '✓ 已打卡' : (p.checkKey === 'gcp_current_month' ? '打卡本月已领' : '标记已用')}</button>`
-          : '';
-        return `<div class="perk-card ${esc(p.status)}"${p.summary ? ` data-tip="${esc(p.summary)}"` : ''}>
-          <div>
-            <div class="perk-card-head">
-              <div class="perk-card-title">${esc(p.title)}</div>
-              <span class="badge pill ${statusCls[p.status] || ''}">${esc(statusLabel[p.status] || p.status)}</span>
-            </div>
-            <div class="perk-card-metric perks-card-metric-gap">${esc(p.metricText)}</div>
-            ${p.expiresNote ? `<div class="sub perks-card-note-gap">${esc(p.expiresNote)}</div>` : ''}
-          </div>
-          <div class="perk-card-foot">
-            <span></span>
-            <div class="acts">${checkBtn}${navBtn}</div>
-          </div>
-        </div>`;
-      }).join('');
-    }
-
-    // 3. 4-Step GCP Claim & Anti-Overcharge Checklist + gcloud Audit
-    const gcpMeta = $('perks-gcp-meta');
-    if (gcpMeta) {
-      gcpMeta.innerHTML = `<span class="badge ${gc.hasBudgetGuard ? 'ok' : 'warn'}">${gc.hasBudgetGuard ? '预算护栏已生效' : `建议设 $${Math.round(gc.recommendedBudgetUsd || 95)} 预算护栏`}</span>`;
-    }
-    const stepsHost = $('perks-claim-steps');
-    if (stepsHost) {
-      stepsHost.innerHTML = (snap.claimSteps || []).map((st) => {
-        const canToggle = st.checkKey === 'auto_apply' || st.checkKey === 'prepay_activated';
-        const toggleBtn = canToggle
-          ? `<button type="button" class="text ${st.done ? 'ghost' : ''}" data-perk-check="${esc(st.checkKey)}" data-perk-val="${st.done ? '0' : '1'}">${st.done ? '✓ 已确认' : '标记完成'}</button>`
-          : '';
-        const linkBtn = st.actionUrl
-          ? `<button type="button" class="text" data-open-ext="${esc(st.actionUrl)}">${esc(st.actionLabel || '打开')}</button>`
-          : '';
-        return `<div class="row"${st.description ? ` data-tip="${esc(st.description)}"` : ''}>
-          <div class="who">
-            <div class="name">
-              <span class="badge pill ${st.done ? 'ok' : 'warn'}">${st.done ? '✓ ' : ''}#${st.step}</span>
-              <span>${esc(st.title)}</span>
-            </div>
-          </div>
-          <div class="acts">${toggleBtn}${linkBtn}</div>
-        </div>`;
-      }).join('');
-    }
-
-    const gcCard = $('perks-gcloud-card');
-    if (gcCard) {
-      const targetBilling = gc.projectBillingAccount || gc.primaryBillingId || '';
-      const budgetsHtml = (gc.budgets || []).length
-        ? (gc.budgets || []).map((b) => `<span class="badge ok mono">${esc(b.displayName || 'Budget')} · $${Number(b.amountUsd || 0).toFixed(0)}</span>`).join(' ')
-        : '<span class="badge warn">暂未检测到低水位预算告警</span>';
-      const canCreate = gc.installed && targetBilling;
-      gcCard.innerHTML = `
-        <div class="row-head perks-meta-row">
-          <span class="label">本机 gcloud 预算体检</span>
-          <div class="acts">
-            <button type="button" class="text" data-copy-text="${esc(gc.budgetCreateCmd || '')}" data-copy-label="预算创建命令">复制命令</button>
-            ${canCreate ? `<button type="button" class="text primary" id="btn-perks-create-budget">创建 $${Math.round(gc.recommendedBudgetUsd || 95)} 预算护栏</button>` : ''}
-            <button type="button" class="text ghost" data-open-ext="${esc(gc.budgetSetupUrl || 'https://console.cloud.google.com/billing/budgets')}">打开 Console</button>
-          </div>
-        </div>
-        <div class="sub perks-meta-row">
-          CLI: ${gc.installed ? `<code class="mono" data-no-i18n>${esc(gc.binaryPath)}</code>` : '<span class="mono">未安装</span>'} ·
-          账号: ${gc.activeAccount ? `<code class="mono" data-no-i18n>${esc(gc.activeAccount)}</code>` : '<span class="mono">未登录</span>'} ·
-          项目: ${gc.activeProject ? `<code class="mono" data-no-i18n>${esc(gc.activeProject)}</code>` : '<span class="mono">未设置</span>'} ·
-          结算: <b>${gc.projectBillingLinked ? '已绑定 (' + esc(gc.projectBillingAccount) + ')' : (targetBilling ? '开放号 ' + esc(targetBilling) : '未检测到')}</b>
-        </div>
-        <div class="perks-meta-row">${budgetsHtml}</div>
-        ${gc.error ? `<div class="sub warn-text perks-key-row" data-no-i18n>${esc(gc.error)}</div>` : ''}
-        <pre class="dock-pre perks-gcloud-pre">${esc(gc.budgetCreateCmd || '')}</pre>`;
-    }
-
-    // 4. GEMINI_API_KEY verification & export snippets
-    const keyMeta = $('perks-key-meta');
-    if (keyMeta) {
-      if (ak.verified) {
-        keyMeta.innerHTML = `<span class="badge ok mono">验活通过 · ${ak.modelCount} 模型 · ${ak.latencyMs}ms</span>`;
-      } else if (ak.configured) {
-        keyMeta.innerHTML = `<span class="badge warn mono">${esc(ak.masked || '已配置')} · 待验活</span>`;
-      } else {
-        keyMeta.innerHTML = '<span class="badge">未配置</span>';
-      }
-    }
-    const keyStatusHost = $('perks-apikey-status');
-    if (keyStatusHost) {
-      const modelsTxt = (ak.sampleModels || []).join(' · ');
-      const srcTxt = ak.source === 'env' ? `环境变量 ${ak.envVarName || 'GEMINI_API_KEY'}` : ak.source === 'file' ? '本地 0600 密钥文件' : '未配置';
-      keyStatusHost.innerHTML = `
-        <div class="sub perks-key-row">
-          当前密钥: ${ak.masked ? `<code class="mono" data-no-i18n>${esc(ak.masked)}</code>` : '<span class="mono">未设置</span>'} · 来源: ${esc(srcTxt)}
-          ${ak.error ? ` · <span class="danger-text" data-no-i18n>${esc(ak.error)}</span>` : ''}
-        </div>
-        ${modelsTxt ? `<div class="perks-models-line" data-no-i18n>${esc(modelsTxt)}</div>` : ''}`;
-    }
-
-    const snipsHost = $('perks-snippets-list');
-    if (snipsHost) {
-      snipsHost.innerHTML = (snap.exportSnippets || []).map((sn) => `
-        <div class="perks-snip">
-          <div class="perks-snip-head">
-            <b>${esc(sn.label)}</b>
-            <button type="button" class="text" data-copy-text="${esc(sn.content)}" data-copy-label="${esc(sn.label)}">复制</button>
-          </div>
-          <pre>${esc(sn.content)}</pre>
-        </div>`).join('');
-    }
-
-    // 5. Third-party coding agents pilot scanner
-    const pilotMeta = $('perks-pilot-meta');
-    if (pilotMeta) {
-      if (snap.pilotEndsDate) {
-        pilotMeta.textContent = `试点至 ${snap.pilotEndsDate}`;
-        pilotMeta.hidden = false;
-      } else {
-        pilotMeta.hidden = true;
-      }
-    }
-    const agentsHost = $('perks-agents-list');
-    if (agentsHost) {
-      agentsHost.innerHTML = (snap.thirdPartyAgents || []).map((ag) => `
-        <div class="row">
-          <div class="who">
-            <div class="name">
-              <span class="badge pill ${ag.installed ? 'ok' : ''}">${ag.installed ? '已安装' : '未安装'}</span>
-              <span data-no-i18n>${esc(ag.name)}</span>
-            </div>
-            <div class="sub" data-no-i18n>${esc([ag.command, ag.note, ag.path].filter(Boolean).join(' · '))}</div>
-          </div>
-        </div>`).join('');
-    }
   }
 
   function flushPendingOnVisible(forceCheck = false) {
@@ -5307,162 +3206,6 @@
   }
 
   // ---- 详情弹窗视图组装（调用详情 / 上下文详情 / 历史会话 / 窗口注入诊断） ----
-  function render100DotGridHTML(groups, maxTok) {
-    if (!Array.isArray(groups) || !groups.length || !maxTok) return '';
-    const colors = {
-      system: 'var(--c7)',
-      custom: 'var(--c6)',
-      user: 'var(--c2)',
-      agent: 'var(--c1)',
-      tool: 'var(--c4)',
-    };
-    const buckets = { system: 0, custom: 0, user: 0, agent: 0, tool: 0 };
-    for (const g of groups) {
-      const key = String(g.key || '').toLowerCase();
-      const name = String(g.name || '').toLowerCase();
-      const tok = Number(g.numTokens || 0);
-      if (key === 'mcp' || key === 'skills' || key === 'rules' || key === 'subagents' || key === 'workflows' || key === 'plugins' || /mcp|技能|规则|子代理|插件/i.test(name)) buckets.custom += tok;
-      else if (key === 'user' || key === 'chat' || /用户输入|对话/i.test(name)) buckets.user += tok;
-      else if (key === 'agent' || key === 'thinking' || /模型|思考/i.test(name)) buckets.agent += tok;
-      else if (key === 'tool_output' || /工具结果|工具输出/i.test(name)) buckets.tool += tok;
-      else buckets.system += tok;
-    }
-    const order = [
-      ['system', '系统与工具'],
-      ['custom', '规则/技能/MCP'],
-      ['user', '用户与对话'],
-      ['agent', '模型与思考'],
-      ['tool', '工具输出'],
-    ];
-    let counts = order.map(([k]) => (buckets[k] > 0 ? Math.max(1, Math.floor((buckets[k] / maxTok) * 100)) : 0));
-    const sum = counts.reduce((a, b) => a + b, 0);
-    if (sum > 100) counts = counts.map((c) => Math.floor((c * 100) / sum));
-    const free = Math.max(0, 100 - counts.reduce((a, b) => a + b, 0));
-    let html = '<div class="dot-grid-100">';
-    counts.forEach((n, idx) => {
-      const [k, label] = order[idx];
-      for (let i = 0; i < n; i++) html += `<span class="dg-dot" style="background:${colors[k]}" data-tip="${esc(label)}: ${fmtTokens(buckets[k])}"></span>`;
-    });
-    for (let i = 0; i < free; i++) html += '<span class="dg-dot" data-tip="空闲"></span>';
-    html += '</div>';
-    return html;
-  }
-
-  // 原始 transcript 被客户端修剪后，正文仍留在 conversation_summaries.db 的
-  // conversations_fts 索引里。这里按分块顺序还原成可读对话稿。
-  function renderRestoredTranscriptHTML(detail) {
-    if (!detail?.restored) return '';
-    const chunks = detail.restoredChunks || [];
-    if (!chunks.length) {
-      return '<div class="transcript-empty">该会话正文未进入全文索引，仅保留标题与元数据。</div>';
-    }
-    const blocks = chunks.map((c) => `
-      ${c.user ? `<div class="transcript-bubble user">
-        <div class="transcript-head">用户 · 分块 ${c.index}</div>
-        <pre class="transcript-pre">${esc(c.user)}</pre>
-      </div>` : ''}
-      ${c.agent ? `<div class="transcript-bubble agent">
-        <div class="transcript-head">助手 · 分块 ${c.index}</div>
-        <pre class="transcript-pre">${esc(c.agent)}</pre>
-      </div>` : ''}
-    `).join('');
-    return `<div class="dtl-section-title">全文索引还原 · ${chunks.length} 个分块</div>
-      <div class="tone-scrollbar transcript-scroll">${blocks}</div>`;
-  }
-
-  function localizeBustReason(reason) {
-    switch (String(reason || '').toLowerCase()) {
-      case 'model_switch': return '切换模型';
-      case 'idle_ttl': return '缓存超时过期';
-      case 'compaction': return '上下文压缩';
-      case 'prefix_change': return '系统前缀变动';
-      default: return reason || '缓存失效';
-    }
-  }
-
-  function localizeCompactAdvice(reason) {
-    switch (String(reason || '').toLowerCase()) {
-      case 'cache_drop': return '最近轮次出现缓存命中断崖，建议尽快执行 /compact 止损。';
-      case 'high_usage': return '当前上下文体量偏高，建议执行 /compact 释放窗口并降低每轮边际费用。';
-      case 'long_uncompacted': return '连续多轮未压缩且上下文较长，建议执行 /compact 保持响应轻盈。';
-      default: return '建议适时执行 /compact 保持上下文轻盈。';
-    }
-  }
-
-  function renderForensicsHTML(detail) {
-    const f = detail?.forensics;
-    if (!f) return '';
-    const gradeMap = {
-      healthy: ['健康', 'ok'],
-      watch: ['关注', 'warn'],
-      critical: ['偏高', 'err'],
-    };
-    const [gradeLabel, gradeCls] = gradeMap[f.healthGrade] || gradeMap.healthy;
-    const topTools = Array.isArray(f.topTools) ? f.topTools.slice(0, 5) : [];
-    const maxToolTok = Math.max(1, ...topTools.map((tl) => tl.totalTokens || 0));
-    const toolsSection = topTools.length ? `
-      <div>
-        <div class="dtl-section-title" style="margin-top:2px">最吃上下文的工具排行</div>
-        <div class="forensics-tools">
-          ${topTools.map((tl) => {
-            const w = Math.max(4, Math.round(((tl.totalTokens || 0) / maxToolTok) * 100));
-            return `
-              <div class="ftool-row" title="${esc(tl.sample || tl.name)}">
-                <span class="mono clip" style="color:var(--fg)">${esc(tl.name)} ×${tl.calls || 0}</span>
-                <span class="ftool-bar"><i style="width:${w}%"></i></span>
-                <span class="mono" style="text-align:right;color:var(--muted)">${fmtTokens(tl.totalTokens)}</span>
-              </div>`;
-          }).join('')}
-        </div>
-      </div>` : '';
-
-    return `
-      <div class="forensics-card">
-        <div class="forensics-head">
-          <span class="dtl-section-title" style="margin:0">上下文法医诊断</span>
-          <span class="badge pill ${gradeCls}">${gradeLabel}</span>
-        </div>
-        <div class="forensics-metrics">
-          <div class="forensics-metric">
-            <span class="k">峰值上下文</span>
-            <span class="v">${fmtTokens(f.peakPromptTokens)}</span>
-          </div>
-          <div class="forensics-metric">
-            <span class="k">膨胀拐点</span>
-            <span class="v${f.spikeCount > 0 ? ' warn' : ''}">${f.spikeCount || 0} 次</span>
-          </div>
-          <div class="forensics-metric">
-            <span class="k">缓存断崖</span>
-            <span class="v${f.cacheBustCount > 0 ? ' err' : ''}">${f.cacheBustCount || 0} 次</span>
-          </div>
-          <div class="forensics-metric">
-            <span class="k">估算缓存浪费</span>
-            <span class="v${f.estimatedWastedUsd >= 0.05 ? ' err' : ''}">${fmtMoney(f.estimatedWastedUsd || 0)}</span>
-          </div>
-        </div>
-        ${f.compactRecommended ? `<div class="forensics-advice">${esc(localizeCompactAdvice(f.compactReason))}</div>` : ''}
-        ${toolsSection}
-      </div>`;
-  }
-
-  function renderExportToolbarHTML(cascadeId, instId) {
-    if (!cascadeId) return '';
-    return `
-      <div class="export-toolbar" data-exp-cid="${esc(cascadeId)}" data-exp-inst="${esc(instId || 'all')}">
-        <div class="export-toolbar-left">
-          <label class="redact-toggle">
-            <input type="checkbox" data-exp-redact="1" checked>
-            <span>脱敏路径与密钥</span>
-          </label>
-        </div>
-        <div class="export-toolbar-right">
-          <button type="button" class="text" data-exp-act="digest">精简 Markdown</button>
-          <button type="button" class="text" data-exp-act="full">完整 Markdown</button>
-          <button type="button" class="text primary" data-exp-act="handoff">复制交接简报</button>
-        </div>
-      </div>`;
-  }
-
   async function triggerConversationExport(toolbarEl, mode) {
     const cid = toolbarEl?.dataset?.expCid || '';
     const inst = toolbarEl?.dataset?.expInst || 'all';
@@ -5573,100 +3316,6 @@
     } finally {
       if (triggerBtn) setBtnBusy(triggerBtn, false);
     }
-  }
-
-  function renderTurnCurveAndListHTML(detail, maxTok) {
-    const exportBar = renderExportToolbarHTML(detail?.cascadeId, detail?.instanceId);
-    const restoredHtml = renderRestoredTranscriptHTML(detail);
-    if (restoredHtml) return exportBar + restoredHtml;
-    const turns = detail?.turns || [];
-    if (!turns.length) return exportBar;
-    const forensicsHtml = renderForensicsHTML(detail);
-    const W = 440;
-    const H = 98;
-    const padL = 6;
-    const padR = 8;
-    const padT = 8;
-    const padB = 20;
-    const maxY = Math.max(maxTok ? maxTok * 0.25 : 0, ...turns.map((t) => t.promptTokens || 0), 1000);
-    const pts = turns.map((t, i) => {
-      const x = padL + (i / Math.max(1, turns.length - 1)) * (W - padL - padR);
-      const y = padT + (H - padT - padB) - (Math.min(maxY, t.promptTokens || 0) / maxY) * (H - padT - padB);
-      return { x, y, t };
-    });
-    const poly = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-    const area = `${padL},${H - padB} ${poly} ${pts[pts.length - 1].x.toFixed(1)},${H - padB}`;
-    const markers = pts.filter((p) => p.t.compacted).map((p) => `<line x1="${p.x.toFixed(1)}" y1="${padT}" x2="${p.x.toFixed(1)}" y2="${H - padB}" stroke="var(--tone-ai)" stroke-dasharray="3 2" stroke-width="1"></line>`).join('');
-    const dots = pts.map((p) => {
-      const isBust = p.t.cacheBust && p.t.cacheBustReason !== 'compaction';
-      const fill = isBust ? 'var(--tone-danger)' : p.t.compacted ? 'var(--tone-ai)' : p.t.spike ? 'var(--tone-warning)' : 'var(--accent)';
-      const r = (isBust || p.t.spike) ? 3.2 : 2.1;
-      const flags = [
-        p.t.spike ? `膨胀 +${fmtTokens(p.t.contextDelta)}` : '',
-        isBust ? `缓存断崖(${localizeBustReason(p.t.cacheBustReason)})` : '',
-        p.t.compacted ? '已压缩' : '',
-      ].filter(Boolean).join(' · ');
-      return `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r}" fill="${fill}"><title>Turn #${p.t.turn} · ${fmtTokens(p.t.promptTokens)}${p.t.tps ? ` · ${p.t.tps} t/s` : ''}${flags ? ` · ${flags}` : ''}</title></circle>`;
-    }).join('');
-    const curveHtml = turns.length >= 2 ? `
-      <div class="dtl-section-title">上下文增长曲线（轮次 × Prompt）</div>
-      <div class="curve-box">
-        <svg viewBox="0 0 ${W} ${H}">
-          ${markers}
-          <polygon points="${area}" fill="color-mix(in srgb, var(--accent) 16%, transparent)"></polygon>
-          <polyline fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="${poly}"></polyline>
-          ${dots}
-          <text x="${padL}" y="${H - 3}" font-size="12" font-family="var(--tone-font-sans)" fill="var(--muted)">Turn ${turns[0].turn}</text>
-          <text x="${W - padR}" y="${H - 3}" font-size="12" font-family="var(--tone-font-sans)" text-anchor="end" fill="var(--muted)">Turn ${turns[turns.length - 1].turn} · 均速 ${detail.avgTps || '--'} t/s · 峰值 ${detail.peakTps || '--'} t/s</text>
-        </svg>
-      </div>` : '';
-
-    const spikeCnt = turns.filter((t) => t.spike).length;
-    const bustCnt = turns.filter((t) => t.cacheBust && t.cacheBustReason !== 'compaction').length;
-    const cmpCnt = turns.filter((t) => t.compacted).length;
-    const filterBar = (spikeCnt + bustCnt + cmpCnt > 0) ? `
-      <div class="turn-filter-bar" role="group" aria-label="轮次筛选">
-        <button type="button" class="turn-pill on" data-turn-filter="all">全部 (${turns.length})</button>
-        ${spikeCnt > 0 ? `<button type="button" class="turn-pill" data-turn-filter="spike">膨胀拐点 (${spikeCnt})</button>` : ''}
-        ${bustCnt > 0 ? `<button type="button" class="turn-pill" data-turn-filter="bust">缓存断崖 (${bustCnt})</button>` : ''}
-        ${cmpCnt > 0 ? `<button type="button" class="turn-pill" data-turn-filter="compact">压缩点 (${cmpCnt})</button>` : ''}
-      </div>` : '';
-
-    const listHtml = `
-      <div class="dtl-section-title">每轮调用与速度审计（共 ${turns.length} 轮）</div>
-      ${filterBar}
-      <div class="turn-acc-list">
-        ${turns.slice().reverse().slice(0, 24).map((t) => {
-          const delta = t.contextDelta > 0 ? `+${fmtTokens(t.contextDelta)}` : (t.contextDelta < 0 ? fmtTokens(t.contextDelta) : '0');
-          const isBust = t.cacheBust && t.cacheBustReason !== 'compaction';
-          const tagsHtml = [
-            t.spike ? '<span class="turn-tag spike">膨胀</span>' : '',
-            isBust ? `<span class="turn-tag bust">断崖 · ${esc(localizeBustReason(t.cacheBustReason))}</span>` : '',
-            t.compacted ? '<span class="turn-tag compact">压缩</span>' : '',
-          ].filter(Boolean).join('');
-          const toolsHtml = (t.tools || []).map((tl) => `<div class="dtl-tool-row"><span class="mono dtl-tool-name">${esc(tl.name)}</span><span class="dtl-tool-sum">${esc(tl.summary || '')}</span><span class="tabular">${tl.tokens ? fmtTokens(tl.tokens) : ''}</span></div>`).join('');
-          return `
-            <details class="turn-acc" data-t-spike="${t.spike ? '1' : '0'}" data-t-bust="${isBust ? '1' : '0'}" data-t-compact="${t.compacted ? '1' : '0'}">
-              <summary>
-                <span class="mono muted-text">#${t.turn}</span>
-                <span class="dtl-turn-title">${esc(t.userSnippet || t.modelName || '模型生成')}${tagsHtml}</span>
-                <span class="mono ${t.spike ? 'warn-text' : 'muted-text'}">${esc(delta)}</span>
-                <span class="mono dtl-turn-tps">${t.tps > 0 ? `${t.tps.toFixed(1)} t/s` : '--'}</span>
-                <span class="mono muted-text">${fmtMsShort(t.ttftMs)}</span>
-              </summary>
-              <div class="t-body">
-                <div class="dtl-turn-meta">
-                  <span>输入/缓存：<b>${fmtTokens(t.inputTokens)} / ${fmtTokens(t.cacheTokens)}</b>（命中 ${Math.round(t.cacheHitPct || 0)}%）</span>
-                  <span>输出(思/答)：<b>${fmtTokens(t.thinkingTokens)} / ${fmtTokens(t.responseTokens)}</b></span>
-                  <span>TTFT/流式：<b>${fmtMsShort(t.ttftMs)} / ${fmtMsShort(t.streamMs)}</b></span>
-                  <span>费用：<b class="ok">${fmtMoney(t.costUsd)}</b>${t.wastedUsd >= 0.01 ? ` · 浪费 <b class="err">${fmtMoney(t.wastedUsd)}</b>` : ''}</span>
-                </div>
-                ${toolsHtml}
-              </div>
-            </details>`;
-        }).join('')}
-      </div>`;
-    return exportBar + forensicsHtml + curveHtml + listHtml;
   }
 
   function showCallDetailModal(rc) {
@@ -6026,7 +3675,7 @@
 
   // ---- 全局交互事件绑定 ----
   function wireEvents() {
-    document.querySelectorAll('#main-nav .opt, #mobile-nav .mnav-btn').forEach((btn) => {
+    document.querySelectorAll('#sidebar .opt[data-view], #mobile-nav .mnav-btn').forEach((btn) => {
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
 
@@ -6128,7 +3777,7 @@
     $('cfm-close-btn').addEventListener('click', () => closeModal($('confirm-modal')));
     $('cfm-cancel-btn').addEventListener('click', () => closeModal($('confirm-modal')));
     $('cfm-ok-btn').addEventListener('click', () => {
-      if (activeConfirmAction) activeConfirmAction();
+      runActiveConfirm();
     });
 
     $('dtl-close-btn').addEventListener('click', () => closeModal($('detail-modal')));
@@ -6138,7 +3787,7 @@
       const mEl = $(mid);
       if (!mEl) return;
       mEl.addEventListener('click', (e) => {
-        if (e.target === mEl && !modalBusy) closeModal(mEl);
+        if (e.target === mEl && !isModalBusy()) closeModal(mEl);
       });
     });
 
@@ -6157,13 +3806,13 @@
     document.addEventListener('mouseover', (e) => {
       const target = e.target.closest?.('[data-tip]');
       if (target && target.dataset.tip && !(target.tagName === 'SUMMARY' && target.parentElement?.open)) {
-        if (target !== activeTipTarget) showTip(target);
-      } else if (activeTipTarget) {
+        if (target !== getActiveTipTarget()) showTip(target);
+      } else if (getActiveTipTarget()) {
         hideTip(false);
       }
     });
     document.addEventListener('mouseout', (e) => {
-      if (!activeTipTarget) return;
+      if (!getActiveTipTarget()) return;
       const next = e.relatedTarget?.closest?.('[data-tip]');
       if (!next) hideTip(false);
     });
@@ -6181,7 +3830,7 @@
       if (helpBtn) {
         e.preventDefault();
         e.stopPropagation();
-        if (activeTipTarget === helpBtn && !$('tip-host').hidden) {
+        if (getActiveTipTarget() === helpBtn && !$('tip-host').hidden) {
           hideTip(true);
         } else {
           showTip(helpBtn, true);
@@ -6189,7 +3838,7 @@
         return;
       }
 
-      if (activeTipTarget && !e.target.closest('[data-tip]')) {
+      if (getActiveTipTarget() && !e.target.closest('[data-tip]')) {
         hideTip(true);
       }
 
@@ -6674,54 +4323,13 @@
       if (e.key === 'Escape' && $('tip-host') && !$('tip-host').hidden) {
         hideTip(true);
       }
-      const popHost = $('pop-host');
-      if (popHost && !popHost.hidden && activePopOptions.length > 0) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          closePop(true);
-          return;
-        }
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          activePopFocusIdx = (activePopFocusIdx + 1) % activePopOptions.length;
-          updatePopFocusVisual();
-          return;
-        }
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          activePopFocusIdx = (activePopFocusIdx - 1 + activePopOptions.length) % activePopOptions.length;
-          updatePopFocusVisual();
-          return;
-        }
-        if (e.key === 'Home') {
-          e.preventDefault();
-          activePopFocusIdx = 0;
-          updatePopFocusVisual();
-          return;
-        }
-        if (e.key === 'End') {
-          e.preventDefault();
-          activePopFocusIdx = activePopOptions.length - 1;
-          updatePopFocusVisual();
-          return;
-        }
-        if (e.key === 'Enter' || e.key === ' ') {
-          if (activePopFocusIdx >= 0 && activePopFocusIdx < activePopOptions.length) {
-            e.preventDefault();
-            const picked = activePopOptions[activePopFocusIdx];
-            const cb = activePopOnPick;
-            closePop(true);
-            if (picked && cb) cb(picked);
-            return;
-          }
-        }
-      }
+      if (handlePopKeydown(e)) return;
 
       if (modalStack.length > 0) {
         const topModal = modalStack[modalStack.length - 1].el;
         if (e.key === 'Escape') {
           e.preventDefault();
-          if (!modalBusy) closeModal(topModal);
+          if (!isModalBusy()) closeModal(topModal);
           return;
         }
         if (e.key === 'Tab') {
@@ -6875,189 +4483,6 @@
       }
     });
 
-    // Tone UI (TN-BRAND-111, v12.0) 账单分享卡片模态框（动态读取实时 Tone CSS Token，零硬编码色值）
-    const readRecapPalette = (dark) => {
-      const root = document.documentElement;
-      const prevDark = root.classList.contains('dark');
-      const prevTheme = root.dataset.theme;
-      const prevToneMode = root.dataset.toneMode;
-      const probe = document.createElement('div');
-      probe.setAttribute('aria-hidden', 'true');
-      probe.style.position = 'fixed';
-      probe.style.visibility = 'hidden';
-      probe.style.pointerEvents = 'none';
-      probe.style.width = '0';
-      probe.style.height = '0';
-      document.body.appendChild(probe);
-      try {
-        if (prevDark !== dark) {
-          root.classList.toggle('dark', dark);
-          root.dataset.theme = dark ? 'dark' : 'light';
-          root.dataset.toneMode = dark ? 'dark' : 'light';
-        }
-        const pick = (varExpr) => {
-          probe.style.color = varExpr;
-          return getComputedStyle(probe).color;
-        };
-        const rootStyle = getComputedStyle(root);
-        return {
-          bg: pick('var(--tone-bg)'),
-          cardBg: pick('var(--tone-bg-surface)'),
-          recessed: pick('var(--tone-bg-recessed)'),
-          border: pick('var(--tone-border)'),
-          ink: pick('var(--tone-ink)'),
-          inkSub: pick('var(--tone-ink-secondary)'),
-          inkMuted: pick('var(--tone-ink-muted)'),
-          accent: pick('var(--tone-accent-ink)'),
-          dotColor: pick('var(--brand-dot)'),
-          success: pick('var(--tone-success-ink)'),
-          heat: [
-            pick('var(--hm-0)'),
-            pick('var(--hm-1)'),
-            pick('var(--hm-2)'),
-            pick('var(--hm-3)'),
-            pick('var(--hm-4)'),
-          ],
-          fontDisplay: (rootStyle.getPropertyValue('--tone-font-display').trim() || '"Tone Display", sans-serif').replace(/"/g, "'"),
-          fontSans: (rootStyle.getPropertyValue('--tone-font-sans').trim() || '"Tone Sans", sans-serif').replace(/"/g, "'"),
-          fontMono: (rootStyle.getPropertyValue('--tone-font-mono').trim() || '"Tone Mono", monospace').replace(/"/g, "'"),
-        };
-      } finally {
-        probe.remove();
-        if (prevDark !== dark) {
-          root.classList.toggle('dark', prevDark);
-          if (prevTheme == null) delete root.dataset.theme;
-          else root.dataset.theme = prevTheme;
-          if (prevToneMode == null) delete root.dataset.toneMode;
-          else root.dataset.toneMode = prevToneMode;
-        }
-      }
-    };
-
-    const buildRecapSVG = () => {
-      const rep = state.telemetry?.report || {};
-      const sum = rep.summary || {};
-      const roi = rep.monthRoi || {};
-      const dark = state.recapTheme === 'dark';
-      const hideProj = !!state.recapRedact;
-      const en = isEnglishUI();
-
-      const pal = readRecapPalette(dark);
-      const { bg, cardBg, recessed, border, ink, inkSub, inkMuted, accent, dotColor, heat, success, fontDisplay, fontSans, fontMono } = pal;
-
-      const W = 800;
-      const H = 460;
-      const pLabelRaw = localizePresetLabel(rep.presetLabel, state.preset);
-      const pLabel = en && window.AgyI18n?.t ? window.AgyI18n.t(pLabelRaw) : pLabelRaw;
-      const titleTxt = en ? 'Antigravity Usage Recap' : 'Antigravity 用量复盘';
-      const subTxt = `${pLabel} · ${en ? 'Local Read-Only Telemetry' : '100% 本地只读遥测'}`;
-
-      const roiTxt = roi.subUsd > 0 && roi.roiMultiple > 0
-        ? `${roi.roiMultiple.toFixed(1)}×`
-        : fmtMoney(roi.allMonthUsd || sum.totalUsd || 0);
-      const roiLbl = roi.subUsd > 0
-        ? (en ? 'Monthly ROI' : '本月回本倍率')
-        : (en ? 'This Month' : '本月累计');
-
-      const kpis = [
-        { k: en ? 'Equivalent Value' : `${pLabel}等效费用`, v: fmtMoney(sum.totalUsd || 0), sub: `${(sum.calls || 0).toLocaleString()} ${en ? 'calls' : '次调用'}`, accent: ink },
-        { k: en ? 'Saved by Cache' : '缓存省下', v: fmtMoney(sum.savedByCacheUsd || 0), sub: `${(sum.cacheHitRate || 0).toFixed(1)}% ${en ? 'hit rate' : '命中率'}`, accent: success },
-        { k: en ? 'Total Tokens' : '总 Tokens', v: fmtTokens(sum.totalTokens || 0), sub: `${fmtTokens(sum.inputTokens || 0)} in · ${fmtTokens(sum.outputTokens || 0)} out`, accent: ink },
-        { k: roiLbl, v: roiTxt, sub: roi.subUsd > 0 ? `${fmtMoney(roi.allMonthUsd || 0)} / ${fmtMoney(roi.subUsd)}` : (en ? 'All accounts' : '月度汇总'), accent },
-      ];
-
-      const kpiCards = kpis.map((item, idx) => {
-        const x = 36 + idx * 184;
-        return `
-          <rect x="${x}" y="96" width="172" height="92" rx="14" fill="${cardBg}" stroke="${border}" stroke-width="1"/>
-          <text x="${x + 14}" y="118" font-family="${esc(fontSans)}" font-size="12" font-weight="500" fill="${esc(inkMuted)}">${esc(item.k)}</text>
-          <text x="${x + 14}" y="152" font-family="${esc(fontDisplay)}" font-size="24" font-weight="600" letter-spacing="-0.02em" fill="${esc(item.accent)}">${esc(item.v)}</text>
-          <text x="${x + 14}" y="174" font-family="${esc(fontSans)}" font-size="12" fill="${esc(inkSub)}">${esc(item.sub)}</text>`;
-      }).join('');
-
-      const days = (state.heatmap?.days || []).slice(-182);
-      let hmCells = '';
-      const cellSize = 10;
-      const cellGap = 3;
-      const hmX0 = 36;
-      const hmY0 = 228;
-      for (let i = 0; i < days.length; i++) {
-        const col = Math.floor(i / 7);
-        const row = i % 7;
-        const lv = Math.max(0, Math.min(4, Number(days[i].level || 0)));
-        hmCells += `<rect x="${hmX0 + col * (cellSize + cellGap)}" y="${hmY0 + row * (cellSize + cellGap)}" width="${cellSize}" height="${cellSize}" rx="2.5" fill="${heat[lv]}"/>`;
-      }
-
-      const topModels = (rep.byModel || []).slice(0, 3);
-      const modelRows = topModels.map((m, idx) => {
-        const y = 236 + idx * 34;
-        const pct = Math.max(4, Math.min(100, Math.round(m.sharePct || 0)));
-        const name = (m.modelName || '--').slice(0, 26);
-        return `
-          <text x="412" y="${y}" font-family="${esc(fontSans)}" font-size="12" font-weight="500" fill="${esc(ink)}">${esc(name)}</text>
-          <text x="762" y="${y}" text-anchor="end" font-family="${esc(fontSans)}" font-size="12" font-weight="500" fill="${esc(inkSub)}">${esc(fmtMoney(m.totalUsd || 0))}</text>
-          <rect x="412" y="${y + 7}" width="350" height="5" rx="2.5" fill="${recessed}"/>
-          <rect x="412" y="${y + 7}" width="${Math.round(350 * pct / 100)}" height="5" rx="2.5" fill="${idx === 0 ? accent : ink}"/>`;
-      }).join('');
-
-      const topProj = (!hideProj ? (rep.byWorkspace || []).filter((w) => w.workspace).slice(0, 3) : []);
-      const projLine = topProj.length
-        ? `${en ? 'Top Projects' : '活跃项目'}: ${topProj.map((w) => `${w.name} (${fmtMoney(w.totalUsd || 0)})`).join(' · ')}`
-        : (en ? 'Privacy-safe summary · No account emails or local paths included' : '隐私脱敏摘要 · 不含账号邮箱与本机路径');
-
-      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
-        <rect width="${W}" height="${H}" rx="18" fill="${esc(bg)}" stroke="${esc(border)}" stroke-width="1"/>
-        <rect x="36" y="30" width="28" height="28" rx="8" fill="${esc(ink)}"/>
-        <g transform="translate(41, 35) scale(0.75)">
-          <path d="M12 3.45C12.66 3.45 13.18 3.82 13.48 4.46L19.92 18.22C20.26 18.95 19.82 19.75 19.02 19.75H16.82C16.25 19.75 15.80 19.41 15.55 18.88L12.50 11.96C12.30 11.50 11.70 11.50 11.50 11.96L8.45 18.88C8.20 19.41 7.75 19.75 7.18 19.75H4.98C4.18 19.75 3.74 18.95 4.08 18.22L10.52 4.46C10.82 3.82 11.34 3.45 12 3.45Z" fill="${esc(bg)}"/>
-          <circle cx="12" cy="17.45" r="1.95" fill="${esc(dotColor)}"/>
-        </g>
-        <text x="74" y="48" font-family="${esc(fontDisplay)}" font-size="20" font-weight="600" letter-spacing="-0.015em" fill="${esc(ink)}">${esc(titleTxt)}</text>
-        <text x="74" y="68" font-family="${esc(fontSans)}" font-size="12" fill="${esc(inkMuted)}">${esc(subTxt)}</text>
-        <text x="764" y="48" text-anchor="end" font-family="${esc(fontDisplay)}" font-size="14" font-weight="600" letter-spacing="-0.01em" fill="${esc(inkSub)}">AgyMate</text>
-        <text x="764" y="66" text-anchor="end" font-family="${esc(fontMono)}" font-size="12" fill="${esc(inkMuted)}">${esc(new Date().toISOString().slice(0, 10))}</text>
-        ${kpiCards}
-        <text x="36" y="216" font-family="${esc(fontSans)}" font-size="12" font-weight="600" fill="${esc(inkMuted)}">${en ? '26-Week Activity' : '26 周活跃热力'}</text>
-        ${hmCells || `<text x="36" y="264" font-family="${esc(fontSans)}" font-size="12" fill="${esc(inkMuted)}">${en ? 'No activity data yet' : '暂无热力数据'}</text>`}
-        <text x="412" y="216" font-family="${esc(fontSans)}" font-size="12" font-weight="600" fill="${esc(inkMuted)}">${en ? 'Top Models' : '主力模型'}</text>
-        ${modelRows || `<text x="412" y="252" font-family="${esc(fontSans)}" font-size="12" fill="${esc(inkMuted)}">${en ? 'No model usage in this period' : '当前区间暂无模型记录'}</text>`}
-        <line x1="36" y1="398" x2="764" y2="398" stroke="${esc(border)}" stroke-width="1"/>
-        <text x="36" y="426" font-family="${esc(fontSans)}" font-size="12" fill="${esc(inkSub)}">${esc(projLine.slice(0, 86))}</text>
-        <text x="764" y="426" text-anchor="end" font-family="${esc(fontMono)}" font-size="12" fill="${esc(inkMuted)}">github.com/realchendahuang/AgyMate</text>
-      </svg>`;
-    };
-
-    const renderRecapPreview = () => {
-      const host = $('recap-preview');
-      if (!host) return;
-      host.innerHTML = buildRecapSVG();
-    };
-
-    const svgToPngBlob = (svgStr) => new Promise((resolve, reject) => {
-      const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
-      const url = URL.createObjectURL(svgBlob);
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const canvas = document.createElement('canvas');
-          canvas.width = 1600;
-          canvas.height = 920;
-          const ctx = canvas.getContext('2d');
-          ctx.scale(2, 2);
-          ctx.drawImage(img, 0, 0, 800, 460);
-          URL.revokeObjectURL(url);
-          canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG encode failed'))), 'image/png');
-        } catch (err) {
-          URL.revokeObjectURL(url);
-          reject(err);
-        }
-      };
-      img.onerror = (err) => {
-        URL.revokeObjectURL(url);
-        reject(err);
-      };
-      img.src = url;
-    });
 
     $('btn-share-recap')?.addEventListener('click', () => {
       state.recapTheme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
@@ -8251,7 +5676,7 @@
     // 新建隔离实例模态框提交（带防重复提交与内联中文错误反馈）
     $('create-profile-form').addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (modalBusy) return;
+      if (isModalBusy()) return;
       const errBox = $('cp-error');
       const submitBtn = $('cp-submit-btn');
       const cancelBtn = $('cp-cancel-btn');
@@ -8275,13 +5700,13 @@
         launch: getSwitch('cp-launch'),
       };
 
-      modalBusy = true;
+      setModalBusy(true);
       cancelBtn.disabled = true;
       closeBtn.disabled = true;
       setBtnBusy(submitBtn, true, '正在创建…');
       try {
         await api('/api/profiles/create', { method: 'POST', body: JSON.stringify(body) });
-        modalBusy = false;
+        setModalBusy(false);
         cancelBtn.disabled = false;
         closeBtn.disabled = false;
         setBtnBusy(submitBtn, false);
@@ -8295,7 +5720,7 @@
         showStatus(`隔离实例「${body.name}」已创建${body.launch ? '并正在启动' : ''}`, 'ok');
         loadOverview(true);
       } catch (err) {
-        modalBusy = false;
+        setModalBusy(false);
         cancelBtn.disabled = false;
         closeBtn.disabled = false;
         setBtnBusy(submitBtn, false);
