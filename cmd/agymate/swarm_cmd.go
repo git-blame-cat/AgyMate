@@ -112,7 +112,7 @@ func cmdSwarmValidate() *cobra.Command {
 }
 
 func cmdSwarmRun() *cobra.Command {
-	var runID, projectRoot string
+	var runID, projectRoot, backend string
 	var maxConcurrent int
 	var dryRun, resume, asJSON bool
 	cmd := &cobra.Command{
@@ -126,6 +126,9 @@ func cmdSwarmRun() *cobra.Command {
 			}
 			if strings.TrimSpace(projectRoot) != "" {
 				plan.ProjectRoot = projectRoot
+			}
+			if strings.TrimSpace(backend) != "" {
+				plan.Backend = backend
 			}
 			if maxConcurrent > 0 {
 				plan.MaxConcurrent = maxConcurrent
@@ -142,6 +145,7 @@ func cmdSwarmRun() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&runID, "run-id", "", "指定 run ID（默认时间戳）")
 	cmd.Flags().StringVar(&projectRoot, "project-root", "", "覆盖 plan.project_root")
+	cmd.Flags().StringVar(&backend, "backend", "", "覆盖默认执行后端（auto|gemini-app|windows-uia|gemini-cli|claude|codex|api）")
 	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 0, "覆盖并发上限（上限 15）")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只生成状态，不派发")
 	cmd.Flags().BoolVar(&resume, "resume", false, "跳过已完成节点")
@@ -257,7 +261,7 @@ func cmdSwarmClean() *cobra.Command {
 }
 
 func cmdSwarmResume() *cobra.Command {
-	var projectRoot string
+	var projectRoot, backend string
 	var maxConcurrent int
 	var asJSON bool
 	cmd := &cobra.Command{
@@ -270,6 +274,9 @@ func cmdSwarmResume() *cobra.Command {
 				return err
 			}
 			plan := state.Plan
+			if strings.TrimSpace(backend) != "" {
+				plan.Backend = backend
+			}
 			if maxConcurrent > 0 {
 				plan.MaxConcurrent = maxConcurrent
 			}
@@ -284,6 +291,7 @@ func cmdSwarmResume() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&projectRoot, "project-root", "", "目标仓库根目录")
+	cmd.Flags().StringVar(&backend, "backend", "", "覆盖默认执行后端（auto|gemini-app|windows-uia|gemini-cli|claude|codex|api）")
 	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 0, "覆盖并发上限（上限 15）")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
 	return cmd

@@ -317,3 +317,32 @@ func TestTaskLimitReachedDoesNotTripCircuitBreaker(t *testing.T) {
 		t.Fatalf("engine should not be paused after task-limit-reached events, reason=%q", reason)
 	}
 }
+
+func TestCreateTaskDirUniqueAcrossConcurrentWorktrees(t *testing.T) {
+	const workers = 16
+	ids := make(chan string, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		dir := t.TempDir()
+		go func(d string) {
+			id, _, err := createTaskDir(d)
+			if err != nil {
+				errs <- err
+				return
+			}
+			ids <- id
+		}(dir)
+	}
+	seen := make(map[string]bool, workers)
+	for i := 0; i < workers; i++ {
+		select {
+		case err := <-errs:
+			t.Fatalf("createTaskDir failed: %v", err)
+		case id := <-ids:
+			if seen[id] {
+				t.Fatalf("duplicate task_id generated concurrently across worktrees: %q", id)
+			}
+			seen[id] = true
+		}
+	}
+}

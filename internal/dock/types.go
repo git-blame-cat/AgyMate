@@ -517,6 +517,7 @@ type RunOptions struct {
 	AllowOpenPanel  bool
 	ManagedByHub    bool
 	BatchID         string
+	Backend         string
 	Profile         string
 	RequestedTier   string
 	Mode            string

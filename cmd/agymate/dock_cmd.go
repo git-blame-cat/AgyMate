@@ -100,6 +100,7 @@ func cmdDockRun() *cobra.Command {
 		allowOpenPanel   bool
 		compatTier       string
 		compatProfile    string
+		backend          string
 		model            string
 		mode             string
 		tool             string
@@ -203,6 +204,7 @@ func cmdDockRun() *cobra.Command {
 				AllowFolderMenu: allowFolderMenu,
 				AllowOpenPanel:  allowOpenPanel,
 				RequestedTier:   compatTier,
+				Backend:         backend,
 				Profile:         compatProfile,
 				Mode:            mode,
 				Tool:            tool,
@@ -247,6 +249,7 @@ func cmdDockRun() *cobra.Command {
 	cmd.Flags().BoolVar(&allowOpenPanel, "allow-open-panel", false, "未连目录时允许回退系统文件选择框")
 	cmd.Flags().StringVar(&compatTier, "tier", "", "兼容 GeminiDock：请求档位（记录，不自动切换）")
 	cmd.Flags().StringVar(&compatProfile, "profile", "", "能力 Profile（code|research|ops|colab|creative|cloud-vm，控制工具路由与引导）")
+	cmd.Flags().StringVar(&backend, "backend", "", "执行后端（auto|gemini-app|windows-uia|gemini-cli|claude|codex|api）")
 	cmd.Flags().StringVar(&model, "model", "", "模型名（透传 helper --model）")
 	cmd.Flags().StringVar(&mode, "mode", "", "task / chat / research / image / video / music")
 	cmd.Flags().StringVar(&tool, "tool", "", "工具名（deep_research / canvas / image / video / music 等）")
@@ -519,6 +522,7 @@ func cmdDockCheck() *cobra.Command {
 				for _, f := range resp.ConnectedFolders {
 					fmt.Printf("    - %s\n", f)
 				}
+				printAvailableBackends(eng)
 				if hints := formatDockCheckRemediation(plat, code, resp, shellMCPReady, guardianSnap); len(hints) > 0 {
 					fmt.Println("\n建议与一键自愈：")
 					for _, h := range hints {
@@ -528,6 +532,7 @@ func cmdDockCheck() *cobra.Command {
 				return
 			}
 			fmt.Fprintf(os.Stderr, "检查未通过（退出码 %d）：%s\n", code, firstStr(resp.Error, "未知错误"))
+			printAvailableBackends(eng)
 			if hints := formatDockCheckRemediation(plat, code, resp, shellMCPReady, guardianSnap); len(hints) > 0 {
 				fmt.Fprintln(os.Stderr, "\n一键修复指引：")
 				for _, h := range hints {
@@ -541,6 +546,21 @@ func cmdDockCheck() *cobra.Command {
 	return cmd
 }
 
+func printAvailableBackends(eng *dock.Engine) {
+	backends := dock.ProbeBackends(eng)
+	if len(backends) == 0 {
+		return
+	}
+	fmt.Println("\n本机可用执行后端（--backend）：")
+	for _, b := range backends {
+		mark := "✗"
+		if b.Available {
+			mark = "✓"
+		}
+		fmt.Printf("  %s %-12s [%s] %s\n", mark, b.Name, b.Kind, b.Detail)
+	}
+}
+
 func formatDockCheckRemediation(plat dock.PlatformInfo, code int, resp dock.HelperResponse, shellMCPReady bool, guardian *dock.FleetGuardianSnapshot) []string {
 	var hints []string
 	errLower := strings.ToLower(resp.Error + " " + resp.Message)
@@ -549,7 +569,18 @@ func formatDockCheckRemediation(plat dock.PlatformInfo, code int, resp dock.Help
 		if plat.UnsupportedMsg != "" {
 			hints = append(hints, plat.UnsupportedMsg)
 		}
+		hints = append(hints, "跨平台无头执行可直接指定 --backend gemini-cli / claude / codex / api（无需桌面 App）")
 		return hints
+	}
+
+	if plat.GOOS == "windows" {
+		if code != 0 || !resp.OK {
+			if !plat.AppInstalled {
+				hints = append(hints, "未检测到 Windows 官方 Gemini 桌面 App：安装后重跑 agymate dock check，或直接用 --backend gemini-cli|claude|codex|api 无头运行")
+			}
+			hints = append(hints, "若 Gemini 已打开但控件匹配异常，执行 agymate dock dump --json 导出 UIA 控件树，并写入 ~/.config/agymate/win_uia_selectors.json 热校准选择器")
+			return hints
+		}
 	}
 
 	if code != 0 || !resp.OK {

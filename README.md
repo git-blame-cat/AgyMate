@@ -91,11 +91,13 @@ AgyMate 采用 **单二进制自包含设计**（前端、MCP App UI、插件与
 
 ### 平台支持矩阵
 
-| 平台 | Hub / CLI / 账单 / 会话库 / MCP App | 后台常驻服务 | 多开沙盒 | 支持等级 |
-| :--- | :---: | :---: | :---: | :--- |
-| **macOS** (`arm64` / `amd64`) | 支持（Core/Hub 纯 Go；Dock 桥接需 Apple Silicon macOS 15+、Xcode CLT 与辅助功能权限） | LaunchAgent (`io.agymate.hub`) | 支持（含 `~/Applications` 启动器） | **Tier 1** |
-| **Linux** (`amd64` / `arm64`) | 支持 | `systemd --user` (`agymate.service`) | 支持 | **Tier 1** |
-| **Windows** (`amd64` / `arm64`) | 支持（Pure Go；插件 `run-mcp.sh` 需 Git Bash 或 WSL） | 手动前台（`agymate serve`） | 实验性支持 | **Beta** |
+| 平台 | Hub / CLI / 账单 / 会话库 / MCP App | `dock` 与 `gswarm` 编排后端 | 后台常驻服务 | 支持等级 |
+| :--- | :---: | :--- | :---: | :--- |
+| **macOS** (`arm64` / `amd64`) | 支持（Core/Hub 纯 Go；提供原生桌面伴侣 `AgyMate.app`） | 原生 Swift AX（`gemini-app`）+ 全平台无头 CLI / API | LaunchAgent (`io.agymate.hub`) | **Tier 1** |
+| **Windows** (`amd64` / `arm64`) | 支持（Pure Go 单二进制 + `LockFileEx` 跨进程锁 + `.cmd` Shim） | 内置原生 UIA（`windows-uia`，免 TCC 授权）+ 全平台无头 CLI / API | 手动前台（`agymate serve`） | **Tier 1 (UIA + 无头)** |
+| **Linux** (`amd64` / `arm64`) | 支持 | 全平台无头 CLI（`gemini-cli`/`claude`/`codex`）+ 纯 Go API 后端 | `systemd --user` (`agymate.service`) | **Tier 1** |
+
+> Windows 10/11（含 macOS 上 UTM / Parallels 虚拟机）实机上手与 UIA 控件树热校准，请查阅 **[Windows 与全平台原生支持指南](docs/windows-guide.md)**。
 
 ### 方式一：一行脚本安装（macOS & Linux 推荐）
 

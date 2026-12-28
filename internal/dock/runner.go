@@ -3,6 +3,8 @@ package dock
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +23,7 @@ var (
 	globalGatePollInterval = DefaultGlobalGatePollInterval
 	// taskLimitRetryDelay is the lock-free backoff delay when Gemini.app reports its 15-task limit (5-10s).
 	taskLimitRetryDelay = 6 * time.Second
+	taskIDSeq           atomic.Uint64
 )
 
 // Engine is the Pure Go background subagent orchestration runtime for Gemini.app.
@@ -118,6 +122,13 @@ func (e *Engine) RunHelperJSON(ctx context.Context, args []string, timeout time.
 	defer cancel()
 
 	t0 := time.Now()
+	if helper == BuiltinWindowsUIAHelper {
+		if code, resp, handled := RunBuiltinHelper(rctx, args, timeout); handled {
+			elapsed := time.Since(t0).Seconds()
+			e.RecordHelperMetric(subcmd, elapsed, code == 0 && resp.OK, resp.Timeout, code)
+			return code, resp
+		}
+	}
 	cmd := exec.CommandContext(rctx, helper, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -611,14 +622,24 @@ func (e *Engine) ProbeModelTier(ctx context.Context) (bool, string, string) {
 	return false, "", firstNonEmptyStr(resp.Error, fmt.Sprintf("read-model 不可读（退出码 %d）", code))
 }
 
-func createTaskDir(projectDir string) (string, string, error) {
+func nextUniqueTaskID() string {
 	base := time.Now().Format("20060102-150405")
+	seq := taskIDSeq.Add(1) % 100
+	var rnd [2]byte
+	_, _ = rand.Read(rnd[:])
+	return fmt.Sprintf("%s-%02d%s", base, seq, hex.EncodeToString(rnd[:]))
+}
+
+func createTaskDir(projectDir string) (string, string, error) {
 	root := filepath.Join(projectDir, ".gemini-task")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return "", "", err
 	}
-	candidate := base
-	for idx := 1; ; idx++ {
+	for idx := 0; ; idx++ {
+		candidate := nextUniqueTaskID()
+		if idx > 0 {
+			candidate = fmt.Sprintf("%s-%02d", candidate, idx)
+		}
 		dir := filepath.Join(root, candidate)
 		err := os.Mkdir(dir, 0o700)
 		if err == nil {
@@ -627,7 +648,6 @@ func createTaskDir(projectDir string) (string, string, error) {
 		if !os.IsExist(err) {
 			return "", "", err
 		}
-		candidate = fmt.Sprintf("%s-%02d", base, idx)
 	}
 }
 
@@ -779,6 +799,25 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	}
 	if err := e.ensureStateDirs(); err != nil {
 		return RunResult{ExitCode: ExitBadArgs, Status: "failed", Error: fmt.Sprintf("初始化状态目录失败：%v", err)}
+	}
+
+	// Cross-platform backend dispatch: explicit non-desktop backend or automatic headless fallback
+	// (keep explicit HelperBin overrides on the native desktop path for unit tests).
+	reqBackend := strings.TrimSpace(opts.Backend)
+	if reqBackend != "" || strings.TrimSpace(e.cfg.HelperBin) == "" {
+		resolvedName, backend, berr := ResolveBackend(reqBackend, e)
+		if berr != nil {
+			// Only surface resolution errors directly when caller explicitly asked for a backend
+			// or the host platform has no desktop driver support.
+			if reqBackend != "" && !strings.EqualFold(reqBackend, BackendAuto) {
+				return RunResult{ExitCode: ExitBadArgs, Status: "failed", AppState: "failed", Error: berr.Error()}
+			}
+			if !ProbePlatform(e.cfg.HelperBin).Supported {
+				return RunResult{ExitCode: ExitHelperError, Status: "failed", AppState: "failed", Error: berr.Error()}
+			}
+		} else if backend != nil && !IsDesktopBackend(resolvedName) {
+			return backend.Run(ctx, e, opts)
+		}
 	}
 
 	// Circuit-breaker check

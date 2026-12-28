@@ -14,6 +14,7 @@
 | :--- | :--- | :--- |
 | [项目首页（README.md）](../README.md) | 产品定位、界面预览、8 大核心能力、3 分钟安装、配置分层与 CLI 速查 | 所有用户 |
 | [Gemini.app 桥接与 15 路并发指南](gemini-app-bridge.md) | 零 Python 桥接、内置纯 Go `shell-mcp` 零弹窗配置、AXObserver 守护与 `gswarm` 并发编排实战 | 需要卸载重活 / 多 Agent 并发的用户 |
+| [Windows 与全平台原生支持指南](windows-guide.md) | Windows 10/11 原生 UIA 驱动、`LockFileEx` 跨进程锁、`.cmd` Shim、虚拟机 UIA 树热校准与全平台无头 `--backend` | Windows / Linux 用户与跨平台开发者 |
 | [宿主 Agent 算力路由模板](agent-routing-template.md) | 可直接复制到 `AGENTS.md` / `CLAUDE.md` 的标准化算力路由规则与场景决策表 | Antigravity / Claude Code / Codex / Cursor 用户 |
 
 ### 2. 原理、架构与排障

@@ -28,6 +28,7 @@ type SwarmTask struct {
 	Worktree    bool            `json:"worktree,omitempty"`
 	ChatMode    bool            `json:"chat_mode,omitempty"`
 	Mode        string          `json:"mode,omitempty"`
+	Backend     string          `json:"backend,omitempty"`
 	Profile     string          `json:"profile,omitempty"`
 	Model       string          `json:"model,omitempty"`
 	Tier        string          `json:"tier,omitempty"`
@@ -46,6 +47,7 @@ type SwarmPlan struct {
 	Goal          string      `json:"goal"`
 	ProjectRoot   string      `json:"project_root"`
 	BaseBranch    string      `json:"base_branch,omitempty"`
+	Backend       string      `json:"backend,omitempty"`
 	MaxConcurrent int         `json:"max_concurrent,omitempty"`
 	Tasks         []SwarmTask `json:"tasks"`
 }
@@ -422,6 +424,7 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 				Timeout:     t.Timeout,
 				QualityGate: t.QualityGate,
 				Mode:        t.Mode,
+				Backend:     firstNonEmptyStr(t.Backend, plan.Backend),
 				Profile:     t.Profile,
 				Model:       t.Model,
 				Tool:        t.Tool,

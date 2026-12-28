@@ -357,7 +357,20 @@ func (s *ShellMCPServer) handleHostExec(ctx context.Context, toolName string, ar
 	}
 
 	rawOut, hardTrunc := buf.snapshot()
+	displayOut := rawOut
+	foldedBytes := 0
+	if NoiseFoldEnabled() && len(rawOut) > 0 {
+		cleaned, saved := CompactShellOutput(string(rawOut))
+		if saved > 0 {
+			displayOut = []byte(cleaned)
+			foldedBytes = saved
+		}
+	}
+
 	header := fmt.Sprintf("exit_code=%d | elapsed=%.2fs | cwd=%s", exitCode, elapsedSec, cwd)
+	if foldedBytes > 0 {
+		header += fmt.Sprintf(" | folded=-%dB", foldedBytes)
+	}
 	if timedOut {
 		header += fmt.Sprintf(" | TIMEOUT(%ds)", timeoutSec)
 	}
@@ -365,15 +378,14 @@ func (s *ShellMCPServer) handleHostExec(ctx context.Context, toolName string, ar
 		header += " | CAPTURE_CAPPED(20MB)"
 	}
 
-	textOut := string(rawOut)
-	body := textOut
-	if len(rawOut) > maxOut {
+	body := string(displayOut)
+	if len(displayOut) > maxOut {
 		logPath := s.saveCommandLog(rawOut)
 		headBytes := maxOut / 2
 		tailBytes := maxOut - headBytes
-		headStr := trimUTF8Prefix(rawOut, headBytes)
-		tailStr := trimUTF8Suffix(rawOut, tailBytes)
-		omitted := len(rawOut) - len(headStr) - len(tailStr)
+		headStr := trimUTF8Prefix(displayOut, headBytes)
+		tailStr := trimUTF8Suffix(displayOut, tailBytes)
+		omitted := len(displayOut) - len(headStr) - len(tailStr)
 		if omitted < 0 {
 			omitted = 0
 		}

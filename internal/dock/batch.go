@@ -36,6 +36,7 @@ type BatchTaskSpec struct {
 	Poll          float64  `json:"poll,omitempty"`
 	QualityGate   bool     `json:"quality_gate,omitempty"`
 	Mode          string   `json:"mode,omitempty"`
+	Backend       string   `json:"backend,omitempty"`
 	Profile       string   `json:"profile,omitempty"`
 	Model         string   `json:"model,omitempty"`
 	Tool          string   `json:"tool,omitempty"`
@@ -289,6 +290,7 @@ func (m *Manager) runBatch(ctx context.Context, manifest BatchManifest, specs []
 				PollSec:       item.Poll,
 				ManagedByHub:  true,
 				BatchID:       manifest.BatchID,
+				Backend:       item.Backend,
 				Profile:       item.Profile,
 				Mode:          item.Mode,
 				Model:         item.Model,
