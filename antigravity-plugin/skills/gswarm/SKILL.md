@@ -5,14 +5,14 @@ description: 用本机 Gemini.app 独立额度池跑多 Agent DAG Swarm（推荐
 
 # `/gswarm` — Gemini.app 高并发多 Agent 编排（DAG + Worktree）
 
-> 核心目标：**主控只做大脑（拆解、派活、验收、拍板），将多模块实现、批量单测、重构与调研并发下放至本机 Gemini.app 独立额度池（推荐 8–12 路并发，硬上限 15 路）**。
-> 命令：`gswarm`（=`agymate swarm`）、`grun`（=`agymate dock`）。全程后台静默执行不抢焦点，底层空闲槽位不足时自动建槽兜底。
+> 核心目标：**主控只做大脑（拆解、派活、验收、拍板），将多模块实现、并发重构、只读排查与调研并发下放至本机 Gemini.app 独立额度池（推荐 8–12 路并发，硬上限 15 路）**。
+> 命令：`gswarm`（=`agymate swarm`）、`grun`（=`agymate dock`）。全程后台静默执行不抢焦点，底层空闲槽位不足时自动建槽兜底，并自动注入本机 `~/.gemini/GEMINI.md` 全局工程规范。
 
 ## 极速派活前事实（免重复预检）
 
 - `/Users/zhangzhengwei/code` 已挂载、`gemini-shell-mcp` 已绑定，该目录下仓库**无需**先跑 `resolve-mount` / `check` / `list-models`；非此目录再检查。
 - Task 模式节点统一写 `"model": "Neon"`（常规开发）或 `"model": "Helium"`（高速批处理）；`chat_mode: true` 节点可用 `"Neon High"`。
-- 后台运行 `gswarm run` 时 `run_command` 使用 `WaitMsBeforeAsync: 500` + `NotificationTimeoutSeconds: 600`（10 分钟），避免中途无效轮询。
+- 后台运行 `gswarm run` 时 `run_command` 使用 `WaitMsBeforeAsync: 500` + `NotificationTimeoutSeconds: 900`（15 分钟防卡死兜底），全程静默等待，不做中途无效轮询；默认不开 `quality_gate`。
 
 ## 标准 5 步执行流
 

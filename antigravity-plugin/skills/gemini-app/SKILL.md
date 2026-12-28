@@ -12,6 +12,7 @@ description: 把代码、多模态分析、深度调研、全媒体生成、云�
 1. **本机已就绪事实（免重复预检）**：
    - `/Users/zhangzhengwei/code` 已挂载，该目录下所有仓库直接派单，**无需**每次先跑 `resolve-mount`；
    - `gemini-shell-mcp` 已绑定（`read_files` / `edit_file` / `rg_search` / `host_exec` / `read_log` 零弹窗直通）；
+   - 本机 `~/.gemini/GEMINI.md` 全局工程规范会由 `grun` 自动注入任务书，主控派单时**无需**重复粘贴全局规则；
    - **Task 模式**可选模型仅有 `Neon`（主力推理）和 `Helium`（高速执行）；**Chat 模式**可选 `Neon High` / `Neon` / `Helium High` 等。
 2. **2 步直发，禁无效预检**：
    - 读完本文件后直接 1 条 `run_command` 派发；**禁止**常规派单前跑 `check` / `resolve-mount` / `list-models` / `--help`；
@@ -20,8 +21,10 @@ description: 把代码、多模态分析、深度调研、全媒体生成、云�
    - 常规单任务直接 `--prompt "<200~400字：目标、只读/改动边界、验收或交付项>"` 直发，省去落盘写长 `brief.md`；仅多模块复杂约束才用 `--brief <brief.md>`。
 4. **默认优先复用槽位（自动兜底建槽）**：
    - 常规单任务**不传 `--new-conv`**，优先零弹窗复用健康槽位，池内无空闲槽位时底层会自动建槽兜底；仅需彻底干净上下文隔离时显式加 `--new-conv`。
-5. **拉长后台通知超时，免中途空转巡检**：
-   - 派发命令调用 `run_command` 时使用 `WaitMsBeforeAsync: 500` 与 `NotificationTimeoutSeconds: 600`（10 分钟），正常任务无需在 300s 提前醒来 `grun peek`。
+5. **静默等待、杜绝无意义播报**：
+   - 派发命令调用 `run_command` 时使用 `WaitMsBeforeAsync: 500` 与 `NotificationTimeoutSeconds: 900`（15 分钟防卡死兜底）；正常 3–8 分钟任务全程静默，跑完即自动唤醒汇报，不做 5 分钟中途 `grun peek` 空转巡检。
+6. **默认不开 `--quality-gate`**：
+   - `--quality-gate` 仅检查五段式格式且会跳过主控最优雅方案复核钩子，常规任务一律不加，交卷后由主控钩子统一复核。
 
 ## 核心命令速查
 
@@ -72,6 +75,6 @@ git fetch upstream && git merge upstream/main
 make install-dock
 ```
 
-- 合并冲突时保留本地源码修复（默认自动建槽兜底、保留普通后台窗口不强行 `hide_gemini`、`withBackgroundFolderMenu` 隐藏态自愈与重试、英文 `"Choose model"` 后缀解析、`batch --watch` 无 Hub 自动回退本地）以及本 Skill 的极速派活规范；确认无误后推送 `git push origin main`。
+- 合并冲突时保留本地源码修复（默认自动建槽兜底、自动注入 `~/.gemini/GEMINI.md` 全局规则、保留普通后台窗口不强行 `hide_gemini`、`withBackgroundFolderMenu` 与 `rename-conv` 隐藏态自愈、英文 `"Choose model"` 后缀解析、`batch --watch` 无 Hub 自动回退本地）以及本 Skill 的极速派活规范；确认无误后推送 `git push origin main`。
 - 本 Skill 通过软链直接挂载至 `~/.gemini/config/skills/gemini-app`，无需手动复制。
 - 若重编 `gemini-ax-helper` 后 `agymate dock check` 报退出码 `10`，提示用户在「系统设置 → 隐私与安全性 → 辅助功能」先点 `-` 移除 `gemini-ax-helper` 再点 `+` 重新添加。
