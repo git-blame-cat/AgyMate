@@ -490,7 +490,7 @@ func TestNoteHostAppVersionDetectsBumpAndPreservesResumeSnapshot(t *testing.T) {
 	now := time.Now()
 
 	// First observation only seeds the baseline; it must not be reported as an update.
-	changed, prev := st.NoteHostAppVersion("2.40.0", []string{"cdh", "bloyere"}, now)
+	changed, prev := st.NoteHostAppVersion("2.40.0", []string{"alt1", "work"}, now)
 	if changed || prev != "" {
 		t.Fatalf("first observation must seed baseline, got changed=%v prev=%q", changed, prev)
 	}
@@ -499,7 +499,7 @@ func TestNoteHostAppVersionDetectsBumpAndPreservesResumeSnapshot(t *testing.T) {
 	}
 
 	// Same version, running set shrinks: snapshot updates but no update event fires.
-	changed, _ = st.NoteHostAppVersion("2.40.0", []string{"cdh"}, now.Add(time.Minute))
+	changed, _ = st.NoteHostAppVersion("2.40.0", []string{"alt1"}, now.Add(time.Minute))
 	if changed {
 		t.Fatal("same version must not report an update")
 	}
@@ -514,7 +514,7 @@ func TestNoteHostAppVersionDetectsBumpAndPreservesResumeSnapshot(t *testing.T) {
 	if !ok || vu.From != "2.40.0" || vu.To != "2.41.1" {
 		t.Fatalf("unexpected version update record: %+v", vu)
 	}
-	if len(vu.ResumeCandidates) != 1 || vu.ResumeCandidates[0] != "cdh" {
+	if len(vu.ResumeCandidates) != 1 || vu.ResumeCandidates[0] != "alt1" {
 		t.Fatalf("expected pre-update resume candidates [cdh], got %v", vu.ResumeCandidates)
 	}
 
@@ -527,7 +527,7 @@ func TestNoteHostAppVersionDetectsBumpAndPreservesResumeSnapshot(t *testing.T) {
 		t.Fatalf("expected reloaded version 2.41.1, got %q", got)
 	}
 	vu2, ok := reloaded.VersionUpdate()
-	if !ok || len(vu2.ResumeCandidates) != 1 || vu2.ResumeCandidates[0] != "cdh" {
+	if !ok || len(vu2.ResumeCandidates) != 1 || vu2.ResumeCandidates[0] != "alt1" {
 		t.Fatalf("expected resume candidates to survive reload, got %+v", vu2)
 	}
 

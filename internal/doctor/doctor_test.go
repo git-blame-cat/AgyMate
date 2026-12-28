@@ -406,7 +406,7 @@ func TestHostHomeDirSandboxAndTestIsolation(t *testing.T) {
 	// 2. Sandbox HOME under .../.antigravity-profiles/<name>/home uses AGYMATE_HOST_HOME.
 	fakeHost := t.TempDir()
 	altHost := t.TempDir()
-	sandboxHome := filepath.Join(fakeHost, ".antigravity-profiles", "bloyere", "home")
+	sandboxHome := filepath.Join(fakeHost, ".antigravity-profiles", "work", "home")
 	if err := os.MkdirAll(sandboxHome, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +461,7 @@ func TestBuildProfileDevSyncCheck(t *testing.T) {
 	// Legacy minimal + missing symlinks + shadowed dirs => fixable warn.
 	warnCheck := buildProfileDevSyncCheck([]instances.Instance{
 		{
-			ID:                 "bloyere",
+			ID:                 "work",
 			Kind:               instances.KindProfile,
 			SymlinkPolicy:      instances.SymlinkPolicyMinimal,
 			MissingDevSymlinks: []string{".ssh", ".bun", "Code", "Library/Android"},
@@ -472,7 +472,7 @@ func TestBuildProfileDevSyncCheck(t *testing.T) {
 	if warnCheck.Status != "warn" || !warnCheck.Fixable || warnCheck.FixAction != "heal_profiles" {
 		t.Fatalf("expected fixable warn on profile_dev_sync, got %+v", warnCheck)
 	}
-	for _, want := range []string{"minimal", "bloyere", ".ssh", ".config", "upgrade-links"} {
+	for _, want := range []string{"minimal", "work", ".ssh", ".config", "upgrade-links"} {
 		if !strings.Contains(warnCheck.Summary+" "+warnCheck.Detail, want) {
 			t.Fatalf("expected %q in check output, got summary=%q detail=%q", want, warnCheck.Summary, warnCheck.Detail)
 		}
@@ -481,7 +481,7 @@ func TestBuildProfileDevSyncCheck(t *testing.T) {
 	// Missing shell HOME bridge alone must also trigger a fixable warn.
 	bridgeWarn := buildProfileDevSyncCheck([]instances.Instance{
 		{
-			ID:                 "bloyere",
+			ID:                 "work",
 			Kind:               instances.KindProfile,
 			SymlinkPolicy:      instances.SymlinkPolicyFull,
 			ShellBridgeMissing: true,

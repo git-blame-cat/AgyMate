@@ -16,7 +16,7 @@ func TestSyncShellHomeBridgeReplacesLegacySymlinksWithoutMutatingHost(t *testing
 		t.Skip("POSIX shell HOME bridge only applies on Unix")
 	}
 	hostHome := t.TempDir()
-	profDir := filepath.Join(hostHome, ".antigravity-profiles", "bloyere")
+	profDir := filepath.Join(hostHome, ".antigravity-profiles", "work")
 	profHome := filepath.Join(profDir, "home")
 	if err := os.MkdirAll(profHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -150,13 +150,13 @@ func TestShellHomeBridgeExecutionZshAndBash(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = filepath.Join(hostHome, ".antigravity-profiles")
 	if _, err := CreateProfile(cfg, CreateProfileOpts{
-		Name:        "bloyere",
+		Name:        "work",
 		LinksPolicy: SymlinkPolicyFull,
 	}); err != nil {
 		t.Fatalf("CreateProfile failed: %v", err)
 	}
 
-	profHome := filepath.Join(cfg.Paths.ProfilesDir, "bloyere", "home")
+	profHome := filepath.Join(cfg.Paths.ProfilesDir, "work", "home")
 	resolvedProfHome, err := filepath.EvalSymlinks(profHome)
 	if err != nil {
 		resolvedProfHome = profHome

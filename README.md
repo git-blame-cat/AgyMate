@@ -29,7 +29,7 @@ English | [简体中文](README_ZH.md)
   - **Floating Window HUD** — Draggable Shadow-DOM status capsule showing live quota, context ring, and spend inside Antigravity windows. Launch official Antigravity `2.33+` with `agymate launch` (or `agymate launch --install-app`) without modifying the app bundle.
   - **Multi-Account Google Colab Cloud Compute & Model Workbench (`agymate colab`)** — Built-in PKCE OAuth2 CCU pool tracking plus full [colab-playground](https://github.com/scarletkc/colab-playground) (MIT) workflow: GPU selection with A100 80GB VRAM lottery, VM-side self-unassigning watchdog, `proxy_guard`-protected `127.0.0.1` SSH port forwarding, one-click Hugging Face GGUF deployment as a local OpenAI-compatible API, and headless Notebook jobs.
   - **Google AI Ultra Full-Suite Perks Vault & GCP Anti-Overcharge Workbench (`agymate perks`)** — Combined ROI ledger across all 7 independent non-competing pools, monthly GCP/Gemini API credit claim guide, read-only `gcloud` billing & 95% budget guard audit, secure `0600` local `GEMINI_API_KEY` verification & tool export snippets, and local third-party coding agent pilot scanner.
-  - **Native Pure Go Gemini.app Background Subagent Dock (`agymate dock`)** — Zero-Python macOS Accessibility runner (Apple Silicon macOS 15+) wrapping `/Applications/Gemini.app` Task mode with reusable slot pooling, two-level fair locking, auto-resume, quality gates, and a built-in stdio MCP server (`agymate dock mcp`).
+  - **Native Pure Go Gemini.app Bridge & 15-Way Concurrent Swarm (`agymate dock` / `agymate swarm`)** — Zero-Python macOS Accessibility runner (Apple Silicon macOS 15+) + built-in Pure Go `agymate dock shell-mcp` (`host_exec` / `read_files` / `edit_file` / `rg_search` / `read_log`) for zero-popup fast local execution, up to 15 concurrent background tasks, DAG multi-agent orchestration with automatic git worktree isolation & verified squash-merge rollback (`gswarm`), event-driven AXObserver auto-approval (`guardian`), sidebar conversation GC, `agymate dock perf` diagnostics, and bundled `gemini-app` / `gswarm` skills. See **[Gemini.app Bridge Guide](docs/gemini-app-bridge.md)** and **[Agent Routing Template](docs/agent-routing-template.md)**.
 
 ---
 
@@ -179,7 +179,10 @@ agymate dock stop --conv-id <conv_id> | resume | print-mcp-config
 agymate dock steer --conv-id <conv_id> --dir <project-dir> --text "Switch focus to tests"
 agymate dock conv-health --conv-id <conv_id> [--json]
 agymate dock rename-conv --conv-id <conv_id> --title "<title>"
-agymate dock mcp                                      # Zero-dependency Pure Go stdio MCP server
+agymate dock mcp                                      # Zero-dependency Pure Go stdio MCP server (19 tools)
+agymate dock shell-mcp                                # Built-in Pure Go local shell MCP (host_exec/read_files/edit_file/rg_search/read_log)
+agymate dock install-shell-mcp                        # Install zero-arg gemini-shell-mcp wrapper + handshake check for Gemini.app
+agymate dock perf [--hours 24] [--json]               # Queue/dispatch/generation, lock wait & MCP tool perf diagnostics
 agymate dock batch --spec tasks.json [--watch]        # Native concurrent batch (Hub-owned)
 agymate dock watch --batch <batch-id> [--json]        # Wait for a batch or task set
 agymate dock cancel --task <task-id> | --batch <id>   # Cancel a native task/batch

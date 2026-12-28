@@ -372,7 +372,7 @@ func TestResolveHostHomeSafety(t *testing.T) {
 	}
 
 	// Inside a sandbox profile home, AGYMATE_HOST_HOME / REAL_HOME resolves back to host home.
-	sandboxHome := filepath.Join(hostDir, ".antigravity-profiles", "bloyere", "home")
+	sandboxHome := filepath.Join(hostDir, ".antigravity-profiles", "work", "home")
 	if got := resolveHostHomeFrom(sandboxHome, hostDir, otherHost); got != filepath.Clean(hostDir) {
 		t.Fatalf("expected AGYMATE_HOST_HOME %q, got %q", hostDir, got)
 	}

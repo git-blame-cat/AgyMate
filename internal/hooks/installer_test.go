@@ -84,15 +84,15 @@ func TestInferInstanceID(t *testing.T) {
 	}
 	// Restored host HOME + AGYMATE_SANDBOX_HOME / ANTIGRAVITY_GEMINI_DIR must still attribute sandbox profile.
 	t.Setenv("HOME", "/Users/host")
-	t.Setenv("AGYMATE_SANDBOX_HOME", "/Users/host/.antigravity-profiles/bloyere/home")
+	t.Setenv("AGYMATE_SANDBOX_HOME", "/Users/host/.antigravity-profiles/work/home")
 	t.Setenv("ANTIGRAVITY_GEMINI_DIR", "")
-	if got := InferInstanceID(EventPayload{}); got != "bloyere" {
-		t.Fatalf("expected bloyere via AGYMATE_SANDBOX_HOME when HOME is restored, got %q", got)
+	if got := InferInstanceID(EventPayload{}); got != "work" {
+		t.Fatalf("expected work via AGYMATE_SANDBOX_HOME when HOME is restored, got %q", got)
 	}
 	t.Setenv("AGYMATE_SANDBOX_HOME", "")
-	t.Setenv("ANTIGRAVITY_GEMINI_DIR", "/Users/host/.antigravity-profiles/silvera/home/.gemini")
-	if got := InferInstanceID(EventPayload{}); got != "silvera" {
-		t.Fatalf("expected silvera via ANTIGRAVITY_GEMINI_DIR when HOME is restored, got %q", got)
+	t.Setenv("ANTIGRAVITY_GEMINI_DIR", "/Users/host/.antigravity-profiles/alt2/home/.gemini")
+	if got := InferInstanceID(EventPayload{}); got != "alt2" {
+		t.Fatalf("expected alt2 via ANTIGRAVITY_GEMINI_DIR when HOME is restored, got %q", got)
 	}
 }
 
@@ -226,7 +226,7 @@ func TestInstallTargetsUsesHostHomeInSandboxAndPreservesTestIsolation(t *testing
 	// 1. Inside an isolated sandbox HOME, InstallTargets must target the REAL host home + profile home without duplication.
 	fakeHost := t.TempDir()
 	profilesDir := filepath.Join(fakeHost, ".antigravity-profiles")
-	sandboxHome := filepath.Join(profilesDir, "bloyere", "home")
+	sandboxHome := filepath.Join(profilesDir, "work", "home")
 	if err := os.MkdirAll(sandboxHome, 0o755); err != nil {
 		t.Fatal(err)
 	}

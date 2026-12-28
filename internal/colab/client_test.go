@@ -173,7 +173,7 @@ func TestCollectorMissingCLIAndDisabled(t *testing.T) {
 
 func TestBuildCommandEnvRestoresHostHomeInSandbox(t *testing.T) {
 	fakeHost := t.TempDir()
-	sandboxHome := filepath.Join(fakeHost, ".antigravity-profiles", "bloyere", "home")
+	sandboxHome := filepath.Join(fakeHost, ".antigravity-profiles", "work", "home")
 	if err := os.MkdirAll(sandboxHome, 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -33,7 +33,7 @@
   - **Shadow-DOM 悬浮窗（HUD）**：在 Antigravity 窗口内无损挂载可拖拽状态胶囊，通过 `agymate launch`（或 macOS `agymate launch --install-app`）一键启用；
   - **多账号 Google Colab 云算力与模型部署工作台（`agymate colab`）**：内置 PKCE OAuth2 绑定与 CCU 监控，并吸收 [colab-playground](https://github.com/scarletkc/colab-playground)（MIT）升级选卡开 VM（含 A100 80GB 显存抽卡）、VM 端独立看门狗防偷跑、带 `proxy_guard` 防误开的 `127.0.0.1` SSH 端口挂载、一键将 Hugging Face GGUF 大模型部署成 OpenAI 本地 API、以及离线 Notebook 无头执行；
   - **Google AI Ultra 全家桶权益宝库与 GCP/API 防反薅工作台（`agymate perks`）**：建立 $200 订阅 7 大独立不竞争权益池综合回本总账、每月 GCP/API 开发者赠金领券 4 步向导、`gcloud` 结算与 $95 预算护栏体检、`GEMINI_API_KEY` 本地 `0600` 安全验活与全工具导出、以及第三方编程代理试点池本地扫描；
-  - **纯 Go 原生 Gemini.app 后台子代理中枢（`agymate dock`）**：内嵌 macOS Swift 辅助功能助手（零 Python 依赖、仅 Apple Silicon macOS 15+），将 `/Applications/Gemini.app` 任务模式封装为零弹窗复用槽位池、两级公平锁、自动续跑、五段式质量门禁、草稿保护重启、原生 stdio MCP Server（`agymate dock mcp`），并在看板「子代理」视图与 Telegram/Webhook 通知中统一联动管理（致谢 [GeminiDock](https://github.com/hejingzhouai/geminidock)）。
+  - **纯 Go 原生 Gemini.app 桥接与 15 路并发 Swarm 引擎（`agymate dock` / `agymate swarm`）**：内嵌 macOS Swift 辅助功能助手与原生纯 Go 本地终端 MCP（`agymate dock shell-mcp`，提供 `host_exec` / `read_files` / `edit_file` / `rg_search` / `read_log` 零弹窗高速执行），支持最高 15 路后台静默并发、DAG 多 Agent + 自动 worktree 隔离与验绿原子合码（`gswarm`）、事件驱动 AXObserver 自动审批（`guardian`）、侧栏对话生命周期 GC 与 `agymate dock perf` 性能诊断，并随插件内置 `gemini-app` / `gswarm` Skill 套件。详见 **[Gemini.app 桥接与算力池接入指南](docs/gemini-app-bridge.md)** 与 **[宿主 Agent 路由规则模板](docs/agent-routing-template.md)**（致谢 [GeminiDock](https://github.com/hejingzhouai/geminidock)）。
 
 ---
 
@@ -183,7 +183,10 @@ agymate dock stop --conv-id <conv_id> | resume | print-mcp-config
 agymate dock steer --conv-id <conv_id> --dir <项目目录> --text "改为优先补充单测"
 agymate dock conv-health --conv-id <conv_id> [--json]
 agymate dock rename-conv --conv-id <conv_id> --title "<新标题>"
-agymate dock mcp                                      # 纯 Go 零依赖 stdio MCP Server
+agymate dock mcp                                      # 纯 Go 零依赖 stdio MCP Server（19 个调度工具）
+agymate dock shell-mcp                                # 内置纯 Go 本地终端 MCP（host_exec/read_files/edit_file/rg_search/read_log）
+agymate dock install-shell-mcp                        # 生成 gemini-shell-mcp 无参数入口并握手自检（零弹窗绑定 Gemini.app）
+agymate dock perf [--hours 24] [--json]               # 排队/派发/生成/锁耗时与 MCP 工具性能诊断
 agymate dock batch --spec tasks.json [--watch]        # 原生并发 batch（Hub 托管）
 agymate dock watch --batch <batch-id> [--json]        # 等待 batch 或一组任务结束
 agymate dock cancel --task <task-id> | --batch <id>   # 取消原生任务/batch

@@ -39,7 +39,7 @@ func TestBuildProfileHealOptions(t *testing.T) {
 
 func TestFormatHealReport(t *testing.T) {
 	rep := instances.HealReport{
-		Profile:            "bloyere",
+		Profile:            "work",
 		SkippedRunning:     true,
 		PolicyBefore:       instances.SymlinkPolicyMinimal,
 		PolicyAfter:        instances.SymlinkPolicyFull,
@@ -48,12 +48,12 @@ func TestFormatHealReport(t *testing.T) {
 		SymlinksRepaired:   []string{".ssh", "Code"},
 		SymlinksMigrated:   []string{".config", ".local"},
 		ShellBridgeUpdated: []string{".zshenv", ".bashrc"},
-		BackupDir:          "/tmp/bloyere/migrated-backup/20261206",
+		BackupDir:          "/tmp/work/migrated-backup/20261206",
 		GeminiSynced:       []string{"GEMINI.md", "skills"},
 	}
 	out := formatHealReport(rep)
 	for _, want := range []string{
-		"[bloyere]",
+		"[work]",
 		"运行中",
 		"minimal -> full",
 		"Library/Keychains",

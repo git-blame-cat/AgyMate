@@ -4,6 +4,15 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-28
+
+### Added
+- **Built-in Pure Go `agymate dock shell-mcp` & `install-shell-mcp`**: embedded the complete local host MCP server (`host_exec`, `read_log`, `read_files`, `edit_file`, `rg_search`) directly inside the `agymate` binary with process-group timeout cleanup, smart head/tail output truncation, log containment, atomic multi-edit checks, and `mcp_tool_metrics.jsonl` telemetry. `agymate dock install-shell-mcp` generates a zero-argument wrapper for Gemini.app's Local MCP connector and runs a live stdio handshake smoke test.
+- **Bundled `gemini-app` & `gswarm` skills + Bridge Docs**: packaged sanitized, general-purpose `gemini-app` (with full `capabilities.md`, `swarm-playbook.md`, and `troubleshooting.md` references) and `gswarm` skills inside `antigravity-plugin/skills/`, plus `docs/gemini-app-bridge.md` (5-minute setup guide) and `docs/agent-routing-template.md` (drop-in `AGENTS.md` / `CLAUDE.md` compute-routing template).
+
+### Changed
+- **Open-source productization & sanitization**: removed machine-specific tool references from `internal/dock/local_mcp.go` profile guidance blocks, enabled auto-detection of `agymate dock shell-mcp` wrappers, replaced personal sandbox names in unit test fixtures with neutral placeholders, and refreshed both English and Chinese READMEs.
+
 ## [0.11.0] - 2026-12-28
 
 ### Added

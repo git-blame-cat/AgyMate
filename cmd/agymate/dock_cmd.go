@@ -63,6 +63,8 @@ func cmdDock() *cobra.Command {
 		cmdDockDismissBackup(),
 		cmdDockDump(),
 		cmdDockMCP(),
+		cmdDockShellMCP(),
+		cmdDockInstallShellMCP(),
 		cmdDockPrintMCPConfig(),
 		cmdDockInstallShim(),
 		cmdDockMigrateLegacy(),

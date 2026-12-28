@@ -169,7 +169,7 @@ func TestRunChecksDarwinFlagsHostKeychainLink(t *testing.T) {
 
 func TestRunChecksDarwinUsesHostHomeForKeychainInSandbox(t *testing.T) {
 	fakeHost := t.TempDir()
-	sandboxHome := filepath.Join(fakeHost, ".antigravity-profiles", "bloyere", "home")
+	sandboxHome := filepath.Join(fakeHost, ".antigravity-profiles", "work", "home")
 	if err := os.MkdirAll(sandboxHome, 0o755); err != nil {
 		t.Fatal(err)
 	}

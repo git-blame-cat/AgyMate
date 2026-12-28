@@ -79,12 +79,16 @@ description: >-
 ~/.local/bin/agymate perks verify-key
 ~/.local/bin/agymate perks budget-guard
 
-# 子代理中枢（Gemini.app 后台任务调度）
+# 子代理中枢（Gemini.app 后台任务调度、零弹窗 shell-mcp 与多 Agent Swarm；完整指南见同插件 gemini-app / gswarm Skill）
 ~/.local/bin/agymate dock status
-~/.local/bin/agymate dock run --dir /path/to/repo --brief brief.md
+~/.local/bin/agymate dock install-shim
+~/.local/bin/agymate dock install-shell-mcp
+~/.local/bin/agymate dock run --dir /path/to/repo --brief brief.md --model Neon --new-conv
 ~/.local/bin/agymate dock steer --conv-id <conv-id> --dir /path/to/repo --text "修正方向"
 ~/.local/bin/agymate dock conv-health --conv-id <conv-id>
 ~/.local/bin/agymate dock rename-conv --conv-id <conv-id> --title "新标题"
+~/.local/bin/agymate dock perf --hours 24
+~/.local/bin/agymate swarm status latest
 
 # 跨全部发现的实例检索历史对话标题、工作区与摘要片段（支持 --cwd 按当前目录过滤）
 ~/.local/bin/agymate search "<关键词>" --limit 20
