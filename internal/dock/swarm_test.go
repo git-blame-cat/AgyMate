@@ -133,7 +133,7 @@ esac
 	}
 }
 
-func TestGCAndNightshiftDryRun(t *testing.T) {
+func TestGCDryRun(t *testing.T) {
 	stateDir := t.TempDir()
 	mgr := NewManager(EngineConfig{StateDir: stateDir})
 	old := time.Now().Add(-100 * time.Hour)
@@ -162,38 +162,6 @@ func TestGCAndNightshiftDryRun(t *testing.T) {
 	}
 	if res.RemovedTasks != 1 || res.RemovedBatches != 1 {
 		t.Fatalf("GC removed = %+v", res)
-	}
-
-	nres, err := mgr.RunNightshift(context.Background(), NightshiftOptions{Recipe: "sidebar-gc", DryRun: true})
-	if err != nil {
-		t.Fatalf("nightshift dry-run: %v", err)
-	}
-	if nres.Status != "done" {
-		t.Fatalf("nightshift status = %s", nres.Status)
-	}
-}
-
-func TestBuildResearchBatch(t *testing.T) {
-	outDir := t.TempDir()
-	spec, items, err := BuildResearchBatch(ResearchOptions{
-		Topics: []string{"AI Agents", "AI Agents", "本地推理"},
-		OutDir: outDir,
-		Dir:    outDir,
-	})
-	if err != nil {
-		t.Fatalf("BuildResearchBatch: %v", err)
-	}
-	if len(spec.Tasks) != 3 || len(items) != 3 {
-		t.Fatalf("tasks/items = %d/%d", len(spec.Tasks), len(items))
-	}
-	if spec.Tasks[0].Mode != "research" || spec.Tasks[0].Profile != "research" {
-		t.Fatalf("unexpected task mode: %+v", spec.Tasks[0])
-	}
-	if items[0].ReportPath == items[1].ReportPath {
-		t.Fatalf("duplicate report path: %s", items[0].ReportPath)
-	}
-	if !strings.HasSuffix(items[0].ReportPath, ".md") {
-		t.Fatalf("report path = %s", items[0].ReportPath)
 	}
 }
 

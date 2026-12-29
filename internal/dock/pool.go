@@ -54,6 +54,20 @@ func (e *Engine) SavePool(pool *PoolState) error {
 	return WriteJSONAtomic(e.poolFilePath(), pool, 0o600)
 }
 
+// savePoolWarn persists conv_pool.json and logs a warning with operation details on failure.
+func (e *Engine) savePoolWarn(pool *PoolState, op string) {
+	if err := e.SavePool(pool); err != nil {
+		e.logf("[dock] warn: SavePool(%s) 写盘失败: %v", op, err)
+	}
+}
+
+// appendConvLedgerWarn appends a conversation ledger record and logs a warning on failure.
+func (e *Engine) appendConvLedgerWarn(entry ConvLedgerEntry, op string) {
+	if err := AppendConvLedger(e.stateDir, entry); err != nil {
+		e.logf("[dock] warn: AppendConvLedger(%s, conv=%s) 写盘失败: %v", op, entry.ConvID, err)
+	}
+}
+
 // ReapDeadPoolLeases reclaims busy slots whose owning PID has exited.
 func ReapDeadPoolLeases(pool *PoolState) bool {
 	if pool == nil || len(pool.Conversations) == 0 {
@@ -455,7 +469,7 @@ func (e *Engine) ReleasePoolLease(ctx context.Context, convID string, ownerPID i
 			entry.ReservedUntil = 0
 		}
 	}
-	_ = e.SavePool(pool)
+	e.savePoolWarn(pool, "release-pool-lease")
 	e.emit(Event{
 		Kind:      EventPoolUpdated,
 		Timestamp: time.Now(),

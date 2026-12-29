@@ -60,7 +60,7 @@ func TestGlobalMaxRunningTasksAndClamp(t *testing.T) {
 	}
 }
 
-func TestBatchSwarmResearchMaxConcurrentClampedTo15(t *testing.T) {
+func TestBatchSwarmMaxConcurrentClampedTo15(t *testing.T) {
 	proj := t.TempDir()
 	stateDir := t.TempDir()
 	mgr := NewManager(EngineConfig{
@@ -85,22 +85,7 @@ func TestBatchSwarmResearchMaxConcurrentClampedTo15(t *testing.T) {
 		t.Fatalf("Swarm Plan.MaxConcurrent = %d, want %d", st.Plan.MaxConcurrent, GeminiAppMaxRunningTasks)
 	}
 
-	// 2. Research batch builder with concurrency = 20 clamps to 15.
-	outDir := filepath.Join(proj, "research-out")
-	spec, _, err := BuildResearchBatch(ResearchOptions{
-		Topics:      []string{"topic-a"},
-		OutDir:      outDir,
-		Dir:         proj,
-		Concurrency: 20,
-	})
-	if err != nil {
-		t.Fatalf("BuildResearchBatch failed: %v", err)
-	}
-	if spec.MaxConcurrent != GeminiAppMaxRunningTasks {
-		t.Fatalf("Research BatchSpec.MaxConcurrent = %d, want %d", spec.MaxConcurrent, GeminiAppMaxRunningTasks)
-	}
-
-	// 3. Batch scheduler StartBatch clamps max_concurrent=32 to 15 in persisted manifest.
+	// 2. Batch scheduler StartBatch clamps max_concurrent=32 to 15 in persisted manifest.
 	batchSpec := BatchSpec{
 		BatchID:       "batch-clamp-test",
 		MaxConcurrent: 32,

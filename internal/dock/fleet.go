@@ -28,7 +28,6 @@ var geminiDockToolchainCommands = []string{
 	"geminidock",
 	"geminidock-swarm",
 	"geminidock-guardian",
-	"geminidock-nightshift",
 }
 
 // FleetWindowStats holds aggregated GeminiDock task metrics for a time window (24h or 7d).

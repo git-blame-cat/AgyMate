@@ -670,13 +670,21 @@ func (e *Engine) RunGuardianDaemon(ctx context.Context, interval time.Duration, 
 	}
 }
 
-// StartSessionGuardian starts an in-session, TCC-inheriting event-driven guardian
-// child process when no trusted background guardian is currently active.
+func supportsSessionGuardian(goos, helper string) bool {
+	if helper == BuiltinWindowsUIAHelper {
+		return builtinHelperRunner != nil
+	}
+	if strings.TrimSpace(helper) == "" {
+		return false
+	}
+	return goos == "darwin" || goos == "windows"
+}
+
+// StartSessionGuardian starts an in-session event-driven auto-approval guardian
+// (macOS external AX helper or Windows in-process BuiltinWindowsUIAHelper) when no
+// trusted background guardian is currently active.
 // Callers must invoke the returned stop function on exit.
 func (e *Engine) StartSessionGuardian(ctx context.Context) (func(), bool) {
-	if runtime.GOOS != "darwin" {
-		return nil, false
-	}
 	polState := ResolveEffectiveGuardianPolicy(GuardianPolicyPath())
 	if polState.FailClosed || !polState.AllowAutoApprove {
 		return nil, false
@@ -691,6 +699,34 @@ func (e *Engine) StartSessionGuardian(ctx context.Context) (func(), bool) {
 	if err != nil {
 		return nil, false
 	}
+	if !supportsSessionGuardian(runtime.GOOS, helper) {
+		return nil, false
+	}
+	if helper == BuiltinWindowsUIAHelper {
+		parentCtx := ctx
+		if parentCtx == nil {
+			parentCtx = context.Background()
+		}
+		gctx, gcancel := context.WithCancel(parentCtx)
+		done := make(chan struct{})
+		runner := builtinHelperRunner
+		go func() {
+			defer close(done)
+			_, _, _ = runner(gctx, []string{"guardian-loop", "--interval", "2"}, 0)
+		}()
+		var once sync.Once
+		stop := func() {
+			once.Do(func() {
+				gcancel()
+				select {
+				case <-done:
+				case <-time.After(1500 * time.Millisecond):
+				}
+			})
+		}
+		return stop, true
+	}
+
 	args := e.guardianHelperArgs(2*time.Second, "", GuardianPolicyPath(), true)
 	cmd := exec.Command(helper, args...)
 	if err := cmd.Start(); err != nil {

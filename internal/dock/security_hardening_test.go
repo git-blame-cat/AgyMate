@@ -57,9 +57,6 @@ func TestBatchIDPathTraversalRejectedAcrossAllEntryPoints(t *testing.T) {
 		if _, err := mgr.CancelBatch(context.Background(), bad); err == nil {
 			t.Fatalf("CancelBatch(%q) must fail, got nil", bad)
 		}
-		if _, err := mgr.WatchResearch(context.Background(), bad, time.Second); err == nil {
-			t.Fatalf("WatchResearch(%q) must fail, got nil", bad)
-		}
 	}
 
 	// Symlink inside batches/ escaping to secretPath must also be rejected.
@@ -151,98 +148,6 @@ func TestSwarmRunIDAndTaskIDPathTraversalRejected(t *testing.T) {
 		if _, err := LoadSwarmRun(root, "sym-run"); err == nil {
 			t.Fatal("LoadSwarmRun must reject symlink escaping .gemini-swarm")
 		}
-	}
-}
-
-func TestResearchPathBoundariesAndTopicsFileValidation(t *testing.T) {
-	// 1. Unsafe OutDir values must be rejected.
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	regularFile := filepath.Join(home, "not-a-dir.txt")
-	if err := os.WriteFile(regularFile, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, badOut := range []string{"/", home, "/etc", regularFile, filepath.Join(home, "bad\x00dir")} {
-		if _, _, err := BuildResearchBatch(ResearchOptions{
-			Topics: []string{"Go security"},
-			OutDir: badOut,
-		}); err == nil {
-			t.Fatalf("BuildResearchBatch must reject unsafe OutDir %q", badOut)
-		}
-	}
-
-	// 2. LoadResearchTopicsFile validates regular file, comments, limits, and NUL bytes.
-	dir := t.TempDir()
-	if _, err := LoadResearchTopicsFile(dir); err == nil {
-		t.Fatal("LoadResearchTopicsFile must reject directory")
-	}
-	topicsPath := filepath.Join(dir, "topics.txt")
-	if err := os.WriteFile(topicsPath, []byte("# comment\n\nTopic One\nTopic Two\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	topics, err := LoadResearchTopicsFile(topicsPath)
-	if err != nil || len(topics) != 2 || topics[0] != "Topic One" || topics[1] != "Topic Two" {
-		t.Fatalf("unexpected topics: %v err=%v", topics, err)
-	}
-
-	// Too many topics must fail.
-	var tooMany strings.Builder
-	for i := 0; i < maxResearchTopicsCount+5; i++ {
-		tooMany.WriteString("topic\n")
-	}
-	tooManyPath := filepath.Join(dir, "many.txt")
-	if err := os.WriteFile(tooManyPath, []byte(tooMany.String()), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadResearchTopicsFile(tooManyPath); err == nil {
-		t.Fatal("LoadResearchTopicsFile must reject topic count above limit")
-	}
-
-	// 3. WatchResearch must refuse to write outside outDir even if brief.md is tampered.
-	stateDir := t.TempDir()
-	outDir := filepath.Join(t.TempDir(), "research-out")
-	if err := os.MkdirAll(outDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	victimPath := filepath.Join(filepath.Dir(outDir), "victim.md")
-
-	taskDir := filepath.Join(outDir, ".gemini-task", "task-r1")
-	if err := os.MkdirAll(taskDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	tamperedBrief := filepath.Join(taskDir, "brief.md")
-	_ = os.WriteFile(tamperedBrief, []byte("# 深度调研任务：Evil\n- 报告输出路径（绝对路径）：`"+victimPath+"`\n"), 0o600)
-	resFile := filepath.Join(taskDir, "result.md")
-	_ = os.WriteFile(resFile, []byte("summary\nDONE\n"), 0o600)
-
-	mgr := NewManager(EngineConfig{StateDir: stateDir})
-	_ = WriteJSONAtomic(filepath.Join(stateDir, "batches", "research-test.json"), BatchManifest{
-		BatchID: "research-test",
-		OutDir:  outDir,
-		Tasks: []BatchTaskRecord{
-			{TaskID: "task-r1", Dir: outDir, Name: "evil"},
-		},
-	}, 0o600)
-	_ = WriteJSONAtomic(filepath.Join(stateDir, "tasks", "task-r1.json"), TaskState{
-		TaskID:     "task-r1",
-		Status:     "done",
-		Dir:        outDir,
-		BriefCopy:  tamperedBrief,
-		ResultPath: resFile,
-	}, 0o600)
-
-	res, err := mgr.WatchResearch(context.Background(), "research-test", 5*time.Second)
-	if err != nil {
-		t.Fatalf("WatchResearch failed: %v", err)
-	}
-	if _, serr := os.Stat(victimPath); !os.IsNotExist(serr) {
-		t.Fatalf("WatchResearch must NOT write to escaped path %s", victimPath)
-	}
-	if len(res.Items) != 1 || res.Items[0].ReportPath != "" {
-		t.Fatalf("escaped report path must be dropped, got %+v", res.Items)
-	}
-	if res.IndexPath != filepath.Join(CanonicalPath(outDir), "INDEX.md") {
-		t.Fatalf("expected INDEX.md inside outDir, got %q", res.IndexPath)
 	}
 }
 

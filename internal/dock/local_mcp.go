@@ -45,16 +45,9 @@ const (
 )
 
 var profileGuidanceBlocks = map[string]string{
-	"research": "## 执行 Profile: research（深度调研与多源查证）\n" +
-		"- 优先调用 Gemini.app 原生网页检索与浏览能力（`google:search` / `google:browse`），关键结论必须附权威出处 URL。\n" +
-		"- 如任务需要读取本地资料，可通过宿主机终端 MCP（`host_exec` / `read_files`）只读查证。\n" +
-		"- 输出结构化 Markdown 结论、引用来源清单与不确定性标注。",
 	"ops": "## 执行 Profile: ops（本机运维与只读巡检）\n" +
 		"- 遵循只读优先原则：优先使用本机 MCP 或通过 `host_exec` 执行 `agymate doctor --redact`、`git status` 及只读系统诊断命令。\n" +
 		"- 严禁擅自重启服务、修改系统配置或清理数据；所有改动建议需给出可复核命令与风险边界。",
-	"colab": "## 执行 Profile: colab（Google Colab GPU/TPU 算力卸载）\n" +
-		"- 涉及训练、微调、重推理或大规模数据处理时，优先通过 `host_exec` 使用 `agymate colab` 卸载至无头 Google Colab GPU/TPU（T4/L4/A100/H100/TPU）。\n" +
-		"- 标准流程：本地准备自包含脚本与小样本校验 -> 同步并执行 -> 回收结果/日志/模型权重至项目目录 -> 在 `result.md` 写明算力规格与产物路径。",
 	"creative": "## 执行 Profile: creative（多模态视觉审查 / 媒体生成 / 创意表达）\n" +
 		"- 若含界面截图附件，请逐项检查排版、对比度、留白与信息层级；若为图像/视频/音乐生成任务，将生成产物落盘到指定输出目录并记录文件名。\n" +
 		"- 输出精炼、可执行的结果说明，不堆砌空话。",

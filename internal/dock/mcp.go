@@ -49,8 +49,8 @@ func isLongRunningToolCall(req mcpproto.Request) bool {
 		return false
 	}
 	return params.Name == "dispatch" || params.Name == "followup" ||
-		params.Name == "chat" || params.Name == "media" || params.Name == "research" ||
-		params.Name == "swarm_run" || params.Name == "swarm_merge" || params.Name == "nightshift_run"
+		params.Name == "chat" || params.Name == "media" ||
+		params.Name == "swarm_run" || params.Name == "swarm_merge"
 }
 
 func (s *MCPServer) handleRequest(ctx context.Context, req mcpproto.Request) (mcpproto.Response, bool) {

@@ -372,3 +372,175 @@ func FindApprovalButtons(nodes []UIANodeInfo, sel WindowsUIASelectors) (approve 
 	}
 	return approve, deny
 }
+
+func findUIAConvNode(nodes []UIANodeInfo, convID string) (UIANodeInfo, bool) {
+	cid := strings.TrimSpace(convID)
+	if cid == "" {
+		return UIANodeInfo{}, false
+	}
+	hits := FindUIANodes(nodes, []string{cid})
+	if len(hits) == 0 {
+		return UIANodeInfo{}, false
+	}
+	cidLower := strings.ToLower(cid)
+	for _, h := range hits {
+		if strings.EqualFold(strings.TrimSpace(h.AutomationID), cidLower) ||
+			strings.EqualFold(strings.TrimSpace(h.Name), cidLower) {
+			return h, true
+		}
+	}
+	return hits[0], true
+}
+
+func isActiveUIAConvNode(payload *UIADumpPayload, node UIANodeInfo, convID string) bool {
+	if payload == nil {
+		return false
+	}
+	titleLower := strings.ToLower(strings.TrimSpace(payload.WindowTitle))
+	cidLower := strings.ToLower(strings.TrimSpace(convID))
+	nameLower := strings.ToLower(strings.TrimSpace(node.Name))
+
+	if titleLower != "" {
+		if cidLower != "" && strings.Contains(titleLower, cidLower) {
+			return true
+		}
+		if nameLower != "" && nameLower != "gemini" && strings.Contains(titleLower, nameLower) {
+			return true
+		}
+	}
+	valLower := strings.ToLower(strings.TrimSpace(node.Value))
+	if valLower == "true" || valLower == "selected" || valLower == "active" || valLower == "current" ||
+		strings.Contains(valLower, "selected") || strings.Contains(valLower, "active") {
+		return true
+	}
+	clsLower := strings.ToLower(strings.TrimSpace(node.ClassName))
+	if strings.Contains(clsLower, "selected") || strings.Contains(clsLower, "active") {
+		return true
+	}
+	return false
+}
+
+func uiaNodeIndicatesBusy(node UIANodeInfo) bool {
+	combined := strings.ToLower(strings.TrimSpace(node.Name + " " + node.Value))
+	if combined == "" {
+		return false
+	}
+	for _, kw := range []string{"in progress", "running", "generating", "运行中", "生成中", "执行中"} {
+		if strings.Contains(combined, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func uiaNodeIndicatesAttention(node UIANodeInfo) bool {
+	combined := strings.ToLower(strings.TrimSpace(node.Name + " " + node.Value))
+	if combined == "" {
+		return false
+	}
+	for _, kw := range []string{"needs attention", "approval", "waiting", "需要注意", "待确认", "待审批"} {
+		if strings.Contains(combined, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// EvaluateUIAConvStatus evaluates a single conversation status from one UIA tree snapshot.
+// When convID is empty, it reports the active window status directly. When convID is non-empty,
+// it verifies whether convID exists in the UIA tree and only applies the active window's
+// stop/approval state if the matched conversation is active.
+func EvaluateUIAConvStatus(payload *UIADumpPayload, sel WindowsUIASelectors, convID string) HelperResponse {
+	stops := FindUIANodes(payload.Nodes, sel.StopButtonNames, "Button")
+	approveBtns, _ := FindApprovalButtons(payload.Nodes, sel)
+	winBusy := len(stops) > 0
+	winAttention := len(approveBtns) > 0
+
+	cid := strings.TrimSpace(convID)
+	if cid == "" {
+		return HelperResponse{
+			OK:             true,
+			Code:           ExitOK,
+			WindowTitle:    payload.WindowTitle,
+			ConvFound:      true,
+			HasStopButton:  winBusy,
+			InProgress:     winBusy,
+			NeedsAttention: winAttention,
+		}
+	}
+
+	node, found := findUIAConvNode(payload.Nodes, cid)
+	if !found {
+		return HelperResponse{
+			OK:             true,
+			Code:           ExitOK,
+			ConvID:         cid,
+			WindowTitle:    payload.WindowTitle,
+			ConvFound:      false,
+			HasStopButton:  winBusy,
+			InProgress:     false,
+			NeedsAttention: false,
+		}
+	}
+
+	active := isActiveUIAConvNode(payload, node, cid)
+	inProgress := uiaNodeIndicatesBusy(node) || (active && winBusy)
+	needsAttention := uiaNodeIndicatesAttention(node) || (active && winAttention)
+
+	return HelperResponse{
+		OK:             true,
+		Code:           ExitOK,
+		ConvID:         cid,
+		WindowTitle:    payload.WindowTitle,
+		ConvFound:      true,
+		HasStopButton:  winBusy,
+		InProgress:     inProgress,
+		NeedsAttention: needsAttention,
+		SidebarDesc:    strings.TrimSpace(node.Name),
+	}
+}
+
+// EvaluateUIAConvStatusBatch evaluates multiple comma-separated conversation IDs against a
+// single UIA tree snapshot. Each conversation ID is individually verified against the sidebar
+// nodes; missing IDs report ConvFound=false and InProgress=false, and only the active
+// conversation inherits the current window's stop/approval busy state.
+func EvaluateUIAConvStatusBatch(payload *UIADumpPayload, sel WindowsUIASelectors, rawIDs string) HelperResponse {
+	stops := FindUIANodes(payload.Nodes, sel.StopButtonNames, "Button")
+	approveBtns, _ := FindApprovalButtons(payload.Nodes, sel)
+	winBusy := len(stops) > 0
+	winAttention := len(approveBtns) > 0
+
+	convs := make(map[string]BatchConvStatus)
+	for _, part := range strings.Split(rawIDs, ",") {
+		cid := strings.TrimSpace(part)
+		if cid == "" {
+			continue
+		}
+		node, found := findUIAConvNode(payload.Nodes, cid)
+		if !found {
+			convs[cid] = BatchConvStatus{
+				ConvFound:      false,
+				InProgress:     false,
+				NeedsAttention: false,
+			}
+			continue
+		}
+		active := isActiveUIAConvNode(payload, node, cid)
+		convs[cid] = BatchConvStatus{
+			ConvFound:      true,
+			InProgress:     uiaNodeIndicatesBusy(node) || (active && winBusy),
+			NeedsAttention: uiaNodeIndicatesAttention(node) || (active && winAttention),
+			SidebarDesc:    strings.TrimSpace(node.Name),
+		}
+	}
+
+	return HelperResponse{
+		OK:             true,
+		Code:           ExitOK,
+		WindowTitle:    payload.WindowTitle,
+		HasStopButton:  winBusy,
+		InProgress:     winBusy,
+		NeedsAttention: winAttention,
+		Conversations:  convs,
+	}
+}

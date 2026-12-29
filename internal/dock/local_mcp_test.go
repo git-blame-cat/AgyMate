@@ -116,10 +116,10 @@ func TestEnrichBriefWithRoutingIdempotent(t *testing.T) {
 	if err := os.WriteFile(brief, []byte("# 任务\n跑一下测试\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnrichBriefWithRouting(brief, "research"); err != nil {
+	if err := EnrichBriefWithRouting(brief, "ops"); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnrichBriefWithRouting(brief, "research"); err != nil {
+	if err := EnrichBriefWithRouting(brief, "ops"); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(brief)
@@ -130,7 +130,7 @@ func TestEnrichBriefWithRoutingIdempotent(t *testing.T) {
 	if strings.Count(txt, "<!-- geminidock:tool-routing -->") != 1 {
 		t.Fatalf("expected tool-routing marker once, got:\n%s", txt)
 	}
-	if strings.Count(txt, "<!-- geminidock:profile=research -->") != 1 {
+	if strings.Count(txt, "<!-- geminidock:profile=ops -->") != 1 {
 		t.Fatalf("expected profile marker once, got:\n%s", txt)
 	}
 	if !strings.Contains(txt, "`gemini-shell-mcp:host_exec`") {

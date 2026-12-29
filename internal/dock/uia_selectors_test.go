@@ -214,3 +214,90 @@ func TestBuiltinHelperHook(t *testing.T) {
 		t.Fatalf("unexpected BuiltinWindowsUIAHelper constant: %q", BuiltinWindowsUIAHelper)
 	}
 }
+
+func TestEvaluateUIAConvStatusBatch(t *testing.T) {
+	sel := DefaultWindowsUIASelectors()
+	payload := &UIADumpPayload{
+		WindowTitle: "Refactor Logger - Gemini",
+		Nodes: []UIANodeInfo{
+			{
+				Depth:        1,
+				Name:         "Refactor Logger",
+				AutomationID: "sidebar.conversation.c_active",
+				ControlType:  "ControlType.ListItem",
+				Value:        "selected",
+				IsEnabled:    true,
+			},
+			{
+				Depth:        1,
+				Name:         "Old Idle Task",
+				AutomationID: "sidebar.conversation.c_idle",
+				ControlType:  "ControlType.ListItem",
+				IsEnabled:    true,
+			},
+			{
+				Depth:        1,
+				Name:         "Background Build (运行中)",
+				AutomationID: "sidebar.conversation.c_bg_busy",
+				ControlType:  "ControlType.ListItem",
+				IsEnabled:    true,
+			},
+			{
+				Depth:       2,
+				Name:        "Stop generating",
+				ControlType: "ControlType.Button",
+				Patterns:    []string{"InvokePattern"},
+				IsEnabled:   true,
+			},
+			{
+				Depth:       2,
+				Name:        "Allow once",
+				ControlType: "ControlType.Button",
+				Patterns:    []string{"InvokePattern"},
+				IsEnabled:   true,
+			},
+		},
+	}
+
+	resp := EvaluateUIAConvStatusBatch(
+		payload,
+		sel,
+		"sidebar.conversation.c_active, sidebar.conversation.c_idle, sidebar.conversation.c_bg_busy, sidebar.conversation.c_missing",
+	)
+	if !resp.OK || resp.Code != ExitOK {
+		t.Fatalf("unexpected batch response: %+v", resp)
+	}
+	if len(resp.Conversations) != 4 {
+		t.Fatalf("expected 4 conv entries, got %d: %+v", len(resp.Conversations), resp.Conversations)
+	}
+
+	activeSt := resp.Conversations["sidebar.conversation.c_active"]
+	if !activeSt.ConvFound || !activeSt.InProgress || !activeSt.NeedsAttention || activeSt.SidebarDesc != "Refactor Logger" {
+		t.Fatalf("active conv mismatch: %+v", activeSt)
+	}
+
+	idleSt := resp.Conversations["sidebar.conversation.c_idle"]
+	if !idleSt.ConvFound || idleSt.InProgress || idleSt.NeedsAttention || idleSt.SidebarDesc != "Old Idle Task" {
+		t.Fatalf("idle conv must not inherit active window busy/attention: %+v", idleSt)
+	}
+
+	bgBusySt := resp.Conversations["sidebar.conversation.c_bg_busy"]
+	if !bgBusySt.ConvFound || !bgBusySt.InProgress || bgBusySt.NeedsAttention {
+		t.Fatalf("background busy conv mismatch: %+v", bgBusySt)
+	}
+
+	missingSt := resp.Conversations["sidebar.conversation.c_missing"]
+	if missingSt.ConvFound || missingSt.InProgress || missingSt.NeedsAttention {
+		t.Fatalf("missing conv must report ConvFound=false, InProgress=false: %+v", missingSt)
+	}
+
+	// Single-conv check must also distinguish missing vs found.
+	singleMissing := EvaluateUIAConvStatus(payload, sel, "sidebar.conversation.c_missing")
+	if singleMissing.ConvFound || singleMissing.InProgress || singleMissing.NeedsAttention {
+		t.Fatalf("single missing conv mismatch: %+v", singleMissing)
+	}
+	singleActive := EvaluateUIAConvStatus(payload, sel, "sidebar.conversation.c_active")
+	if !singleActive.ConvFound || !singleActive.InProgress || !singleActive.NeedsAttention {
+		t.Fatalf("single active conv mismatch: %+v", singleActive)
+	}
+}

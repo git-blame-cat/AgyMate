@@ -354,7 +354,7 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 	}
 	if dryRun {
 		state.Status = "planned"
-		_ = writeSwarmState(runDir, state)
+		writeSwarmStateWarn(m.Engine().logf, runDir, state, "dry-run")
 		return state, nil
 	}
 
@@ -481,7 +481,7 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 							appendSwarmBoard(runDir, SwarmBoardEntry{Author: "agymate", Kind: "worktree_failed", Message: wtErr.Error(), TaskID: id})
 							appendSwarmBoard(runDir, SwarmBoardEntry{Author: "agymate", Kind: "node_failed", Message: fmt.Sprintf("%s failed: %s", id, wtErr.Error()), TaskID: id})
 							cascadeFailLocked(id)
-							_ = writeSwarmState(runDir, state)
+							writeSwarmStateWarn(m.Engine().logf, runDir, state, "worktree-failed:"+id)
 							maybeCloseReadyLocked()
 						}
 						stateMu.Unlock()
@@ -503,7 +503,7 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 					n.Branch = branch
 					n.WorktreePath = wtPath
 				}
-				_ = writeSwarmState(runDir, state)
+				writeSwarmStateWarn(m.Engine().logf, runDir, state, "node-running:"+id)
 				stateMu.Unlock()
 
 				appendSwarmBoard(runDir, SwarmBoardEntry{
@@ -568,7 +568,7 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 					terminal[id] = true
 					cascadeFailLocked(id)
 				}
-				_ = writeSwarmState(runDir, state)
+				writeSwarmStateWarn(m.Engine().logf, runDir, state, "node-finished:"+id)
 				maybeCloseReadyLocked()
 				nodeStatus := n.Status
 				nodeErr := n.Error
@@ -600,11 +600,11 @@ func (m *Manager) RunSwarm(ctx context.Context, plan SwarmPlan, runID string, re
 	state.FinishedAt = time.Now().Format("2006-01-02T15:04:05")
 	if firstFailedID != "" {
 		state.Status = "failed"
-		_ = writeSwarmState(runDir, state)
+		writeSwarmStateWarn(m.Engine().logf, runDir, state, "run-failed")
 		return state, fmt.Errorf("节点 %s 失败：%s", firstFailedID, state.Nodes[firstFailedID].Error)
 	}
 	state.Status = "done"
-	_ = writeSwarmState(runDir, state)
+	writeSwarmStateWarn(m.Engine().logf, runDir, state, "run-done")
 	return state, nil
 }
 
@@ -856,6 +856,16 @@ func writeSwarmState(runDir string, state SwarmRunState) error {
 		return err
 	}
 	return AtomicWriteFile(filepath.Join(runDir, "plan.json"), append(planRaw, '\n'), 0o600)
+}
+
+func writeSwarmStateWarn(logf func(string, ...any), runDir string, state SwarmRunState, op string) {
+	if err := writeSwarmState(runDir, state); err != nil {
+		if logf != nil {
+			logf("[swarm] warn: writeSwarmState(%s, run=%s) 写盘失败: %v", op, state.RunID, err)
+		} else {
+			fmt.Fprintf(os.Stderr, "[swarm] warn: writeSwarmState(%s, run=%s) 写盘失败: %v\n", op, state.RunID, err)
+		}
+	}
 }
 
 func appendSwarmBoard(runDir string, entry SwarmBoardEntry) {

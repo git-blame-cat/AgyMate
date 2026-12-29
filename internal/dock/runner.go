@@ -364,7 +364,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			dispatchEnterTime = time.Now()
 			pool := e.LoadPool()
 			if ReapDeadPoolLeases(pool) {
-				_ = e.SavePool(pool)
+				e.savePoolWarn(pool, "followup-reap-leases")
 			}
 			// Re-verify global running count atomically under lock before dispatching.
 			if maxR := GlobalMaxRunningTasks(); e.CountGlobalRunningTasks(pool) >= maxR {
@@ -389,7 +389,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			if restarted, _ := e.MaybeAutoRestartLocked(ctx, pool, "dispatch"); restarted {
 				pool = e.LoadPool()
 				if ReapDeadPoolLeases(pool) {
-					_ = e.SavePool(pool)
+					e.savePoolWarn(pool, "followup-post-restart-reap")
 				}
 			}
 			healthy, hCode, hErr, _ := e.CheckConvHealthLocked(ctx, targetConvID, pool)
@@ -449,7 +449,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 							ConvTitle:   effTitle,
 							AppTag:      effTag,
 						}
-						_ = e.SavePool(pool)
+						e.savePoolWarn(pool, "followup-lease-slot")
 						leasedConvID = targetConvID
 						if convTitle != "" {
 							renameOK, renameErr = e.renameConversationBestEffort(ctx, targetConvID, convTitle)
@@ -545,13 +545,13 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			}
 			pool1 := e.LoadPool()
 			if ReapDeadPoolLeases(pool1) {
-				_ = e.SavePool(pool1)
+				e.savePoolWarn(pool1, "dispatch-phase1-reap")
 			}
 			checkedRestartThisIter = true
 			if restarted, _ := e.MaybeAutoRestartLocked(ctx, pool1, "dispatch"); restarted {
 				pool1 = e.LoadPool()
 				if ReapDeadPoolLeases(pool1) {
-					_ = e.SavePool(pool1)
+					e.savePoolWarn(pool1, "dispatch-phase1-post-restart-reap")
 				}
 			}
 			prefCandidates, exclCandidates = e.PoolCandidatesForMount(pool1, firstNonEmptyStr(mountDir, projectDir), time.Now())
@@ -603,7 +603,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			}
 			pool3 := e.LoadPool()
 			if ReapDeadPoolLeases(pool3) {
-				_ = e.SavePool(pool3)
+				e.savePoolWarn(pool3, "dispatch-phase3-reap")
 			}
 			if maxR := GlobalMaxRunningTasks(); e.CountGlobalRunningTasks(pool3) >= maxR {
 				runningUnderLock := e.CountGlobalRunningTasks(pool3)
@@ -628,7 +628,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				if restarted, _ := e.MaybeAutoRestartLocked(ctx, pool3, "dispatch"); restarted {
 					pool3 = e.LoadPool()
 					if ReapDeadPoolLeases(pool3) {
-						_ = e.SavePool(pool3)
+						e.savePoolWarn(pool3, "dispatch-phase3-post-restart-reap")
 					}
 				}
 			}
@@ -718,7 +718,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 							ConvTitle:   convTitle,
 							AppTag:      appTag,
 						}
-						_ = e.SavePool(pool3)
+						e.savePoolWarn(pool3, "dispatch-lease-slot")
 						leasedConvID = cid
 						if convTitle != "" {
 							renameOK, renameErr = e.renameConversationBestEffort(ctx, cid, convTitle)
@@ -734,7 +734,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 							fVal := false
 							entry.LastDone = &fVal
 							entry.LastOutcome = "failed"
-							_ = e.SavePool(pool3)
+							e.savePoolWarn(pool3, "dispatch-reuse-failed")
 						}
 					}
 				}
@@ -868,7 +868,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	touchAliveFile(taskDir, startedTime)
 	saveTaskState(stateFile, state)
 	ledgerStartedAt := state.StartedAt
-	_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+	e.appendConvLedgerWarn(ConvLedgerEntry{
 		ConvID:    activeConvID,
 		TaskID:    taskID,
 		Dir:       projectDir,
@@ -876,14 +876,14 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 		CreatedAt: ledgerStartedAt,
 		Status:    "running",
 		Model:     firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
-	})
+	}, "task-start")
 	defer func() {
 		if activeConvID != "" && isTerminalTaskStatus(state.Status) {
 			fin := state.FinishedAt
 			if fin == "" {
 				fin = time.Now().Format("2006-01-02T15:04:05")
 			}
-			_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+			e.appendConvLedgerWarn(ConvLedgerEntry{
 				ConvID:     activeConvID,
 				TaskID:     taskID,
 				Dir:        projectDir,
@@ -892,7 +892,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				FinishedAt: fin,
 				Status:     state.Status,
 				Model:      firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
-			})
+			}, "task-finish")
 		}
 	}()
 
@@ -1254,7 +1254,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				if rLease, rLocked, rErr := AcquireFairLock(ctx, e.stateDir, "app-restart", LockPriorityLow, time.Duration(waitSec*float64(time.Second))); rErr == nil && rLocked {
 					poolNow := e.LoadPool()
 					if ReapDeadPoolLeases(poolNow) {
-						_ = e.SavePool(poolNow)
+						e.savePoolWarn(poolNow, "poll-reap-leases")
 					}
 					e.MaybeAutoRestartLocked(ctx, poolNow, "poll")
 					rLease.Release()
@@ -1371,7 +1371,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 							nowRedispatchISO := nowRedispatch.Format("2006-01-02T15:04:05")
 							state.AppCheckedAt = nowRedispatchISO
 							saveTaskState(stateFile, state)
-							_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+							e.appendConvLedgerWarn(ConvLedgerEntry{
 								ConvID:     oldCID,
 								TaskID:     taskID,
 								Dir:        projectDir,
@@ -1380,9 +1380,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 								FinishedAt: nowRedispatchISO,
 								Status:     "failed",
 								Model:      firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
-							})
+							}, "fast-lost-redispatch-old")
 							ledgerStartedAt = nowRedispatchISO
-							_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+							e.appendConvLedgerWarn(ConvLedgerEntry{
 								ConvID:    activeConvID,
 								TaskID:    taskID,
 								Dir:       projectDir,
@@ -1390,7 +1390,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 								CreatedAt: ledgerStartedAt,
 								Status:    "running",
 								Model:     firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
-							})
+							}, "fast-lost-redispatch-new")
 							e.logf("任务 %s 早期失联快检已成功切换至新对话 %s 继续执行。", taskID, activeConvID)
 							continue
 						}
@@ -1641,7 +1641,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 										state.AppCheckedAt = time.Now().Format("2006-01-02T15:04:05")
 										saveTaskState(stateFile, state)
 										nowRedispatchISO := time.Now().Format("2006-01-02T15:04:05")
-										_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+										e.appendConvLedgerWarn(ConvLedgerEntry{
 											ConvID:     oldCID,
 											TaskID:     taskID,
 											Dir:        projectDir,
@@ -1650,9 +1650,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 											FinishedAt: nowRedispatchISO,
 											Status:     "failed",
 											Model:      firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
-										})
+										}, "stall-redispatch-old")
 										ledgerStartedAt = nowRedispatchISO
-										_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+										e.appendConvLedgerWarn(ConvLedgerEntry{
 											ConvID:    activeConvID,
 											TaskID:    taskID,
 											Dir:       projectDir,
@@ -1660,7 +1660,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 											CreatedAt: ledgerStartedAt,
 											Status:    "running",
 											Model:     firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
-										})
+										}, "stall-redispatch-new")
 										lastContinueCheck = float64(time.Now().UnixNano()) / 1e9
 										e.logf("任务 %s 在会话 %s 连续 %d 次续跑失败，已改开新对话 %s 重派。", taskID, oldCID, MaxContinueSendFails, activeConvID)
 									} else {

@@ -237,3 +237,97 @@ func TestRunGuardianDaemonBuiltinWindowsUIA(t *testing.T) {
 		t.Fatalf("expected timeout=0 (ctx-controlled) for guardian-loop, got %v", gotTimeout)
 	}
 }
+
+func TestStartSessionGuardianBuiltinWindowsUIA(t *testing.T) {
+	orig := builtinHelperRunner
+	t.Cleanup(func() { builtinHelperRunner = orig })
+
+	cfgDir := t.TempDir()
+	t.Setenv("AGYMATE_CONFIG", filepath.Join(cfgDir, "config.json"))
+	if _, err := SetGuardianMode("managed"); err != nil {
+		t.Fatalf("SetGuardianMode failed: %v", err)
+	}
+
+	if supportsSessionGuardian("linux", "/usr/bin/fake") {
+		t.Fatal("linux external helper should not be supported for session guardian")
+	}
+	if !supportsSessionGuardian("windows", `C:\helper.exe`) || !supportsSessionGuardian("darwin", "/usr/bin/helper") {
+		t.Fatal("darwin/windows external helper should be supported")
+	}
+
+	started := make(chan []string, 1)
+	exited := make(chan struct{})
+	builtinHelperRunner = func(rctx context.Context, args []string, _ time.Duration) (int, HelperResponse, bool) {
+		started <- append([]string(nil), args...)
+		<-rctx.Done()
+		close(exited)
+		return ExitOK, HelperResponse{OK: true, Code: ExitOK}, true
+	}
+
+	if !supportsSessionGuardian("windows", BuiltinWindowsUIAHelper) {
+		t.Fatal("BuiltinWindowsUIAHelper should be supported when builtinHelperRunner is set")
+	}
+
+	eng := NewEngine(EngineConfig{
+		StateDir:  t.TempDir(),
+		HelperBin: BuiltinWindowsUIAHelper,
+	})
+
+	stop, ok := eng.StartSessionGuardian(context.Background())
+	if !ok || stop == nil {
+		t.Fatal("expected StartSessionGuardian to succeed with BuiltinWindowsUIAHelper")
+	}
+
+	select {
+	case args := <-started:
+		if len(args) == 0 || args[0] != "guardian-loop" {
+			t.Fatalf("expected guardian-loop args, got %v", args)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartSessionGuardian did not launch builtinHelperRunner")
+	}
+
+	stop()
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartSessionGuardian stop() did not cancel builtinHelperRunner")
+	}
+
+	// Idempotent stop must not panic or block.
+	stop()
+
+	// Restrictive policy (pause) must prevent StartSessionGuardian from starting.
+	if _, err := SetGuardianMode("pause"); err != nil {
+		t.Fatalf("SetGuardianMode(pause) failed: %v", err)
+	}
+	if s2, ok2 := eng.StartSessionGuardian(context.Background()); ok2 || s2 != nil {
+		t.Fatal("expected StartSessionGuardian to refuse starting under pause policy")
+	}
+}
+
+func TestStateWriteWarnHelpers(t *testing.T) {
+	// Point stateDir to a regular file so SavePool / AppendConvLedger / writeSwarmState fail deterministically.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs []string
+	eng := NewEngine(EngineConfig{
+		StateDir: blocker,
+		LogFunc: func(format string, args ...any) {
+			logs = append(logs, strings.TrimSpace(format))
+		},
+	})
+	eng.savePoolWarn(&PoolState{Conversations: map[string]*PoolEntry{}}, "unit-save-pool")
+	eng.appendConvLedgerWarn(ConvLedgerEntry{ConvID: "sidebar.conversation.c1", Status: "done"}, "unit-append-ledger")
+	writeSwarmStateWarn(eng.logf, blocker, SwarmRunState{RunID: "r1"}, "unit-write-swarm")
+
+	if len(logs) != 3 {
+		t.Fatalf("expected 3 warning log calls, got %d: %v", len(logs), logs)
+	}
+	if !strings.Contains(logs[0], "SavePool") || !strings.Contains(logs[1], "AppendConvLedger") || !strings.Contains(logs[2], "writeSwarmState") {
+		t.Fatalf("unexpected warning log templates: %v", logs)
+	}
+}

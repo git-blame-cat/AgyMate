@@ -117,14 +117,14 @@ func (e *Engine) DeleteConversations(ctx context.Context, convIDs []string, dryR
 					poolChanged = true
 				}
 			}
-			_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+			e.appendConvLedgerWarn(ConvLedgerEntry{
 				ConvID:     cid,
 				FinishedAt: nowISO,
 				Status:     "deleted",
-			})
+			}, "gc-sidebar-deleted")
 		}
 		if poolChanged {
-			_ = e.SavePool(pool)
+			e.savePoolWarn(pool, "gc-sidebar-prune")
 			e.emit(Event{Kind: EventPoolUpdated, Timestamp: time.Now()})
 		}
 	}
@@ -289,7 +289,7 @@ func (e *Engine) GCContext(ctx context.Context, opts GCOptions) (GCResult, error
 						createdAt = it.mtime.Format("2006-01-02T15:04:05")
 					}
 					finishedAt := firstNonEmptyStr(it.st.FinishedAt, it.st.AppCheckedAt)
-					_ = AppendConvLedger(e.StateDir(), ConvLedgerEntry{
+					e.appendConvLedgerWarn(ConvLedgerEntry{
 						ConvID:     cid,
 						TaskID:     it.st.TaskID,
 						Dir:        it.st.Dir,
@@ -298,7 +298,7 @@ func (e *Engine) GCContext(ctx context.Context, opts GCOptions) (GCResult, error
 						FinishedAt: finishedAt,
 						Status:     firstNonEmptyStr(it.st.Status, "done"),
 						Model:      firstNonEmptyStr(it.st.ActualModel, it.st.Model, it.st.ModelTier),
-					})
+					}, "gc-backfill-ledger")
 					ledgerIDs[cid] = true
 				}
 			}

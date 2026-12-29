@@ -502,51 +502,18 @@ func winUIAConvStatus(ctx context.Context, sel WindowsUIASelectors, convID strin
 	if payload == nil {
 		return ExitAppUnavailable, HelperResponse{OK: false, Code: ExitAppUnavailable, Error: "未找到运行中的 Windows Gemini 窗口"}
 	}
-	stops := FindUIANodes(payload.Nodes, sel.StopButtonNames, "Button")
-	approveBtns, _ := FindApprovalButtons(payload.Nodes, sel)
-
-	convFound := true
-	sidebarDesc := ""
-	if strings.TrimSpace(convID) != "" {
-		hits := FindUIANodes(payload.Nodes, []string{convID})
-		if len(hits) > 0 {
-			sidebarDesc = hits[0].Name
-		}
-	}
-
-	return ExitOK, HelperResponse{
-		OK:             true,
-		Code:           ExitOK,
-		ConvID:         convID,
-		WindowTitle:    payload.WindowTitle,
-		ConvFound:      convFound,
-		HasStopButton:  len(stops) > 0,
-		InProgress:     len(stops) > 0,
-		NeedsAttention: len(approveBtns) > 0,
-		SidebarDesc:    sidebarDesc,
-	}
+	return ExitOK, EvaluateUIAConvStatus(payload, sel, convID)
 }
 
 func winUIAConvStatusBatch(ctx context.Context, sel WindowsUIASelectors, rawIDs string) (int, HelperResponse) {
-	code, single := winUIAConvStatus(ctx, sel, "")
-	if code != ExitOK || !single.OK {
-		return code, single
+	payload, err := dumpWindowsUIATree(ctx, sel)
+	if err != nil {
+		return ExitHelperError, HelperResponse{OK: false, Code: ExitHelperError, Error: fmt.Sprintf("批量读取会话状态失败：%v", err)}
 	}
-	convs := make(map[string]BatchConvStatus)
-	for _, part := range strings.Split(rawIDs, ",") {
-		cid := strings.TrimSpace(part)
-		if cid == "" {
-			continue
-		}
-		convs[cid] = BatchConvStatus{
-			ConvFound:      true,
-			InProgress:     single.InProgress,
-			NeedsAttention: single.NeedsAttention,
-			SidebarDesc:    single.SidebarDesc,
-		}
+	if payload == nil {
+		return ExitAppUnavailable, HelperResponse{OK: false, Code: ExitAppUnavailable, Error: "未找到运行中的 Windows Gemini 窗口"}
 	}
-	single.Conversations = convs
-	return ExitOK, single
+	return ExitOK, EvaluateUIAConvStatusBatch(payload, sel, rawIDs)
 }
 
 func winUIADispatch(ctx context.Context, sel WindowsUIASelectors, subcmd, prompt, convID, dir string, newConv bool) (int, HelperResponse) {

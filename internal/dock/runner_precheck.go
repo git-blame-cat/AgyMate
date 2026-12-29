@@ -27,7 +27,7 @@ func (e *Engine) dispatchNewConversationLocked(
 
 	pool := e.LoadPool()
 	if ReapDeadPoolLeases(pool) {
-		_ = e.SavePool(pool)
+		e.savePoolWarn(pool, "precheck-reap-dead-leases")
 	}
 	exclSet := map[string]struct{}{}
 	for cid := range pool.Conversations {
@@ -78,7 +78,7 @@ func (e *Engine) dispatchNewConversationLocked(
 				ConvTitle:   convTitle,
 				AppTag:      appTag,
 			}
-			_ = e.SavePool(pool)
+			e.savePoolWarn(pool, "precheck-reuse-lease")
 			if convTitle != "" {
 				e.renameConversationBestEffort(ctx, newCID, convTitle)
 			}
@@ -171,7 +171,7 @@ func (e *Engine) precheckCandidatesWithMeta(ctx context.Context, prefCandidates 
 					}
 				}
 				if changed {
-					_ = e.SavePool(pNow)
+					e.savePoolWarn(pNow, "precheck-batch-unhealthy")
 				}
 			}
 			leaseBatch.Release()
@@ -216,7 +216,7 @@ func (e *Engine) precheckCandidatesWithMeta(ctx context.Context, prefCandidates 
 					fVal := false
 					entry.LastDone = &fVal
 					entry.LastOutcome = "needs_attention"
-					_ = e.SavePool(pNow)
+					e.savePoolWarn(pNow, "precheck-needs-attention")
 				}
 				e.logf("跳过候选复用会话 %s：实时状态为「需要注意」(等人确认)。", cid)
 			} else if chkData.InProgress {

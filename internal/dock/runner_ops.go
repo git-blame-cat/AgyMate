@@ -374,16 +374,16 @@ func (e *Engine) PreparePool(ctx context.Context, dir string, count int) (int, [
 					Turns:      0,
 					LastUsedTS: float64(time.Now().UnixNano()) / 1e9,
 				}
-				_ = e.SavePool(pool)
+				e.savePoolWarn(pool, "warmup-add-slot")
 				nowISO := time.Now().Format("2006-01-02T15:04:05")
-				_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+				e.appendConvLedgerWarn(ConvLedgerEntry{
 					ConvID:     cid,
 					Dir:        mountDir,
 					Mode:       "pool",
 					CreatedAt:  nowISO,
 					FinishedAt: nowISO,
 					Status:     "done",
-				})
+				}, "warmup-add-slot")
 			}
 			lease.Release()
 			created = append(created, PreparePoolResult{
@@ -507,7 +507,7 @@ func (e *Engine) ConvHealth(ctx context.Context, convID string) (bool, int, stri
 	defer lease.Release()
 	pool := e.LoadPool()
 	if ReapDeadPoolLeases(pool) {
-		_ = e.SavePool(pool)
+		e.savePoolWarn(pool, "check-conv-health-reap")
 	}
 	return e.CheckConvHealthLocked(ctx, convID, pool)
 }

@@ -3,7 +3,6 @@ package dock
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/realchendahuang/AgyMate/internal/mcpproto"
 )
@@ -43,21 +42,6 @@ func advancedMCPTools() []map[string]any {
 					"ephemeral":   map[string]any{"type": "boolean", "default": false, "description": "成功后自动删除该次新建的 Gemini.app 侧栏会话"},
 				},
 				"required": []string{"kind", "prompt"},
-			},
-		},
-		{
-			"name":        "research",
-			"description": "原生多主题 Deep Research，等待完成后返回报告与 INDEX。",
-			"inputSchema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"topics":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"out_dir":     map[string]any{"type": "string"},
-					"dir":         map[string]any{"type": "string"},
-					"concurrency": map[string]any{"type": "number", "default": 4, "description": "并发数（默认 4，上限 15）"},
-					"timeout_min": map[string]any{"type": "number", "default": 30},
-				},
-				"required": []string{"topics"},
 			},
 		},
 		{
@@ -126,19 +110,6 @@ func advancedMCPTools() []map[string]any {
 			},
 		},
 		{
-			"name":        "nightshift_run",
-			"description": "执行一个原生 Nightshift 配方。",
-			"inputSchema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"recipe":  map[string]any{"type": "string"},
-					"dir":     map[string]any{"type": "string"},
-					"dry_run": map[string]any{"type": "boolean", "default": false},
-				},
-				"required": []string{"recipe"},
-			},
-		},
-		{
 			"name":        "list",
 			"description": "列出 Gemini.app 工具/模型/Notebook/Gems/素材库/定时任务。",
 			"inputSchema": map[string]any{
@@ -172,21 +143,6 @@ func (s *MCPServer) callAdvancedTool(ctx context.Context, name string, args map[
 			Ephemeral:  mcpBool(args, "ephemeral"),
 		})
 		return mcpJSONResult(res, res.ExitCode != 0), true
-	case "research":
-		opts := ResearchOptions{
-			Topics: mcpStrings(args, "topics"), OutDir: mcpStr(args, "out_dir"),
-			Dir: mcpStr(args, "dir"), Concurrency: int(mcpFloat(args, "concurrency", 4)),
-			TimeoutMin: mcpFloat(args, "timeout_min", 30),
-		}
-		started, err := s.manager.StartResearch(ctx, opts)
-		if err != nil {
-			return mcpproto.ToolErr(err.Error()), true
-		}
-		final, err := s.manager.WatchResearch(ctx, started.BatchID, time.Duration(opts.TimeoutMin*float64(time.Minute)))
-		if err != nil {
-			return mcpproto.ToolErr(err.Error()), true
-		}
-		return mcpJSONResult(final, false), true
 	case "gc":
 		res, err := s.engine.GCContext(ctx, GCOptions{
 			MaxAgeHours: int(mcpFloat(args, "max_age_hours", 72)),
@@ -234,14 +190,6 @@ func (s *MCPServer) callAdvancedTool(ctx context.Context, name string, args map[
 			return mcpproto.ToolErr(err.Error()), true
 		}
 		return mcpJSONResult(data, false), true
-	case "nightshift_run":
-		res, err := s.manager.RunNightshift(ctx, NightshiftOptions{
-			Recipe: mcpStr(args, "recipe"), Dir: mcpStr(args, "dir"), DryRun: mcpBool(args, "dry_run"),
-		})
-		if err != nil {
-			return mcpproto.ToolErr(err.Error()), true
-		}
-		return mcpJSONResult(res, false), true
 	case "list":
 		command := mcpStr(args, "command")
 		helper := map[string]string{

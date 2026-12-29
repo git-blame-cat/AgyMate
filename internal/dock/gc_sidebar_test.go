@@ -2,7 +2,6 @@ package dock
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -568,71 +567,6 @@ esac
 	})
 	if failRes.ExitCode == ExitOK || failRes.ConvDeleted {
 		t.Fatalf("expected failed media not deleted, got %+v", failRes)
-	}
-}
-
-func TestNightshiftSidebarGCDryRun(t *testing.T) {
-	stateDir := t.TempDir()
-	reportDir := t.TempDir()
-
-	helperBin := writeFakeHelper(t, `
-cmd="$1"
-if [ "$cmd" = "delete-conv" ]; then
-  echo '{"ok":true,"code":0,"dry_run":true,"matched":["sidebar.conversation.c_ns_old"],"missing":[],"deleted":[],"skipped_busy":[],"failed":[]}'
-  exit 0
-fi
-echo '{"ok":true,"code":0}'
-exit 0
-`)
-
-	mgr := NewManager(EngineConfig{
-		StateDir:  stateDir,
-		HelperBin: helperBin,
-		LogFunc:   func(string, ...any) {},
-	})
-
-	// Seed 16 old managed convs so with Keep=15, 1 candidate is selected by sidebar-gc.
-	baseTime := time.Now().Add(-24 * time.Hour)
-	for i := 0; i < 16; i++ {
-		ts := baseTime.Add(time.Duration(i) * time.Minute).Format("2006-01-02T15:04:05")
-		cid := "sidebar.conversation.c_ns_old"
-		if i > 0 {
-			cid = "sidebar.conversation.c_ns_" + string(rune('a'+i))
-		}
-		if err := AppendConvLedger(stateDir, ConvLedgerEntry{
-			ConvID:    cid,
-			Mode:      "task",
-			CreatedAt: ts,
-			Status:    "done",
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	res, err := mgr.RunNightshift(context.Background(), NightshiftOptions{
-		Recipe: "sidebar-gc",
-		OutDir: reportDir,
-		DryRun: true,
-	})
-	if err != nil {
-		t.Fatalf("RunNightshift sidebar-gc dry-run error: %v", err)
-	}
-	if res.Status != "done" {
-		t.Fatalf("expected status=done, got %+v", res)
-	}
-
-	var gcRes GCResult
-	if err := json.Unmarshal([]byte(res.Output), &gcRes); err != nil {
-		t.Fatalf("failed to decode nightshift GC output: %v\n%s", err, res.Output)
-	}
-	if !gcRes.SidebarEnabled || !gcRes.DryRun {
-		t.Fatalf("expected sidebarEnabled=true dryRun=true, got %+v", gcRes)
-	}
-	if len(gcRes.SidebarCandidates) != 1 || gcRes.SidebarCandidates[0] != "sidebar.conversation.c_ns_old" {
-		t.Fatalf("expected 1 sidebar candidate c_ns_old, got %+v", gcRes.SidebarCandidates)
-	}
-	if gcRes.SidebarProtected != 15 {
-		t.Fatalf("expected 15 protected convs, got %d", gcRes.SidebarProtected)
 	}
 }
 
