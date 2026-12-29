@@ -4,6 +4,28 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-29
+
+### 奥卡姆大瘦身（净减超 12,000 行冗余模块）
+- **彻底移除「Colab 云算力工作台」**：删除 `internal/colab/`（7,411 行含嵌入式 Python）、`cmd/agymate/colab_cmd.go`、`internal/hub/handlers_colab.go`、前端算力视图及全部过时配置/通知模板，告别上游脆弱依赖。
+- **彻底移除「Ultra 权益与手动打卡页」**：删除 `internal/perks/`（2,115 行）、`cmd/agymate/perks_cmd.go`、`internal/hub/handlers_perks.go`、`frontend/js/colab-perks.js` 及前端权益视图。
+- **彻底移除 Dock 低频外围命令**：删除 `internal/dock/nightshift.go`、`internal/dock/research.go`、`cmd/agymate/nightshift_cmd.go` 及对应 MCP/CLI 入口，聚焦核心 `run` / `batch` / `swarm` / `guardian` / `shell-mcp` / `pool` / `fleet` / `gc`（MCP 工具精简至 17 个，前端导航收敛为 4 核心主视图 + 2 运维工具 + 设置，移动端精简为 7 个舒展 Tab）。
+- **消除内部重复实现**：`internal/setup/setup.go` 复用 `internal/doctor.ExtractEmbeddedPluginTree`（删除 72 行重复插件树解压代码）。
+
+### 核心体验与跨平台稳定性精雕细琢
+- **前端体验降噪**：`子代理` 页在 CLI/Swarm 通道活跃运行时将刺眼红色 TCC 报错横幅降级为克制提示条；`会话` 页在无活跃上下文时自动隐藏空白占位区，让历史检索直达首屏。
+- **Windows UIA 真实批检与会话级自动审批**：重写 `winUIAConvStatusBatch` 基于单次 UIA 快照逐会话真实校验 `ConvFound` 与激活态；解除 `StartSessionGuardian` 的 `darwin` 硬编码限制，原生支持 Windows 内置 UIA 会话级自动审批。
+- **消除核心状态写盘静默吞错**：`internal/dock` 全部 `SavePool`、`AppendConvLedger`、`writeSwarmState` 统一收口为带操作名与错误详情的告警日志 helper。
+- **Hub / MCPApp / CDP / Notify / Hooks 底座加固**：
+  - Hub 新增 `maxSSESubscribers = 64` 并发上限（超限 503）、移除 `getFleetCollector` 全局写锁、统一双轨 `steer` 校验；
+  - `internal/mcpapp` 复用 `internal/hubclient` 自动获得 401 Token 轮换重试；
+  - CDP `ProbeTargetStatus` 升级为 6 并发探活，`hud.js` `convCache` 新增 20 条上限 LRU 淘汰；
+  - `internal/notify` 修复自定义 `http.Transport` 连接池泄露并为网络错误 / HTTP 5xx 增加短退避重试；
+  - `internal/hooks` 为告警派发引入有界并发信号量与脱敏错误输出，并补全 `UninstallHooks` 离线回归单测。
+
+### 文档与技能全量同步
+- 全面同步更新 [README.md](README.md)、[CODEBASE_MAP.md](CODEBASE_MAP.md)、[docs/](docs/README.md) 及 `antigravity-plugin/` 技能文档与 `TestSkillDocCLICommandsMatchCobra` 门禁。
+
 ## [0.16.1] - 2026-12-28
 
 ### Tone UI v1.3 全面对齐

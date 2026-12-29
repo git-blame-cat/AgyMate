@@ -388,41 +388,6 @@ func FormatQuotaRefillAlert(instID, groupName, window string, remainingPct float
 	return out
 }
 
-// FormatColabBurnAlert renders a Telegram alert when Google Colab VMs remain active or orphaned for too long.
-func FormatColabBurnAlert(account string, assignments, orphans, activeMins int, rateHourly, balance float64, hwSummary string) string {
-	heading := "Colab 云端实例持续运行提醒"
-	icon := "🔥"
-	if orphans > 0 {
-		icon = "🚨"
-		heading = "检测到 Colab 孤儿实例持续扣费"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s <b>AgyMate · %s</b>\n", icon, heading)
-	if account != "" {
-		fmt.Fprintf(&b, "账号: <code>%s</code>\n", html.EscapeString(account))
-	}
-	fmt.Fprintf(&b, "活跃实例: <b>%d 台</b>（孤儿实例: <b>%d 台</b>）\n", assignments, orphans)
-	if hwSummary != "" {
-		fmt.Fprintf(&b, "加速规格: <code>%s</code>\n", html.EscapeString(hwSummary))
-	}
-	fmt.Fprintf(&b, "持续时长: <b>%d 分钟</b>\n", activeMins)
-	fmt.Fprintf(&b, "消耗速率: <b>%.2f CCU/小时</b> · 余额: <b>%.2f CCU</b>\n", rateHourly, balance)
-	fmt.Fprintf(&b, "可在 AgyMate 控制台点击「一键清场」或执行 <code>agymate colab nuke</code>。")
-	return b.String()
-}
-
-// FormatColabLowBalanceAlert renders a Telegram alert when Colab CCU drops below threshold.
-func FormatColabLowBalanceAlert(account string, balance, rateHourly float64) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "⚠️ <b>AgyMate · Colab 算力低水位预警</b>\n")
-	if account != "" {
-		fmt.Fprintf(&b, "账号: <code>%s</code>\n", html.EscapeString(account))
-	}
-	fmt.Fprintf(&b, "剩余算力: <b>%.2f CCU</b>\n", balance)
-	fmt.Fprintf(&b, "当前速率: <code>%.2f CCU/小时</code>", rateHourly)
-	return b.String()
-}
-
 // FormatDockTaskDone renders a notification card when a GeminiDock background task completes.
 func FormatDockTaskDone(taskID, title, dir, convID string, elapsedSec float64) string {
 	if strings.TrimSpace(title) == "" {
@@ -493,35 +458,6 @@ func FormatDockCircuitPaused(detail string) string {
 	fmt.Fprintf(&b, "🚨 <b>AgyMate Dock · 连续失败已触发停工熔断</b>\n")
 	if detail != "" {
 		fmt.Fprintf(&b, "%s", html.EscapeString(detail))
-	}
-	return b.String()
-}
-
-// FormatColabDeployReady renders a notification when a cloud GGUF model is live on 127.0.0.1.
-func FormatColabDeployReady(repo, session, localURL string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "🚀 <b>AgyMate Colab · 云端模型已就绪</b>\n")
-	if repo != "" {
-		fmt.Fprintf(&b, "模型: <code>%s</code>\n", html.EscapeString(repo))
-	}
-	if session != "" {
-		fmt.Fprintf(&b, "会话: <code>%s</code>\n", html.EscapeString(session))
-	}
-	if localURL != "" {
-		fmt.Fprintf(&b, "本地 OpenAI 端点: <code>%s</code>", html.EscapeString(localURL))
-	}
-	return b.String()
-}
-
-// FormatColabCostGuardStop renders an alert when a Colab session is automatically stopped by a cost guard.
-func FormatColabCostGuardStop(session, reason string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "🛡️ <b>AgyMate Colab · 费用护栏已自动停机</b>\n")
-	if session != "" {
-		fmt.Fprintf(&b, "会话: <code>%s</code>\n", html.EscapeString(session))
-	}
-	if reason != "" {
-		fmt.Fprintf(&b, "说明: %s", html.EscapeString(reason))
 	}
 	return b.String()
 }
