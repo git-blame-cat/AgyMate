@@ -177,12 +177,13 @@ func getSafeWebhookTransport() *http.Transport {
 	return safeWebhookTransport
 }
 
-func (c *Client) webhookHTTPClient() *http.Client {
+func (c *Client) webhookHTTPClient() (*http.Client, func()) {
 	base := c.client()
 	clone := *base
 	clone.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
+	var cleanup func()
 	if !c.allowLoopback {
 		if base.Transport == nil {
 			clone.Transport = getSafeWebhookTransport()
@@ -190,9 +191,10 @@ func (c *Client) webhookHTTPClient() *http.Client {
 			trClone := tr.Clone()
 			trClone.DialContext = safeWebhookDialContext
 			clone.Transport = trClone
+			cleanup = trClone.CloseIdleConnections
 		}
 	}
-	return &clone
+	return &clone, cleanup
 }
 
 func checkProviderWebhookError(provider string, body []byte) error {
@@ -285,30 +287,56 @@ func (c *Client) SendWebhook(ctx context.Context, webhookURL, format, secret, ti
 		return err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	req.Header.Set("User-Agent", "AgyMate-Notifier/1.0")
+	var sigHeader string
 	if sec := strings.TrimSpace(secret); sec != "" {
 		mac := hmac.New(sha256.New, []byte(sec))
 		_, _ = mac.Write(raw)
-		req.Header.Set("X-AgyMate-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		sigHeader = "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	}
 
-	resp, err := c.webhookHTTPClient().Do(req)
-	if err != nil {
-		return err
+	hc, cleanup := c.webhookHTTPClient()
+	if cleanup != nil {
+		defer cleanup()
 	}
-	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Webhook (%s) 返回 HTTP %d: %s", provider, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	if err := checkProviderWebhookError(provider, body); err != nil {
-		return err
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		req.Header.Set("User-Agent", "AgyMate-Notifier/1.0")
+		if sigHeader != "" {
+			req.Header.Set("X-AgyMate-Signature", sigHeader)
+		}
+
+		resp, err := hc.Do(req)
+		if err != nil {
+			if attempt == 0 && ctx.Err() == nil {
+				if werr := waitRetry(ctx, c.retryDelay()); werr == nil {
+					continue
+				}
+			}
+			return err
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+
+		if resp.StatusCode >= 500 && resp.StatusCode <= 599 {
+			if attempt == 0 && ctx.Err() == nil {
+				if werr := waitRetry(ctx, c.retryDelay()); werr == nil {
+					continue
+				}
+			}
+			return fmt.Errorf("Webhook (%s) 返回 HTTP %d: %s", provider, resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("Webhook (%s) 返回 HTTP %d: %s", provider, resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		if err := checkProviderWebhookError(provider, body); err != nil {
+			return err
+		}
+		return nil
 	}
 	return nil
 }

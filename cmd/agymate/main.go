@@ -48,11 +48,8 @@ func buildRootCmd() *cobra.Command {
 		cmdStatus(),
 		cmdQuota(),
 		cmdHandoff(),
-		cmdColab(),
-		cmdPerks(),
 		cmdDock(),
 		cmdSwarm(),
-		cmdNightshift(),
 		cmdFleet(),
 		cmdUpdateAgy(),
 		cmdTokens(),
@@ -325,28 +322,6 @@ func cliLiveState(state string) string {
 		return "离线"
 	default:
 		return "空闲"
-	}
-}
-
-func cliColabStatus(status string) string {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "authenticated":
-		return "已授权"
-	case "unauthenticated":
-		return "未授权"
-	case "missing_cli":
-		return "缺少CLI"
-	case "disabled":
-		return "已禁用"
-	case "empty":
-		return "未绑定"
-	case "error":
-		return "连接异常"
-	default:
-		if status == "" {
-			return "-"
-		}
-		return status
 	}
 }
 

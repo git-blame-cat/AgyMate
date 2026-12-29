@@ -2,8 +2,12 @@ package notify
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -42,6 +46,7 @@ func TestFormatNotificationsChineseAndUTF8SafeTruncation(t *testing.T) {
 func TestSendHTMLRedactsBotTokenInErrors(t *testing.T) {
 	cli := NewClient()
 	cli.baseURL = "http://127.0.0.1:1"
+	cli.retryBackoff = 5 * time.Millisecond
 	secret := "123456789:ABCDEFGH_super_secret_token"
 	err := cli.SendHTML(context.Background(), secret, "42", "<b>test</b>")
 	if err == nil {
@@ -52,5 +57,64 @@ func TestSendHTMLRedactsBotTokenInErrors(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "[REDACTED]") {
 		t.Fatalf("expected [REDACTED] placeholder in error: %s", err.Error())
+	}
+}
+
+func TestSendHTMLRetriesOn5xxAndRespectsContext(t *testing.T) {
+	var attempts atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("temporary unavailable"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer ts.Close()
+
+	cli := NewClient()
+	cli.baseURL = ts.URL
+	cli.retryBackoff = 10 * time.Millisecond
+	if err := cli.SendHTML(context.Background(), "tok", "42", "<b>retry</b>"); err != nil {
+		t.Fatalf("expected retry to succeed on 2nd attempt, got %v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("expected 2 attempts, got %d", got)
+	}
+
+	// 4xx must not be retried.
+	var badReqAttempts atomic.Int32
+	ts400 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		badReqAttempts.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte("bad request"))
+	}))
+	defer ts400.Close()
+	cli.baseURL = ts400.URL
+	if err := cli.SendHTML(context.Background(), "tok", "42", "<b>bad</b>"); err == nil {
+		t.Fatal("expected 400 error")
+	}
+	if got := badReqAttempts.Load(); got != 1 {
+		t.Fatalf("expected 1 attempt on 400, got %d", got)
+	}
+
+	// Canceled context during backoff aborts retry immediately.
+	var cancelAttempts atomic.Int32
+	ts503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cancelAttempts.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer ts503.Close()
+	cli.baseURL = ts503.URL
+	cli.retryBackoff = 5 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if err := cli.SendHTML(ctx, "tok", "42", "<b>cancel</b>"); err == nil {
+		t.Fatal("expected error when context cancels during retry backoff")
+	}
+	if got := cancelAttempts.Load(); got != 1 {
+		t.Fatalf("expected 1 attempt when ctx canceled during backoff, got %d", got)
 	}
 }

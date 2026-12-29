@@ -37,7 +37,6 @@ func TestApplyConfigKeyValue(t *testing.T) {
 		{"language", "fr"},
 		{"webhook.format", "xml"},
 		{"pricing.usdToCny", "NaN"},
-		{"colab.lowBalanceCCU", "Inf"},
 		{"dock.maxIdlePerMount", "-1"},
 	} {
 		if err := applyConfigKeyValue(&cfg, tc.key, tc.val); err == nil {
@@ -73,12 +72,6 @@ func TestApplyConfigKeyValue(t *testing.T) {
 	}
 	if len(cfg.Dock.ParentRoots) != 2 || cfg.Dock.ParentRoots[0] != "/c" || cfg.Dock.ParentRoots[1] != "/d" {
 		t.Fatalf("unexpected JSON dock.parentRoots: %+v", cfg.Dock.ParentRoots)
-	}
-	if err := applyConfigKeyValue(&cfg, "colab.monthlyAllowance", "2000"); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Colab.MonthlyAllowance != 2000 {
-		t.Fatalf("expected colab.monthlyAllowance=2000, got %v", cfg.Colab.MonthlyAllowance)
 	}
 	if err := applyConfigKeyValue(&cfg, "telegram.notifyOnError", "false"); err != nil {
 		t.Fatal(err)

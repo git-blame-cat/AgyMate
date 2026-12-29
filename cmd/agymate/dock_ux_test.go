@@ -96,7 +96,7 @@ func TestDockOccamLayeringAndHiddenCommands(t *testing.T) {
 	}
 	coreVisible := []string{
 		"run", "status", "check", "batch", "watch", "peek", "steer", "cancel",
-		"gc", "perf", "chat", "media", "research", "install-shim",
+		"gc", "perf", "chat", "media", "install-shim",
 		"install-shell-mcp", "guardian", "mcp", "shell-mcp", "debug",
 	}
 	for _, name := range coreVisible {

@@ -14,13 +14,37 @@ import (
 	"time"
 )
 
+const defaultRetryBackoff = 300 * time.Millisecond
+
 var defaultNotifyHTTPClient = &http.Client{Timeout: 6 * time.Second}
 
 // Client sends HTML messages through a dedicated Telegram Bot API endpoint.
 type Client struct {
 	httpClient    *http.Client
-	baseURL       string // empty uses https://api.telegram.org
-	allowLoopback bool   // internal test seam for httptest.Server
+	baseURL       string        // empty uses https://api.telegram.org
+	allowLoopback bool          // internal test seam for httptest.Server
+	retryBackoff  time.Duration // optional test override; zero uses defaultRetryBackoff
+}
+
+func (c *Client) retryDelay() time.Duration {
+	if c != nil && c.retryBackoff > 0 {
+		return c.retryBackoff
+	}
+	return defaultRetryBackoff
+}
+
+func waitRetry(ctx context.Context, d time.Duration) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func redactSecretInError(err error, secret string) error {
@@ -75,28 +99,44 @@ func (c *Client) SendHTML(ctx context.Context, botToken, chatID, messageHTML str
 		base = "https://api.telegram.org"
 	}
 	reqURL := fmt.Sprintf("%s/bot%s/sendMessage", base, botToken)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(raw))
-	if err != nil {
-		return redactSecretInError(err, botToken)
-	}
-	req.Header.Set("Content-Type", "application/json")
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(raw))
+		if err != nil {
+			return redactSecretInError(err, botToken)
+		}
+		req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.client().Do(req)
-	if err != nil {
-		return redactSecretInError(err, botToken)
-	}
-	defer resp.Body.Close()
+		resp, err := c.client().Do(req)
+		if err != nil {
+			if attempt == 0 && ctx.Err() == nil {
+				if werr := waitRetry(ctx, c.retryDelay()); werr == nil {
+					continue
+				}
+			}
+			return redactSecretInError(err, botToken)
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return redactSecretInError(fmt.Errorf("Telegram 接口返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))), botToken)
-	}
-	var parsed struct {
-		OK          bool   `json:"ok"`
-		Description string `json:"description"`
-	}
-	if json.Unmarshal(body, &parsed) == nil && !parsed.OK {
-		return redactSecretInError(fmt.Errorf("Telegram 接口错误: %s", parsed.Description), botToken)
+		if resp.StatusCode >= 500 && resp.StatusCode <= 599 {
+			if attempt == 0 && ctx.Err() == nil {
+				if werr := waitRetry(ctx, c.retryDelay()); werr == nil {
+					continue
+				}
+			}
+			return redactSecretInError(fmt.Errorf("Telegram 接口返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))), botToken)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return redactSecretInError(fmt.Errorf("Telegram 接口返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))), botToken)
+		}
+		var parsed struct {
+			OK          bool   `json:"ok"`
+			Description string `json:"description"`
+		}
+		if json.Unmarshal(body, &parsed) == nil && !parsed.OK {
+			return redactSecretInError(fmt.Errorf("Telegram 接口错误: %s", parsed.Description), botToken)
+		}
+		return nil
 	}
 	return nil
 }

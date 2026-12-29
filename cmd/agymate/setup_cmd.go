@@ -396,38 +396,6 @@ func applyConfigKeyValue(cfg *config.Config, key, val string) error {
 		}
 	case "webhook.secret":
 		cfg.Webhook.Secret = val
-	case "colab.enabled":
-		b, err := parseBool(val)
-		if err != nil {
-			return err
-		}
-		cfg.Colab.Enabled = b
-	case "colab.clipath":
-		cfg.Colab.CLIPath = val
-	case "colab.pollintervalsec":
-		n, err := strconv.Atoi(val)
-		if err != nil || n < 15 {
-			return fmt.Errorf("colab.pollIntervalSec 需为 >= 15 的整数")
-		}
-		cfg.Colab.PollIntervalSec = n
-	case "colab.monthlyallowance":
-		f, err := parseFiniteFloat(val, "colab.monthlyAllowance")
-		if err != nil || f <= 0 {
-			return fmt.Errorf("colab.monthlyAllowance 需为正有限数")
-		}
-		cfg.Colab.MonthlyAllowance = f
-	case "colab.warnactiveminutes":
-		n, err := strconv.Atoi(val)
-		if err != nil || n <= 0 {
-			return fmt.Errorf("colab.warnActiveMinutes 需为 > 0 的整数")
-		}
-		cfg.Colab.WarnActiveMinutes = n
-	case "colab.lowbalanceccu":
-		f, err := parseFiniteFloat(val, "colab.lowBalanceCcu")
-		if err != nil || f < 0 {
-			return fmt.Errorf("colab.lowBalanceCcu 需为 >= 0 的有限数字")
-		}
-		cfg.Colab.LowBalanceCCU = f
 	case "dock.enabled":
 		b, err := parseBool(val)
 		if err != nil {

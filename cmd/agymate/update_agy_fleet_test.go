@@ -110,17 +110,4 @@ func TestFleetCommandDispatch(t *testing.T) {
 	if err := root.Execute(); err != nil {
 		t.Fatalf("fleet gc failed: %v", err)
 	}
-
-	// 4. fleet nightshift (recipes) and nightshift run
-	root = buildRootCmd()
-	root.SetArgs([]string{"fleet", "nightshift", "--json"})
-	if err := root.Execute(); err != nil {
-		t.Fatalf("fleet nightshift recipes failed: %v", err)
-	}
-
-	root = buildRootCmd()
-	root.SetArgs([]string{"fleet", "nightshift", "sidebar-gc", "--dry-run", "--json"})
-	if err := root.Execute(); err != nil {
-		t.Fatalf("fleet nightshift run failed: %v", err)
-	}
 }

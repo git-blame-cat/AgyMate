@@ -2,6 +2,10 @@ package hooks
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -34,6 +38,8 @@ type LiveSession struct {
 	lastStepCount     int
 }
 
+const maxConcurrentAlertDispatches = 4
+
 // Tracker maintains live session states from Hooks + RPC + SQLite step inspection
 // and dispatches Telegram/Webhook alerts asynchronously.
 type Tracker struct {
@@ -42,14 +48,18 @@ type Tracker struct {
 	notifier      *notify.Client
 	getCfg        func() config.Config
 	alertDispatch func(cfg config.Config, title, messageHTML string)
+	alertSem      chan struct{}
+	errWriter     io.Writer
 }
 
 // NewTracker constructs a session state tracker.
 func NewTracker(getCfg func() config.Config) *Tracker {
 	return &Tracker{
-		sessions: make(map[string]*LiveSession),
-		notifier: notify.NewClient(),
-		getCfg:   getCfg,
+		sessions:  make(map[string]*LiveSession),
+		notifier:  notify.NewClient(),
+		getCfg:    getCfg,
+		alertSem:  make(chan struct{}, maxConcurrentAlertDispatches),
+		errWriter: os.Stderr,
 	}
 }
 
@@ -60,21 +70,71 @@ func (t *Tracker) SetAlertDispatcher(fn func(cfg config.Config, title, messageHT
 	t.mu.Unlock()
 }
 
+func (t *Tracker) errorWriter() io.Writer {
+	t.mu.Lock()
+	w := t.errWriter
+	t.mu.Unlock()
+	if w != nil {
+		return w
+	}
+	return os.Stderr
+}
+
+func sanitizeAlertError(msg string, cfg config.Config) string {
+	for _, secret := range []string{
+		strings.TrimSpace(cfg.Telegram.BotToken),
+		strings.TrimSpace(cfg.Webhook.Secret),
+	} {
+		if secret == "" {
+			continue
+		}
+		msg = strings.ReplaceAll(msg, secret, "[REDACTED]")
+		if esc := url.PathEscape(secret); esc != secret {
+			msg = strings.ReplaceAll(msg, esc, "[REDACTED]")
+		}
+		if esc := url.QueryEscape(secret); esc != secret {
+			msg = strings.ReplaceAll(msg, esc, "[REDACTED]")
+		}
+	}
+	if rawURL := strings.TrimSpace(cfg.Webhook.URL); rawURL != "" && strings.Contains(msg, rawURL) {
+		if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
+			msg = strings.ReplaceAll(msg, rawURL, fmt.Sprintf("%s://%s/[REDACTED]", u.Scheme, u.Host))
+		} else {
+			msg = strings.ReplaceAll(msg, rawURL, "[REDACTED_URL]")
+		}
+	}
+	return msg
+}
+
 func (t *Tracker) dispatchAlert(cfg config.Config, title, msg string) {
 	if msg == "" {
 		return
 	}
 	t.mu.Lock()
 	fn := t.alertDispatch
+	sem := t.alertSem
+	if sem == nil {
+		sem = make(chan struct{}, maxConcurrentAlertDispatches)
+		t.alertSem = sem
+	}
 	t.mu.Unlock()
 	if fn != nil {
 		fn(cfg, title, msg)
 		return
 	}
+	select {
+	case sem <- struct{}{}:
+	default:
+		fmt.Fprintf(t.errorWriter(), "[agymate/hooks] alert dispatch queue full, dropping %s alert\n", title)
+		return
+	}
 	go func(c config.Config, ttl, m string) {
+		defer func() { <-sem }()
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		_ = t.notifier.Dispatch(ctx, c, ttl, m)
+		if err := t.notifier.Dispatch(ctx, c, ttl, m); err != nil {
+			fmt.Fprintf(t.errorWriter(), "[agymate/hooks] alert dispatch failed (%s): %s\n", ttl, sanitizeAlertError(err.Error(), c))
+		}
 	}(cfg, title, msg)
 }
 

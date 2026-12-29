@@ -91,6 +91,12 @@ func EnsurePluginForProfiles(cfg config.Config, cliBin string) ([]string, error)
 	return installed, errors.Join(errs...)
 }
 
+// ExtractEmbeddedPluginTree extracts an embedded Antigravity plugin FS into dst atomically,
+// rewriting mcp_config.json on Windows to invoke binPath directly.
+func ExtractEmbeddedPluginTree(srcFS fs.FS, dst, binPath string) error {
+	return extractEmbeddedPluginTree(srcFS, dst, binPath)
+}
+
 func extractEmbeddedPluginTree(srcFS fs.FS, dst, binPath string) error {
 	parent := filepath.Dir(dst)
 	if err := os.MkdirAll(parent, 0o755); err != nil {

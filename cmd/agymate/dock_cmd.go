@@ -53,7 +53,6 @@ func cmdDock() *cobra.Command {
 		cmdDockPerf(),
 		cmdDockChat(),
 		cmdDockMedia(),
-		cmdDockResearch(),
 		cmdDockInstallShim(),
 		cmdDockInstallShellMCP(),
 		cmdDockGuardian(),

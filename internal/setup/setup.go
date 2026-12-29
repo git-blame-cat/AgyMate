@@ -867,7 +867,7 @@ func collectPurgeTargets(home, cfgPath, tokPath, statePath string) []string {
 			}
 		}
 	}
-	handleFile(cfgPath, tokPath, config.PricingPath(), config.ColabAccountsPath())
+	handleFile(cfgPath, tokPath, config.PricingPath())
 	handleFile(statePath)
 	return out
 }
@@ -1049,7 +1049,7 @@ func stepInstallAntigravityPlugin(ctx context.Context, home string, cfg config.C
 
 	var installed []string
 	for _, dst := range targets {
-		if err := extractPluginTree(pluginFS, dst, binPath, true); err != nil {
+		if err := doctor.ExtractEmbeddedPluginTree(pluginFS, dst, binPath); err != nil {
 			return StepResult{
 				ID:      "plugin",
 				Title:   "Antigravity 原生插件 & MCP App",
@@ -1226,82 +1226,6 @@ func refreshRunningLanguageServers(ctx context.Context, home string, cfg config.
 		}
 	}
 	return count
-}
-
-func extractPluginTree(srcFS fs.FS, dst, binPath string, isAntigravityPlugin bool) error {
-	parent := filepath.Dir(dst)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.MkdirTemp(parent, ".agymate-plugin-*.tmp")
-	if err != nil {
-		return err
-	}
-	cleanup := func() { _ = os.RemoveAll(tmp) }
-
-	walkErr := fs.WalkDir(srcFS, ".", func(rel string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		target := filepath.Join(tmp, filepath.FromSlash(rel))
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		data, rerr := fs.ReadFile(srcFS, rel)
-		if rerr != nil {
-			return rerr
-		}
-		// On Windows, rewrite mcp_config.json to invoke the native agymate binary directly (no bash required).
-		if isAntigravityPlugin && runtime.GOOS == "windows" && rel == "mcp_config.json" && strings.TrimSpace(binPath) != "" {
-			cfgDoc := map[string]any{
-				"mcpServers": map[string]any{
-					"hub": map[string]any{
-						"command": binPath,
-						"args":    []string{"mcp"},
-					},
-				},
-			}
-			if b, merr := json.MarshalIndent(cfgDoc, "", "  "); merr == nil {
-				data = append(b, '\n')
-			}
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		mode := os.FileMode(0o644)
-		if strings.HasSuffix(rel, ".sh") {
-			mode = 0o755
-		}
-		return os.WriteFile(target, data, mode)
-	})
-	if walkErr != nil {
-		cleanup()
-		return walkErr
-	}
-
-	// Atomic swap with rollback so an interrupted rename never leaves dst missing.
-	var backup string
-	if _, statErr := os.Stat(dst); statErr == nil {
-		backup = fmt.Sprintf("%s.bak-%d", dst, time.Now().UnixNano())
-		if err := os.Rename(dst, backup); err != nil {
-			cleanup()
-			return err
-		}
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		if backup != "" {
-			_ = os.Rename(backup, dst)
-		}
-		cleanup()
-		return err
-	}
-	if backup != "" {
-		_ = os.RemoveAll(backup)
-	}
-	return nil
 }
 
 func collectTargetHomes(home string, cfg config.Config, requireGeminiConfig bool) []string {

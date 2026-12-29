@@ -334,37 +334,6 @@ func printStatusOverview(ov hub.OverviewPayload) {
 				len(versionRestartProfiles), strings.Join(versionRestartProfiles, ", "))
 		}
 	}
-	if ov.Colab.Enabled {
-		fmt.Println()
-		if len(ov.Colab.Accounts) > 0 {
-			fmt.Printf("Colab 云算力池: %.2f CCU ($%.2f) | 消耗: %.2f CCU/小时 | 活跃实例: %d 台 (%d 个账号)\n",
-				ov.Colab.CurrentBalance, ov.Colab.EstimatedValueUSD,
-				ov.Colab.ConsumptionRateHourly, ov.Colab.AssignmentsCount, len(ov.Colab.Accounts))
-			for _, ca := range ov.Colab.Accounts {
-				name := ca.Account
-				if name == "" {
-					name = "<未知账号>"
-				}
-				if ca.OK {
-					fmt.Printf("  - %-28s [%s] %.2f CCU | %.2f/小时 | %d 台\n",
-						name, ca.Source, ca.CurrentBalance, ca.ConsumptionRateHourly, ca.AssignmentsCount)
-				} else {
-					fmt.Printf("  - %-28s [%s] %s (%s)\n",
-						name, ca.Source, cliColabStatus(ca.Status), ca.LastError)
-				}
-			}
-		} else if ov.Colab.OK {
-			hw := strings.Join(ov.Colab.EligibleGPUs, ",")
-			if hw == "" {
-				hw = "-"
-			}
-			fmt.Printf("Colab 云算力: %.2f CCU ($%.2f) | 消耗: %.2f CCU/小时 | 活跃实例: %d 台 | 加速规格: %s\n",
-				ov.Colab.CurrentBalance, ov.Colab.EstimatedValueUSD,
-				ov.Colab.ConsumptionRateHourly, ov.Colab.AssignmentsCount, hw)
-		} else {
-			fmt.Printf("Colab 云算力: %s (%s)\n", cliColabStatus(ov.Colab.Status), ov.Colab.LastError)
-		}
-	}
 }
 
 func cmdQuota() *cobra.Command {
