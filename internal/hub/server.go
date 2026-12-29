@@ -9,14 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/realchendahuang/AgyMate/internal/cdp"
-	"github.com/realchendahuang/AgyMate/internal/colab"
 	"github.com/realchendahuang/AgyMate/internal/config"
 	"github.com/realchendahuang/AgyMate/internal/dock"
 	"github.com/realchendahuang/AgyMate/internal/doctor"
 	"github.com/realchendahuang/AgyMate/internal/hooks"
 	"github.com/realchendahuang/AgyMate/internal/instances"
 	"github.com/realchendahuang/AgyMate/internal/notify"
-	"github.com/realchendahuang/AgyMate/internal/perks"
 	"github.com/realchendahuang/AgyMate/internal/rpc"
 	"github.com/realchendahuang/AgyMate/internal/telemetry"
 	"github.com/realchendahuang/AgyMate/internal/updater"
@@ -91,8 +89,6 @@ type OverviewPayload struct {
 	MonthROI        telemetry.MonthlyROI       `json:"monthRoi"`
 	LiveSessions    []hooks.LiveSession        `json:"liveSessions"`
 	CDPTargets      []cdp.TargetStatus         `json:"cdpTargets"`
-	Colab           colab.Snapshot             `json:"colab"`
-	ColabAccounts   []colab.Snapshot           `json:"colabAccounts,omitempty"`
 	Dock            *dock.Snapshot             `json:"dock,omitempty"`
 	GeminiDockFleet *dock.FleetSnapshot        `json:"geminiDockFleet,omitempty"`
 
@@ -127,8 +123,6 @@ type Server struct {
 	store             *telemetry.Store
 	tracker           *hooks.Tracker
 	cdpWatcher        *cdp.Watcher
-	colabCollector    *colab.Collector
-	colabWB           *colab.Workbench
 	dockMgr           *dock.Manager
 	fleetCollector    *dock.FleetCollector
 	geminiSkillsDir   string
@@ -139,7 +133,6 @@ type Server struct {
 	updaterDiagnoseFn func(context.Context, updater.Options) updater.Status
 	updaterFixPermsFn func(context.Context, updater.Options, bool) (updater.ActionResult, error)
 	updaterApplyFn    func(context.Context, updater.ApplyOptions) (updater.ActionResult, error)
-	perksMgr          *perks.Manager
 	notifier          *notify.Client
 	frontendFS        fs.FS
 	authToken         string
@@ -191,8 +184,6 @@ func NewServer(cfg config.Config, frontendFS fs.FS) *Server {
 		rpcClient:       rpcCli,
 		store:           telemetry.NewStore(rpcCli.ModelLabel),
 		cdpWatcher:      cdp.NewWatcher(),
-		colabCollector:  colab.NewCollector(),
-		perksMgr:        perks.NewManager(),
 		notifier:        notify.NewClient(),
 		frontendFS:      frontendFS,
 		authToken:       authTok,
@@ -205,8 +196,6 @@ func NewServer(cfg config.Config, frontendFS fs.FS) *Server {
 	}
 	s.tracker = hooks.NewTracker(s.Config)
 	s.tracker.SetAlertDispatcher(s.sendAlertAsync)
-	s.colabCollector.SetHiddenChecker(s.state.IsColabHidden)
-	s.colabWB = colab.NewWorkbench(s.colabCollector, "", s.handleColabWorkbenchEvent)
 	dockCfg := dockEngineConfigFromApp(cfg, s.handleDockEvent)
 	s.dockMgr = dock.NewManager(dockCfg)
 	s.dockMgr.Configure(cfg.Dock.Enabled, dockCfg)
@@ -274,9 +263,6 @@ func (s *Server) Start(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				if s.colabWB != nil {
-					s.colabWB.Tunnels().CloseAll()
-				}
 				_ = s.state.SaveIfDirty()
 				return
 			case <-timer.C:
@@ -319,7 +305,7 @@ func (s *Server) spawnBG(fn func()) {
 	}()
 }
 
-func (s *Server) schedulePollAsync(forceColab bool) {
+func (s *Server) schedulePollAsync() {
 	parent := s.backgroundCtx()
 	if parent.Err() != nil {
 		return
@@ -327,7 +313,7 @@ func (s *Server) schedulePollAsync(forceColab bool) {
 	s.spawnBG(func() {
 		pctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		defer cancel()
-		s.PollOnceWithForce(pctx, forceColab)
+		s.PollOnce(pctx)
 	})
 }
 
@@ -345,13 +331,8 @@ func (s *Server) waitBootPoll(ctx context.Context) {
 }
 
 // PollOnce refreshes instance discovery, Connect-RPC snapshots, hook reconciliation,
-// Colab telemetry, low-quota Telegram alerts, and today's SQLite cost summary.
+// low-quota alerts, and today's SQLite cost summary.
 func (s *Server) PollOnce(ctx context.Context) {
-	s.PollOnceWithForce(ctx, false)
-}
-
-// PollOnceWithForce refreshes telemetry and optionally bypasses Colab's PollIntervalSec cache.
-func (s *Server) PollOnceWithForce(ctx context.Context, forceColab bool) {
 	s.pollMu.Lock()
 	defer s.pollMu.Unlock()
 
@@ -384,15 +365,6 @@ func (s *Server) PollOnceWithForce(ctx context.Context, forceColab bool) {
 		}(inst)
 	}
 
-	wg.Add(1)
-	go func(ccfg config.ColabConfig) {
-		defer wg.Done()
-		csnap := s.colabCollector.Probe(ctx, ccfg, forceColab)
-		if s.colabWB != nil {
-			s.colabWB.EvaluateCostGuards(ctx, csnap)
-		}
-	}(cfg.Colab)
-
 	wg.Wait()
 	close(resCh)
 
@@ -406,36 +378,6 @@ func (s *Server) PollOnceWithForce(ctx context.Context, forceColab bool) {
 		inst := &instList[i]
 		snap, hasSnap := snaps[inst.ID]
 		s.reconcileInstanceSnapshot(cfg, inst, snap, hasSnap, now)
-	}
-
-	if cfg.HasAnyNotificationChannel() {
-		for _, al := range s.colabCollector.EvaluateAccountAlerts(cfg.Colab, now) {
-			colabSnap := al.Snapshot
-			if al.BurnMsgNeeded {
-				hwParts := make([]string, 0, len(colabSnap.Sessions))
-				for _, sess := range colabSnap.Sessions {
-					tag := sess.Name
-					if sess.Orphan {
-						tag = "孤儿[?]"
-					}
-					hwParts = append(hwParts, fmt.Sprintf("%s:%s", tag, sess.Accelerator))
-				}
-				msg := notify.FormatColabBurnAlert(
-					colabSnap.Account,
-					colabSnap.AssignmentsCount,
-					colabSnap.OrphanCount,
-					colabSnap.ActiveMinutes,
-					colabSnap.ConsumptionRateHourly,
-					colabSnap.CurrentBalance,
-					strings.Join(hwParts, ", "),
-				)
-				s.sendAlertAsync(cfg, "AgyMate Colab Burn Alert", msg)
-			}
-			if al.LowMsgNeeded && cfg.Telegram.NotifyLowQuota {
-				msg := notify.FormatColabLowBalanceAlert(colabSnap.Account, colabSnap.CurrentBalance, colabSnap.ConsumptionRateHourly)
-				s.sendAlertAsync(cfg, "AgyMate Colab Low Balance", msg)
-			}
-		}
 	}
 
 	todayRep := s.store.QueryTelemetry(instList, "today", cfg.Pricing.Mode, "all", effectiveMonthlySubUSDWithState(cfg, snaps, s.state, now))
@@ -618,21 +560,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/overview", s.handleOverview)
-	mux.HandleFunc("GET /api/colab", s.handleColabGet)
-	mux.HandleFunc("GET /api/colab/workbench", s.handleColabWorkbenchGet)
-	mux.HandleFunc("GET /api/colab/hf/inspect", s.handleColabHFInspect)
-	mux.HandleFunc("POST /api/colab/sessions/start", s.handleColabSessionStart)
-	mux.HandleFunc("POST /api/colab/sessions/{name}/extend", s.handleColabSessionExtend)
-	mux.HandleFunc("POST /api/colab/sessions/{name}/stop", s.handleColabSessionStop)
-	mux.HandleFunc("POST /api/colab/deploy", s.handleColabDeploy)
-	mux.HandleFunc("POST /api/colab/deploy/{id}/stop", s.handleColabDeployStop)
-	mux.HandleFunc("POST /api/colab/tunnels/start", s.handleColabTunnelStart)
-	mux.HandleFunc("POST /api/colab/tunnels/{id}/stop", s.handleColabTunnelStop)
-	mux.HandleFunc("POST /api/colab/notebook/run", s.handleColabNotebookRun)
-	mux.HandleFunc("POST /api/colab/nuke", s.handleColabNuke)
-	mux.HandleFunc("POST /api/colab/accounts/login", s.handleColabAccountLogin)
-	mux.HandleFunc("GET /api/colab/oauth/callback", s.handleColabOAuthCallback)
-	mux.HandleFunc("POST /api/colab/accounts/remove", s.handleColabAccountRemove)
 	mux.HandleFunc("GET /api/dock", s.handleDockGet)
 	mux.HandleFunc("POST /api/dock/batch", s.handleDockBatchStart)
 	mux.HandleFunc("GET /api/dock/batches", s.handleDockBatchList)
@@ -649,8 +576,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/geminidock/guardian/mode", s.handleGeminiDockGuardianMode)
 	mux.HandleFunc("POST /api/geminidock/guardian/approve-all", s.handleGeminiDockGuardianApproveAll)
 	mux.HandleFunc("POST /api/geminidock/gc", s.handleGeminiDockGC)
-	mux.HandleFunc("GET /api/geminidock/nightshift/recipes", s.handleGeminiDockNightshiftRecipes)
-	mux.HandleFunc("POST /api/geminidock/nightshift/run", s.handleGeminiDockNightshiftRun)
 	mux.HandleFunc("POST /api/geminidock/batch", s.handleDockBatchStart)
 	mux.HandleFunc("GET /api/geminidock/batches", s.handleDockBatchList)
 	mux.HandleFunc("GET /api/geminidock/batches/{id}", s.handleDockBatchGet)
@@ -671,12 +596,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/dock/resolve-mount", s.handleDockResolveMount)
 	mux.HandleFunc("POST /api/dock/resume", s.handleDockResume)
 	mux.HandleFunc("POST /api/dock/build-helper", s.handleDockBuildHelper)
-	mux.HandleFunc("GET /api/perks", s.handlePerksGet)
-	mux.HandleFunc("POST /api/perks/probe", s.handlePerksProbe)
-	mux.HandleFunc("POST /api/perks/checkin", s.handlePerksCheckin)
-	mux.HandleFunc("POST /api/perks/apikey", s.handlePerksAPIKey)
-	mux.HandleFunc("POST /api/perks/apikey/verify", s.handlePerksAPIKeyVerify)
-	mux.HandleFunc("POST /api/perks/budget-create", s.handlePerksBudgetCreate)
 	mux.HandleFunc("GET /api/telemetry", s.handleTelemetry)
 	mux.HandleFunc("GET /api/telemetry/heatmap", s.handleTelemetryHeatmap)
 	mux.HandleFunc("GET /api/telemetry/export.csv", s.handleTelemetryCSV)
@@ -735,20 +654,28 @@ func (s *Server) Handler() http.Handler {
 	return s.securityGuard(mux)
 }
 
+const maxSSESubscribers = 64
+
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeJSONError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
 
 	ch := make(chan string, 16)
 	s.sseMu.Lock()
+	if len(s.subs) >= maxSSESubscribers {
+		s.sseMu.Unlock()
+		writeJSONError(w, http.StatusServiceUnavailable, "too many SSE subscribers")
+		return
+	}
 	s.subs[ch] = struct{}{}
 	s.sseMu.Unlock()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
 	defer func() {
 		s.sseMu.Lock()
 		delete(s.subs, ch)

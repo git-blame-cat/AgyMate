@@ -1344,36 +1344,6 @@
       text-align: right;
     }
 
-    /* Recessed Banner (Colab) */
-    .banner-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 9px 12px;
-      border-radius: var(--tone-radius-md);
-      corner-shape: var(--tone-corner-shape);
-      background: var(--tone-bg-subtle);
-      border: 1px solid var(--tone-border);
-      font-size: var(--tone-text-xs);
-      color: var(--tone-ink-secondary);
-    }
-    .banner-row.burning {
-      background: var(--tone-warning-soft);
-      border-color: transparent;
-      color: var(--tone-warning-ink);
-    }
-    .banner-row.burning .c-kicker {
-      color: var(--tone-warning-ink);
-    }
-    .banner-val {
-      font-family: var(--tone-font-sans);
-      font-variant-numeric: tabular-nums;
-      font-weight: 500;
-      color: var(--tone-ink);
-      font-size: var(--tone-text-xs);
-    }
-    .banner-row.burning .banner-val { color: var(--tone-warning-ink); }
 
     /* 12-week Tone Monochrome Ink Activity Heatmap */
     .hm-wrap {
@@ -1730,7 +1700,23 @@
 
   let latestData = null;
   let currentLang = 'zh';
+  const CONV_CACHE_MAX = 20;
   let convCache = new Map(); // cascadeId -> { detail, context, fetchedAt }
+  function convCacheGet(key) {
+    if (!convCache.has(key)) return undefined;
+    const val = convCache.get(key);
+    convCache.delete(key);
+    convCache.set(key, val);
+    return val;
+  }
+  function convCacheSet(key, val) {
+    if (convCache.has(key)) convCache.delete(key);
+    convCache.set(key, val);
+    while (convCache.size > CONV_CACHE_MAX) {
+      const oldest = convCache.keys().next().value;
+      convCache.delete(oldest);
+    }
+  }
   let convFetchCtrl = null;
   let convFetchSeq = 0;
   let composerCidCache = new WeakMap(); // footerEl -> { cid, urlCid, checkedAt }
@@ -2095,7 +2081,7 @@
   function maybeFetchConversation(cascadeId, force) {
     const hubURL = resolveHubBaseURL();
     if (typeof fetch !== 'function' || !hubURL || !cascadeId || cascadeId === '__draft__') return;
-    const cached = convCache.get(cascadeId);
+    const cached = convCacheGet(cascadeId);
     if (!force && cached && Date.now() - cached.fetchedAt < 3500) return;
 
     if (convFetchCtrl) {
@@ -2123,7 +2109,7 @@
       .then((r) => (r.ok ? r.json() : null))
       .then((payload) => {
         if (seq !== convFetchSeq || !payload || !payload.ok) return;
-        convCache.set(cascadeId, {
+        convCacheSet(cascadeId, {
           fetchedAt: Date.now(),
           context: payload.context || null,
           detail: payload.detail || null,
@@ -2617,14 +2603,6 @@
       `;
     }
 
-    if (data.colabLabel) {
-      out += `
-        <div class="banner-row${data.colabBurning ? ' burning' : ''}">
-          <span class="c-kicker">Colab</span>
-          <span class="banner-val">${esc(data.colabLabel)}</span>
-        </div>
-      `;
-    }
     return out;
   }
 
@@ -2702,7 +2680,7 @@
 
     const cid = popoverCascadeId || data.activeCascadeId || '';
     const activeCtx = (cid && data.cascadeContexts?.[cid]) || null;
-    const liveResp = cid ? convCache.get(cid) : null;
+    const liveResp = cid ? convCacheGet(cid) : null;
 
     let bodyHTML = '';
     if (activeTab === 'context') bodyHTML = renderContextTab(data, activeCtx, liveResp);
@@ -2832,7 +2810,7 @@
         tag: shortPlan(latestData.planName) || zhStateText(latestData.state, latestData.stateLabel),
         hero: zhStateText(latestData.state, latestData.stateLabel),
         cls: '',
-        sub: latestData.colabLabel ? `Colab · ${latestData.colabLabel}` : '',
+        sub: '',
       }));
       bindUnit('u-quota', 'quota', () => {
         const q = pickCapsuleQuota(latestData);

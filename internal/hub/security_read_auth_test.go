@@ -23,7 +23,6 @@ func TestSecurityReadAuthAndCORSDefaultDeny(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
 	cfg.CDP.Enabled = false
-	cfg.Colab.Enabled = false
 
 	// Seed a minimal conversation summary DB so /api/conversation/export returns 200 when authenticated.
 	gdir := t.TempDir()
@@ -77,8 +76,6 @@ func TestSecurityReadAuthAndCORSDefaultDeny(t *testing.T) {
 		"/api/dock",
 		"/api/config",
 		"/api/doctor",
-		"/api/perks",
-		"/api/colab",
 		"/api/overview",
 	}
 
@@ -200,7 +197,6 @@ func TestSecurityReadAuthAndCORSDefaultDeny(t *testing.T) {
 		telemetry.InstAggregate{},
 		nil,
 		nil,
-		srv.colabCollector.Last(),
 		cfg,
 		time.Now(),
 	)

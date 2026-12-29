@@ -153,7 +153,6 @@ func (s *Server) BuildOverview() OverviewPayload {
 	}
 
 	accounts := buildAccountViews(views, instToday, s.state, now)
-	colabSnap := s.colabCollector.Last()
 	var dockSnapPtr *dock.Snapshot
 	if s.dockMgr != nil {
 		ds := slimOverviewDockSnapshot(s.dockMgr.Snapshot(s.backgroundCtx(), false))
@@ -194,8 +193,6 @@ func (s *Server) BuildOverview() OverviewPayload {
 		MonthROI:        todayRep.MonthROI,
 		LiveSessions:    liveSessions,
 		CDPTargets:      cdpTargets,
-		Colab:           colabSnap,
-		ColabAccounts:   colabSnap.Accounts,
 		Dock:            dockSnapPtr,
 		GeminiDockFleet: fleetSnapPtr,
 
@@ -283,7 +280,7 @@ func slimOverviewFleetSnapshot(fs dock.FleetSnapshot) dock.FleetSnapshot {
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("refresh") == "1" {
-		s.PollOnceWithForce(r.Context(), true)
+		s.PollOnce(r.Context())
 	} else {
 		s.waitBootPoll(r.Context())
 	}

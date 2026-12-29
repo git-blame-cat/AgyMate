@@ -745,22 +745,6 @@ function renderOverviewTab(isInline) {
         .join("")}</div>`
     : renderEmpty("暂无账号");
 
-  let colabHTML = "";
-  const colab = ov.colab;
-  if (colab && colab.enabled) {
-    const cBadge =
-      colab.assignmentsCount > 0
-        ? renderToneBadge(`运行 ${colab.assignmentsCount}`, "warning", { iconic: true, icon: "warn" })
-        : renderToneBadge("空闲", "success", { iconic: true, icon: "check" });
-    colabHTML = `
-      <div class="tone-alert mcp-summary-bar" data-tone="neutral">
-        <span class="mcp-summary-main">
-          <span class="tone-alert-icon" aria-hidden="true">${SVG_ICONS.cpu}</span>
-          <span class="mcp-summary-text tone-tabular"><span class="mcp-strong">Colab</span> · <span class="mcp-strong">${Number(colab.currentBalance || 0).toFixed(1)} CCU</span> · ${Number(colab.consumptionRateHourly || 0).toFixed(2)}/h</span>
-        </span>
-        ${cBadge}
-      </div>`;
-  }
 
   // Quiet 1-line Recommended Account strip when >=2 accounts exist
   let recHTML = "";
@@ -797,7 +781,7 @@ function renderOverviewTab(isInline) {
     }
   }
 
-  return `<div class="mcp-stack">${kpisHTML}${recHTML}${acctCards}${colabHTML}</div>`;
+  return `<div class="mcp-stack">${kpisHTML}${recHTML}${acctCards}</div>`;
 }
 
 function renderTelemetryTab() {

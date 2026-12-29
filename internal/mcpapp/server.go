@@ -1,7 +1,6 @@
 package mcpapp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	"github.com/realchendahuang/AgyMate/internal/dock"
 	"github.com/realchendahuang/AgyMate/internal/doctor"
 	"github.com/realchendahuang/AgyMate/internal/hub"
+	"github.com/realchendahuang/AgyMate/internal/hubclient"
 	"github.com/realchendahuang/AgyMate/internal/instances"
 	"github.com/realchendahuang/AgyMate/internal/mcpproto"
 	"github.com/realchendahuang/AgyMate/internal/rpc"
@@ -31,25 +31,35 @@ const defaultProtocolVersion = "2025-06-18"
 type Server struct {
 	cfgMu     sync.RWMutex
 	cfg       config.Config
-	client    *http.Client
+	hubClient *hubclient.Client
 	store     *telemetry.Store
 	rpcClient *rpc.Client
+}
+
+func hubURLFromAddr(listenAddr string) string {
+	addr := strings.TrimSpace(listenAddr)
+	if addr == "" {
+		addr = hubclient.DefaultListenAddr
+	}
+	if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr
+	}
+	return hubclient.NormalizeBaseURL(addr)
+}
+
+func newHubClient(listenAddr string) *hubclient.Client {
+	return hubclient.NewWithOptions(hubclient.Options{
+		BaseURL: hubURLFromAddr(listenAddr),
+		Timeout: 2500 * time.Millisecond,
+	})
 }
 
 // NewServer constructs an AgyMate MCP server using cfg.
 func NewServer(cfg config.Config) *Server {
 	rpcCli := rpc.NewClient()
 	return &Server{
-		cfg: cfg,
-		client: &http.Client{
-			Timeout: 2500 * time.Millisecond,
-			Transport: &http.Transport{
-				Proxy:               nil, // loopback Hub requests must never traverse system HTTP_PROXY
-				MaxIdleConns:        8,
-				MaxIdleConnsPerHost: 8,
-				IdleConnTimeout:     30 * time.Second,
-			},
-		},
+		cfg:       cfg,
+		hubClient: newHubClient(cfg.ListenAddr),
 		store:     telemetry.NewStore(rpcCli.ModelLabel),
 		rpcClient: rpcCli,
 	}
@@ -64,6 +74,7 @@ func (s *Server) configCopy() config.Config {
 func (s *Server) setConfig(cfg config.Config) {
 	s.cfgMu.Lock()
 	s.cfg = cfg
+	s.hubClient = newHubClient(cfg.ListenAddr)
 	s.cfgMu.Unlock()
 }
 
@@ -200,7 +211,7 @@ func toolDefinitions() []map[string]any {
 					"tab": map[string]any{
 						"type":        "string",
 						"enum":        []string{"overview", "telemetry", "sessions", "profiles", "doctor"},
-						"description": "可选默认展示页签（overview / telemetry / sessions / profiles / doctor）；Dock / Colab / Perks 请在桌面端 Web 控制台查看",
+						"description": "可选默认展示页签（overview / telemetry / sessions / profiles / doctor）；Dock 请在桌面端 Web 控制台查看",
 					},
 				},
 			},
@@ -219,7 +230,7 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "get_status",
 			"title":       "AgyMate 状态总览",
-			"description": "获取全部 Antigravity 账号与实例的实时配额余量、重置倒计时、上下文水位、今日等值账单与 Colab 算力概览（在对话中渲染内联卡片）。",
+			"description": "获取全部 Antigravity 账号与实例的实时配额余量、重置倒计时、上下文水位与今日等值账单（在对话中渲染内联卡片）。",
 			"inputSchema": map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -813,60 +824,29 @@ func guardProfileLifecycle(id string) error {
 }
 
 func (s *Server) hubURL() string {
-	addr := strings.TrimSpace(s.configCopy().ListenAddr)
-	if addr == "" {
-		addr = "127.0.0.1:3778"
-	}
-	if strings.HasPrefix(addr, ":") {
-		addr = "127.0.0.1" + addr
-	}
-	return "http://" + addr
+	return hubURLFromAddr(s.configCopy().ListenAddr)
 }
 
 func (s *Server) hubDo(ctx context.Context, method, path string, body any, dst any) (int, error) {
-	var bodyReader io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return 0, err
-		}
-		bodyReader = bytes.NewReader(b)
+	s.cfgMu.RLock()
+	cli := s.hubClient
+	s.cfgMu.RUnlock()
+	if cli == nil {
+		cli = newHubClient(s.configCopy().ListenAddr)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, s.hubURL()+path, bodyReader)
-	if err != nil {
+	if err := cli.DoJSON(ctx, method, path, body, dst); err != nil {
+		if se, ok := hubclient.IsStatusError(err); ok {
+			var errObj struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal([]byte(se.Body), &errObj) == nil && errObj.Error != "" {
+				return se.StatusCode, errors.New(errObj.Error)
+			}
+			return se.StatusCode, fmt.Errorf("HTTP %d: %s", se.StatusCode, strings.TrimSpace(se.Body))
+		}
 		return 0, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if tok := config.LoadHubToken(); tok != "" {
-		req.Header.Set("X-AgyMate-Token", tok)
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-	if err != nil {
-		return resp.StatusCode, err
-	}
-	if resp.StatusCode >= 400 {
-		var errObj struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(raw, &errObj) == nil && errObj.Error != "" {
-			return resp.StatusCode, errors.New(errObj.Error)
-		}
-		return resp.StatusCode, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	if dst != nil {
-		if err := json.Unmarshal(raw, dst); err != nil {
-			return resp.StatusCode, err
-		}
-	}
-	return resp.StatusCode, nil
+	return http.StatusOK, nil
 }
 
 func (s *Server) fetchOverview(ctx context.Context) (hub.OverviewPayload, bool) {
@@ -1244,10 +1224,6 @@ func formatOverviewText(ov hub.OverviewPayload, online bool) string {
 		}
 		fmt.Fprintf(&b, "- %s [%s] | %s | 配额: %s | 上下文: %s | 今日: %s\n",
 			acct.DisplayName, strings.Join(slots, "+"), acct.PlanName, quotaTxt, ctxTxt, formatMoneyStr(acct.TodayUSD, ov.Pricing))
-	}
-	if ov.Colab.Enabled {
-		fmt.Fprintf(&b, "Colab 云算力池: %.2f CCU | 速率 %.2f CCU/小时 | 活跃 %d 台\n",
-			ov.Colab.CurrentBalance, ov.Colab.ConsumptionRateHourly, ov.Colab.AssignmentsCount)
 	}
 	if ov.GeminiDockFleet != nil && ov.GeminiDockFleet.Available {
 		fl := ov.GeminiDockFleet

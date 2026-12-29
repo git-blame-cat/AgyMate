@@ -78,7 +78,7 @@ func requiresReadAuth(path string) bool {
 		return false
 	}
 	switch path {
-	case "/api/health", "/api/events", "/api/colab/oauth/callback":
+	case "/api/health", "/api/events":
 		return false
 	default:
 		return true
@@ -96,8 +96,7 @@ func (s *Server) securityGuard(next http.Handler) http.Handler {
 			return
 		}
 		origin := r.Header.Get("Origin")
-		isOAuthCallback := r.Method == http.MethodGet && r.URL.Path == "/api/colab/oauth/callback"
-		if origin != "" && !isOAuthCallback {
+		if origin != "" {
 			if !isLoopbackOrigin(origin) {
 				writeJSONError(w, http.StatusForbidden, "forbidden origin")
 				return

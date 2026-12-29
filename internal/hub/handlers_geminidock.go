@@ -1,4 +1,4 @@
-// Package hub: GeminiDock CLI control plane, Guardian/GC/Nightshift handlers,
+// Package hub: GeminiDock CLI control plane, Guardian/GC handlers,
 // read-only conversation ledger, and local Skills visibility scanner.
 package hub
 
@@ -48,11 +48,6 @@ type LocalSkillItem struct {
 }
 
 func (s *Server) getFleetCollector() *dock.FleetCollector {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.fleetCollector == nil {
-		s.fleetCollector = dock.NewFleetCollector("")
-	}
 	return s.fleetCollector
 }
 
@@ -66,9 +61,6 @@ func (s *Server) handleGeminiDockGuardianGet(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleGeminiDockGuardianInstall(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMutationAuth(w, r) {
-		return
-	}
 	var req struct {
 		DryRun bool `json:"dryRun"`
 	}
@@ -90,9 +82,6 @@ func (s *Server) handleGeminiDockGuardianInstall(w http.ResponseWriter, r *http.
 }
 
 func (s *Server) handleGeminiDockGuardianUninstall(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMutationAuth(w, r) {
-		return
-	}
 	var req struct {
 		DryRun bool `json:"dryRun"`
 	}
@@ -114,9 +103,6 @@ func (s *Server) handleGeminiDockGuardianUninstall(w http.ResponseWriter, r *htt
 }
 
 func (s *Server) handleGeminiDockGuardianMode(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMutationAuth(w, r) {
-		return
-	}
 	var req struct {
 		Mode string `json:"mode"`
 	}
@@ -139,9 +125,6 @@ func (s *Server) handleGeminiDockGuardianMode(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleGeminiDockGuardianApproveAll(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMutationAuth(w, r) {
-		return
-	}
 	var req struct {
 		DryRun bool `json:"dryRun"`
 	}
@@ -159,9 +142,6 @@ func (s *Server) handleGeminiDockGuardianApproveAll(w http.ResponseWriter, r *ht
 }
 
 func (s *Server) handleGeminiDockGC(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMutationAuth(w, r) {
-		return
-	}
 	var req struct {
 		MaxAgeHours *int `json:"maxAgeHours"`
 		Keep        *int `json:"keep"`
@@ -193,47 +173,7 @@ func (s *Server) handleGeminiDockGC(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
 }
 
-func (s *Server) handleGeminiDockNightshiftRecipes(w http.ResponseWriter, r *http.Request) {
-	recipes := map[string]any{}
-	for _, r := range dock.NightshiftRecipes {
-		recipes[r.Name] = r
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"recipes": recipes,
-	})
-}
-
-func (s *Server) handleGeminiDockNightshiftRun(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMutationAuth(w, r) {
-		return
-	}
-	var req struct {
-		Recipe string `json:"recipe"`
-		DryRun bool   `json:"dryRun"`
-	}
-	if err := decodeOptionalJSON(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
-		return
-	}
-	recipe := strings.TrimSpace(req.Recipe)
-	if err := dock.ValidateRecipe(recipe); err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	res, err := s.dockMgr.RunNightshift(r.Context(), dock.NightshiftOptions{Recipe: recipe, DryRun: req.DryRun})
-	s.broadcast("dock")
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error(), "result": res})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
-}
-
 func (s *Server) handleGeminiDockTaskCancel(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMutationAuth(w, r) {
-		return
-	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if err := dock.ValidateTaskID(id); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -258,9 +198,6 @@ func (s *Server) handleGeminiDockTaskCancel(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleGeminiDockTaskSteer(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMutationAuth(w, r) {
-		return
-	}
 	id := strings.TrimSpace(r.PathValue("id"))
 	if err := dock.ValidateTaskID(id); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())

@@ -20,7 +20,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/realchendahuang/AgyMate/internal/colab"
 	"github.com/realchendahuang/AgyMate/internal/config"
 	"github.com/realchendahuang/AgyMate/internal/hooks"
 	"github.com/realchendahuang/AgyMate/internal/instances"
@@ -32,7 +31,6 @@ func isolateHubTestEnv(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("AGYMATE_STATE", filepath.Join(dir, "state.json"))
-	t.Setenv("AGYMATE_COLAB_ACCOUNTS", filepath.Join(dir, "colab_accounts.json"))
 	t.Setenv("AGYMATE_CONFIG", filepath.Join(dir, "config.json"))
 	t.Setenv("AGYMATE_HUB_TOKEN", filepath.Join(dir, "hub.token"))
 }
@@ -59,7 +57,6 @@ func TestHubProtectedMainAndIDELifecycleRoutes(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
-	cfg.Colab.Enabled = false
 	fsys := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<html>AgyMate</html>")},
 	}
@@ -117,120 +114,10 @@ func TestHubProtectedMainAndIDELifecycleRoutes(t *testing.T) {
 	}
 }
 
-func TestHubColabRoutes(t *testing.T) {
-	isolateHubTestEnv(t)
-	tmp := t.TempDir()
-	stateFile := filepath.Join(tmp, "colab-state")
-	if err := os.WriteFile(stateFile, []byte("burning"), 0o644); err != nil {
-		t.Fatalf("write state: %v", err)
-	}
-	mockCLI := filepath.Join(tmp, "colab-safe")
-	script := `#!/bin/sh
-STATE_FILE="` + stateFile + `"
-MODE=$(cat "$STATE_FILE" 2>/dev/null || echo "idle")
-CMD="$1"
-if [ "$CMD" = "doctor" ]; then
-  if [ "$MODE" = "burning" ]; then
-    echo '{"ok":true,"status":"authenticated","account":"dev@example.com","currentBalance":2512.08,"consumptionRateHourly":1.71,"assignmentsCount":1,"eligibleGpus":["H100","G4","A100","L4","T4"],"eligibleTpus":["V6E1"],"sessions":[{"name":"?","orphan":true,"endpoint":"m-s-xyz","accelerator":"T4","variant":"GPU","shape":"STANDARD"}],"checkedAt":1794638000}'
-    exit 0
-  fi
-  echo '{"ok":true,"status":"authenticated","account":"dev@example.com","currentBalance":2511.90,"consumptionRateHourly":0.0,"assignmentsCount":0,"eligibleGpus":["H100","G4","A100","L4","T4"],"eligibleTpus":["V6E1"],"sessions":[],"checkedAt":1794638020}'
-  exit 0
-fi
-if [ "$CMD" = "nuke" ]; then
-  echo "idle" > "$STATE_FILE"
-  echo '{"ok":true,"terminatedCount":1,"terminated":[{"name":"?","orphan":true,"endpoint":"m-s-xyz","accelerator":"T4","variant":"GPU","shape":"STANDARD"}],"remainingCount":0,"failedCount":0,"currentBalance":2511.90,"consumptionRateHourly":0.0,"checkedAt":1794638020}'
-  exit 0
-fi
-exit 2
-`
-	if err := os.WriteFile(mockCLI, []byte(script), 0o755); err != nil {
-		t.Fatalf("write mock cli: %v", err)
-	}
-
-	cfg := config.DefaultConfig()
-	cfg.Paths.ProfilesDir = t.TempDir()
-	cfg.Colab.Enabled = true
-	cfg.Colab.CLIPath = mockCLI
-	cfg.Colab.PollIntervalSec = 60
-
-	srv := NewServer(cfg, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>AgyMate</html>")}})
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-
-	// GET /api/colab?refresh=1 returns live mock Colab status
-	resp, err := authedRequest(http.MethodGet, ts.URL+"/api/colab?refresh=1", nil, srv.AuthToken())
-	if err != nil {
-		t.Fatalf("GET /api/colab failed: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on GET /api/colab, got %d", resp.StatusCode)
-	}
-	var snap struct {
-		OK               bool    `json:"ok"`
-		Account          string  `json:"account"`
-		AssignmentsCount int     `json:"assignmentsCount"`
-		OrphanCount      int     `json:"orphanCount"`
-		CurrentBalance   float64 `json:"currentBalance"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
-		t.Fatalf("decode colab snap: %v", err)
-	}
-	if !snap.OK || snap.Account != "dev@example.com" || snap.AssignmentsCount != 1 || snap.OrphanCount != 1 {
-		t.Fatalf("unexpected colab snapshot: %+v", snap)
-	}
-
-	// GET /api/overview requires the local token and reflects default 0 (auto) baseline.
-	ovResp, err := authedRequest(http.MethodGet, ts.URL+"/api/overview", nil, srv.AuthToken())
-	if err != nil {
-		t.Fatalf("GET /api/overview failed: %v", err)
-	}
-	defer ovResp.Body.Close()
-	var ov OverviewPayload
-	if err := json.NewDecoder(ovResp.Body).Decode(&ov); err != nil {
-		t.Fatalf("decode overview: %v", err)
-	}
-	if ov.Pricing.UltraMonthlyUSD != 0 {
-		t.Fatalf("expected UltraMonthlyUSD=0 (auto), got %.1f", ov.Pricing.UltraMonthlyUSD)
-	}
-	if !ov.Colab.OK || ov.Colab.AssignmentsCount != 1 {
-		t.Fatalf("expected overview colab assignments=1, got %+v", ov.Colab)
-	}
-
-	// POST /api/colab/nuke clears active session and updates overview snapshot
-	nukeResp, err := authedRequest(http.MethodPost, ts.URL+"/api/colab/nuke", []byte("{}"), srv.AuthToken())
-	if err != nil {
-		t.Fatalf("POST /api/colab/nuke failed: %v", err)
-	}
-	defer nukeResp.Body.Close()
-	if nukeResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on POST /api/colab/nuke, got %d", nukeResp.StatusCode)
-	}
-	var nukeOut struct {
-		OK   bool `json:"ok"`
-		Nuke struct {
-			TerminatedCount int `json:"terminatedCount"`
-			RemainingCount  int `json:"remainingCount"`
-		} `json:"nuke"`
-		Colab struct {
-			AssignmentsCount int     `json:"assignmentsCount"`
-			CurrentBalance   float64 `json:"currentBalance"`
-		} `json:"colab"`
-	}
-	if err := json.NewDecoder(nukeResp.Body).Decode(&nukeOut); err != nil {
-		t.Fatalf("decode nuke out: %v", err)
-	}
-	if !nukeOut.OK || nukeOut.Nuke.TerminatedCount != 1 || nukeOut.Nuke.RemainingCount != 0 || nukeOut.Colab.AssignmentsCount != 0 {
-		t.Fatalf("unexpected nuke response: %+v", nukeOut)
-	}
-}
-
 func TestHubFrontendRootNoRedirect(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
-	cfg.Colab.Enabled = false
 	fsys := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<!DOCTYPE html><html>AgyMate</html>")},
 		"app.js":     &fstest.MapFile{Data: []byte("console.log(1);")},
@@ -301,7 +188,6 @@ func TestHubSandboxedIframeCORSAndPreflight(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
-	cfg.Colab.Enabled = false
 	fsys := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<!DOCTYPE html><html>AgyMate</html>")},
 	}
@@ -390,7 +276,6 @@ func TestHubProfileCreateAndDeleteRoutes(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
-	cfg.Colab.Enabled = false
 	fsys := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<html>AgyMate</html>")},
 	}
@@ -440,7 +325,6 @@ func TestOverviewKeepsSandboxIdentityOnAccountMismatch(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
-	cfg.Colab.Enabled = false
 	srv := NewServer(cfg, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>AgyMate</html>")}})
 
 	srv.mu.Lock()
@@ -508,7 +392,6 @@ func TestReconcileAndHUDDoNotPoisonCacheOrQuotaOnMismatch(t *testing.T) {
 
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
-	cfg.Colab.Enabled = false
 	srv := NewServer(cfg, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>AgyMate</html>")}})
 
 	now := time.Now()
@@ -565,7 +448,7 @@ func TestReconcileAndHUDDoNotPoisonCacheOrQuotaOnMismatch(t *testing.T) {
 	srv.snapshots = map[string]rpc.InstanceSnapshot{"box1": leakedSnap}
 	srv.mu.Unlock()
 
-	hd := srv.buildHUDData(boxInst, leakedSnap, telemetry.InstAggregate{}, nil, nil, colab.Snapshot{}, cfg, now)
+	hd := srv.buildHUDData(boxInst, leakedSnap, telemetry.InstAggregate{}, nil, nil, cfg, now)
 	if hd.Account != "sandbox1@gmail.com" {
 		t.Fatalf("expected HUD account sandbox1@gmail.com, got %q", hd.Account)
 	}
@@ -612,7 +495,6 @@ func TestDoctorInstancesMergesLiveAccountMismatch(t *testing.T) {
 	cfg := config.DefaultConfig()
 	profDir := t.TempDir()
 	cfg.Paths.ProfilesDir = profDir
-	cfg.Colab.Enabled = false
 
 	// Create a real profile dir on disk with a sandbox token and a running fake PID (self).
 	boxDir := filepath.Join(profDir, "box1")
@@ -737,44 +619,12 @@ func TestEffectiveMonthlySubUSD(t *testing.T) {
 	}
 }
 
-func TestHubAccountGroupingOfflineQuotaAndColabOAuthRoutes(t *testing.T) {
+func TestHubAccountGroupingAndOfflineQuota(t *testing.T) {
 	isolateHubTestEnv(t)
-
-	var oauthMock *httptest.Server
-	oauthMock = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/token":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"access_token":  "hub-at-1",
-				"refresh_token": "hub-rt-1",
-				"expires_in":    3600,
-			})
-		case "/userinfo":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]string{"email": "colab2@gmail.com"})
-		case "/tun/m/ccu-info":
-			_, _ = w.Write([]byte(")]}'\n" + `{"currentBalance":750.0,"consumptionRateHourly":0,"assignmentsCount":0,"eligibleGpus":["L4"],"eligibleTpus":[]}`))
-		case "/tun/m/assignments":
-			_, _ = w.Write([]byte(")]}'\n" + `{"assignments":[]}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer oauthMock.Close()
 
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
-	cfg.Colab.Enabled = false
-	cfg.Colab.CLIPath = filepath.Join(t.TempDir(), "nonexistent-cli")
 	srv := NewServer(cfg, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>AgyMate</html>")}})
-	srv.colabCollector.SetEndpoints(
-		oauthMock.URL+"/auth",
-		oauthMock.URL+"/token",
-		oauthMock.URL+"/userinfo",
-		oauthMock.URL,
-		oauthMock.Client(),
-	)
 
 	// Seed PersistentState with cached offline quota for dev@gmail.com shared across main & ide.
 	srv.state.RecordAccountSnapshot("main", config.CachedAccountState{
@@ -828,72 +678,6 @@ func TestHubAccountGroupingOfflineQuotaAndColabOAuthRoutes(t *testing.T) {
 	// Offline cached plan must also contribute to effectiveMonthlySubUSDWithState.
 	if sub := srv.effectiveMonthlySubUSD(cfg); sub != 200 {
 		t.Fatalf("expected offline cached Ultra baseline 200, got %v", sub)
-	}
-
-	// Verify Colab OAuth login -> callback (including cross-origin browser redirect) -> probe -> remove.
-	loginResp, err := authedRequest(http.MethodPost, ts.URL+"/api/colab/accounts/login", []byte(`{"loginHint":"colab2@gmail.com","openBrowser":false}`), srv.AuthToken())
-	if err != nil {
-		t.Fatalf("POST /api/colab/accounts/login: %v", err)
-	}
-	var loginOut struct {
-		OK      bool   `json:"ok"`
-		AuthURL string `json:"authUrl"`
-		State   string `json:"state"`
-	}
-	if err := json.NewDecoder(loginResp.Body).Decode(&loginOut); err != nil {
-		loginResp.Body.Close()
-		t.Fatalf("decode loginOut: %v", err)
-	}
-	loginResp.Body.Close()
-	if !loginOut.OK || !strings.Contains(loginOut.AuthURL, "code_challenge_method=S256") || loginOut.State == "" {
-		t.Fatalf("unexpected login response: %+v", loginOut)
-	}
-
-	cbReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/colab/oauth/callback?code=ok-code&state="+loginOut.State, nil)
-	cbReq.Header.Set("Origin", "https://accounts.google.com")
-	cbResp, err := http.DefaultClient.Do(cbReq)
-	if err != nil {
-		t.Fatalf("GET oauth callback: %v", err)
-	}
-	cbBody, _ := io.ReadAll(cbResp.Body)
-	cbResp.Body.Close()
-	if cbResp.StatusCode != http.StatusOK || !strings.Contains(string(cbBody), "colab2@gmail.com") {
-		t.Fatalf("expected 200 HTML callback confirmation for colab2@gmail.com, got %d: %s", cbResp.StatusCode, string(cbBody))
-	}
-
-	colabResp, err := authedRequest(http.MethodGet, ts.URL+"/api/colab?refresh=1", nil, srv.AuthToken())
-	if err != nil {
-		t.Fatalf("GET /api/colab?refresh=1: %v", err)
-	}
-	var colabOut struct {
-		OK             bool    `json:"ok"`
-		CurrentBalance float64 `json:"currentBalance"`
-		Accounts       []struct {
-			Account string  `json:"account"`
-			Balance float64 `json:"currentBalance"`
-		} `json:"accounts"`
-	}
-	_ = json.NewDecoder(colabResp.Body).Decode(&colabOut)
-	colabResp.Body.Close()
-	if !colabOut.OK || len(colabOut.Accounts) != 1 || colabOut.Accounts[0].Account != "colab2@gmail.com" || colabOut.Accounts[0].Balance != 750.0 {
-		t.Fatalf("expected colab2@gmail.com (750.0 CCU) in colab snapshot, got %+v", colabOut)
-	}
-
-	rmResp, err := authedRequest(http.MethodPost, ts.URL+"/api/colab/accounts/remove", []byte(`{"email":"colab2@gmail.com"}`), srv.AuthToken())
-	if err != nil {
-		t.Fatalf("POST /api/colab/accounts/remove: %v", err)
-	}
-	var rmOut struct {
-		OK      bool `json:"ok"`
-		Removed bool `json:"removed"`
-	}
-	_ = json.NewDecoder(rmResp.Body).Decode(&rmOut)
-	rmResp.Body.Close()
-	if !rmOut.OK || !rmOut.Removed {
-		t.Fatalf("expected removed=true from accounts/remove, got %+v", rmOut)
-	}
-	if !srv.state.IsColabHidden("colab2@gmail.com") {
-		t.Fatalf("expected colab2@gmail.com marked hidden in state after remove")
 	}
 }
 
@@ -984,16 +768,7 @@ func TestBuildHUDDataChineseLocalizationAndModelSelection(t *testing.T) {
 			State:          "waiting_approval",
 		},
 	}
-	colabSnap := colab.Snapshot{
-		Enabled:               true,
-		OK:                    true,
-		Account:               "dev@example.com",
-		AssignmentsCount:      1,
-		ConsumptionRateHourly: 1.71,
-		CurrentBalance:        1850,
-	}
-
-	hd := srv.buildHUDData(inst, snap, today, map[string]telemetry.InstAggregate{"main": today}, live, colabSnap, cfg, now)
+	hd := srv.buildHUDData(inst, snap, today, map[string]telemetry.InstAggregate{"main": today}, live, cfg, now)
 	if hd.Position != "top-right" {
 		t.Fatalf("expected Position=top-right, got %q", hd.Position)
 	}
@@ -1023,7 +798,7 @@ func TestBuildHUDDataChineseLocalizationAndModelSelection(t *testing.T) {
 	}
 
 	// Empty buckets must yield QuotaPct = -1 instead of false 0%
-	emptyHD := srv.buildHUDData(instances.Instance{ID: "p9", Running: true}, rpc.InstanceSnapshot{}, telemetry.InstAggregate{}, nil, nil, colab.Snapshot{}, cfg, now)
+	emptyHD := srv.buildHUDData(instances.Instance{ID: "p9", Running: true}, rpc.InstanceSnapshot{}, telemetry.InstAggregate{}, nil, nil, cfg, now)
 	if emptyHD.QuotaPct != -1 {
 		t.Fatalf("expected QuotaPct=-1 when no buckets exist, got %v", emptyHD.QuotaPct)
 	}
@@ -1044,7 +819,6 @@ func TestConversationHeatmapAndQuotaHistoryRoutes(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
 	cfg.CDP.Enabled = false
-	cfg.Colab.Enabled = false
 	srv := NewServer(cfg, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>AgyMate</html>")}})
 	srv.instList = []instances.Instance{{ID: "test-empty", Kind: instances.KindProfile, GeminiDirs: []string{t.TempDir()}}}
 	srv.lastPollAt = time.Now().Unix()
@@ -1109,7 +883,6 @@ func TestHubConfigSaveImmediateSyncAndCDPSyncRoute(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
 	cfg.CDP.Enabled = false
-	cfg.Colab.Enabled = false
 	srv := NewServer(cfg, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>AgyMate</html>")}})
 
 	ts := httptest.NewServer(srv.Handler())
@@ -1179,7 +952,6 @@ func TestHubCSRFAndAuthTokenProtection(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
 	cfg.CDP.Enabled = false
-	cfg.Colab.Enabled = false
 	cfg.Telegram.BotToken = "123456:SECRET_BOT_TOKEN_XYZ"
 	fsys := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<!DOCTYPE html><html><head><title>AgyMate</title></head><body>ok</body></html>")},
@@ -1267,9 +1039,6 @@ func TestHubCSRFAndAuthTokenProtection(t *testing.T) {
 		{http.MethodPost, "/api/cache/clean", `{}`},
 		{http.MethodPut, "/api/config", `{}`},
 		{http.MethodPost, "/api/doctor/fix", `{}`},
-		{http.MethodPost, "/api/colab/nuke", `{}`},
-		{http.MethodPost, "/api/colab/accounts/login", `{}`},
-		{http.MethodPost, "/api/colab/accounts/remove", `{"email":"a@b.com"}`},
 		{http.MethodPost, "/api/notify/test", `{}`},
 		{http.MethodPost, "/api/telemetry/save-csv", `{}`},
 		{http.MethodPost, "/api/cdp/sync", `{}`},
@@ -1329,7 +1098,6 @@ func TestHubCSRFAndAuthTokenProtection(t *testing.T) {
 		"/api/telemetry/export.csv",
 		"/api/doctor",
 		"/api/cache",
-		"/api/colab",
 	} {
 		unauthGet, _ := http.NewRequest(http.MethodGet, ts.URL+sensitivePath, nil)
 		unauthGet.Header.Set("Origin", "null")
@@ -1411,7 +1179,6 @@ func TestHubConfigPutMasksSecretsAndPreservesMaskedValues(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.CDP.Enabled = false
-	cfg.Colab.Enabled = false
 	cfg.Telegram.BotToken = "999999:SUPER_SECRET_BOT_TOKEN"
 	cfg.Webhook.Secret = "whsec_super_secret_123456"
 	srv := NewServer(cfg, nil)
@@ -1453,7 +1220,6 @@ func TestTelemetryCSVContentDispositionSanitized(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.CDP.Enabled = false
-	cfg.Colab.Enabled = false
 	cfg.Paths.ProfilesDir = t.TempDir()
 	srv := NewServer(cfg, nil)
 	srv.instList = []instances.Instance{{ID: "main", Kind: instances.KindMain}}
@@ -1679,7 +1445,6 @@ func TestSyncCDPOnceDeduplicatesBroadcastAndSharesSingleRoundSnapshot(t *testing
 	cfg.Paths.ProfilesDir = t.TempDir()
 	cfg.CDP.Enabled = true
 	cfg.CDP.WindowHUD = true
-	cfg.Colab.Enabled = false
 
 	srv := NewServer(cfg, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html><head></head><body>AgyMate</body></html>")}})
 	srv.mu.Lock()
@@ -1863,9 +1628,6 @@ func TestPutConfigDeepPartialMerge(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.Paths.ProfilesDir = t.TempDir()
-	cfg.Colab.Enabled = true
-	cfg.Colab.CLIPath = "/custom/colab"
-	cfg.Colab.PollIntervalSec = 60
 	cfg.Pricing.Mode = "promo"
 	cfg.Pricing.Currency = "USD"
 	cfg.Pricing.USDToCNY = 7.35
@@ -1876,22 +1638,8 @@ func TestPutConfigDeepPartialMerge(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// Partial colab update must preserve sibling fields.
-	resp, err := authedRequest(http.MethodPut, ts.URL+"/api/config", []byte(`{"colab":{"enabled":false}}`), srv.AuthToken())
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT colab expected 200, got %d", resp.StatusCode)
-	}
-	got := srv.Config()
-	if got.Colab.Enabled || got.Colab.CLIPath != "/custom/colab" || got.Colab.PollIntervalSec != 60 {
-		t.Fatalf("unexpected colab state after partial PUT: %+v", got.Colab)
-	}
-
 	// Partial pricing update must preserve mode and usdToCny.
-	resp, err = authedRequest(http.MethodPut, ts.URL+"/api/config", []byte(`{"pricing":{"currency":"CNY"}}`), srv.AuthToken())
+	resp, err := authedRequest(http.MethodPut, ts.URL+"/api/config", []byte(`{"pricing":{"currency":"CNY"}}`), srv.AuthToken())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1899,7 +1647,7 @@ func TestPutConfigDeepPartialMerge(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT pricing expected 200, got %d", resp.StatusCode)
 	}
-	got = srv.Config()
+	got := srv.Config()
 	if got.Pricing.Currency != "CNY" || got.Pricing.Mode != "promo" || got.Pricing.USDToCNY != 7.35 {
 		t.Fatalf("unexpected pricing state after partial PUT: %+v", got.Pricing)
 	}
@@ -1934,11 +1682,6 @@ func TestMutatingEndpointsRejectMalformedJSONAndInvalidValues(t *testing.T) {
 		{"launch malformed", "/api/instances/main/launch", `{bad`},
 		{"cache clean malformed", "/api/cache/clean", `{bad`},
 		{"cache clean negative keep", "/api/cache/clean", `{"keepCount":-1}`},
-		{"colab extend malformed", "/api/colab/sessions/gpu/extend", `{bad`},
-		{"colab extend negative hours", "/api/colab/sessions/gpu/extend", `{"addHours":-1}`},
-		{"colab start negative maxHours", "/api/colab/sessions/start", `{"maxHours":-1}`},
-		{"colab tunnel invalid remotePort", "/api/colab/tunnels/start", `{"session":"s1","remotePort":-1}`},
-		{"budget negative amount", "/api/perks/budget-create", `{"billingAccount":"0123","amountUsd":-5}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2037,4 +1780,69 @@ func TestHandleTelemetrySourceFilter(t *testing.T) {
 	if payload.Report.Source != "gemini-cli" {
 		t.Fatalf("expected report.source=gemini-cli, got %q", payload.Report.Source)
 	}
+}
+
+func TestHubSSESubscriberLimit(t *testing.T) {
+	isolateHubTestEnv(t)
+	cfg := config.DefaultConfig()
+	cfg.Paths.ProfilesDir = t.TempDir()
+	srv := NewServer(cfg, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html>ok</html>")}})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Fill s.subs to maxSSESubscribers (64).
+	dummyChans := make([]chan string, 0, maxSSESubscribers)
+	srv.sseMu.Lock()
+	for i := 0; i < maxSSESubscribers; i++ {
+		ch := make(chan string, 1)
+		srv.subs[ch] = struct{}{}
+		dummyChans = append(dummyChans, ch)
+	}
+	srv.sseMu.Unlock()
+
+	// 65th subscriber must be rejected with 503 Service Unavailable.
+	resp, err := http.Get(ts.URL + "/api/events")
+	if err != nil {
+		t.Fatalf("GET /api/events over limit: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when SSE subscriber cap (%d) is reached, got %d", maxSSESubscribers, resp.StatusCode)
+	}
+
+	// Releasing one slot allows a new subscriber to connect cleanly.
+	srv.sseMu.Lock()
+	delete(srv.subs, dummyChans[0])
+	srv.sseMu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	okResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /api/events after freeing slot: %v", err)
+	}
+	if okResp.StatusCode != http.StatusOK {
+		cancel()
+		okResp.Body.Close()
+		t.Fatalf("expected 200 after freeing SSE slot, got %d", okResp.StatusCode)
+	}
+	if ct := okResp.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		cancel()
+		okResp.Body.Close()
+		t.Fatalf("expected text/event-stream, got %q", ct)
+	}
+	cancel()
+	okResp.Body.Close()
+
+	// Clean up remaining dummy channels.
+	srv.sseMu.Lock()
+	for _, ch := range dummyChans[1:] {
+		delete(srv.subs, ch)
+	}
+	srv.sseMu.Unlock()
 }

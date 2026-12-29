@@ -32,7 +32,6 @@ func TestUpdaterHTTPRoutesAndAuth(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.ListenAddr = "127.0.0.1:3778"
-	cfg.Colab.Enabled = false
 
 	srv := NewServer(cfg, nil)
 

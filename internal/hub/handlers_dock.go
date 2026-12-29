@@ -185,6 +185,10 @@ func (s *Server) handleDockTaskSteer(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
+	if err := dock.ValidateSteerMessage(req.Message); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := s.dockMgr.SteerTask(r.Context(), taskID, req.ConvID, req.Message); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return

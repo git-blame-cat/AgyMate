@@ -130,7 +130,6 @@ func TestGeminiDockFleetHTTPRoute(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.ListenAddr = "127.0.0.1:3778"
-	cfg.Colab.Enabled = false
 
 	// 1. Missing state dir returns 200 OK with graceful idle snapshot
 	missingDir := filepath.Join(t.TempDir(), "no-geminidock-yet")
@@ -230,7 +229,6 @@ func TestGETRefreshSideEffectAuthAndPathGuards(t *testing.T) {
 	cfg.ListenAddr = "127.0.0.1:3778"
 	cfg.Dock.Enabled = true
 	cfg.Dock.StateDir = t.TempDir()
-	cfg.Colab.Enabled = false
 
 	srv := NewServer(cfg, nil)
 	h := srv.Handler()
@@ -239,8 +237,6 @@ func TestGETRefreshSideEffectAuthAndPathGuards(t *testing.T) {
 	// 1. GET ?refresh=1 endpoints with subprocess/disk side-effects must reject unauthenticated requests with 401.
 	for _, p := range []string{
 		"/api/dock?refresh=1",
-		"/api/perks?refresh=1",
-		"/api/colab/workbench?refresh=1",
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, p, nil, ""))
@@ -264,6 +260,7 @@ func TestGETRefreshSideEffectAuthAndPathGuards(t *testing.T) {
 		{http.MethodPost, "/api/dock/batches/bad..id/cancel"},
 		{http.MethodGet, "/api/dock/tasks/bad..id"},
 		{http.MethodPost, "/api/dock/tasks/bad..id/stop"},
+		{http.MethodPost, "/api/dock/tasks/task_123/steer"},
 	} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, newLoopbackReq(tc.method, tc.path, []byte(`{}`), tok))

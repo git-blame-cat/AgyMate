@@ -163,19 +163,6 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	next.Colab.CLIPath = strings.TrimSpace(next.Colab.CLIPath)
-	if next.Colab.PollIntervalSec < 15 {
-		next.Colab.PollIntervalSec = 60
-	}
-	if next.Colab.MonthlyAllowance <= 0 {
-		next.Colab.MonthlyAllowance = 2000
-	}
-	if next.Colab.WarnActiveMinutes <= 0 {
-		next.Colab.WarnActiveMinutes = 30
-	}
-	if next.Colab.LowBalanceCCU < 0 {
-		next.Colab.LowBalanceCCU = 0
-	}
 	if cur.Telegram.BotToken != "" && next.Telegram.BotToken == config.MaskSecret(cur.Telegram.BotToken) {
 		next.Telegram.BotToken = cur.Telegram.BotToken
 	}
@@ -211,7 +198,7 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if next.CDP.Enabled {
-			// Push immediate forced CDP sync first so position/currency/HUD toggle reflects without waiting on RPC/Colab poll.
+			// Push immediate forced CDP sync first so position/currency/HUD toggle reflects without waiting on RPC poll.
 			sctx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
 			s.SyncCDPOnce(sctx, true)
 			cancel()
@@ -231,7 +218,7 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		pctx, pcancel := context.WithTimeout(bgCtx, 20*time.Second)
-		s.PollOnceWithForce(pctx, true)
+		s.PollOnce(pctx)
 		pcancel()
 		if next.CDP.Enabled && bgCtx.Err() == nil {
 			sctx, scancel := context.WithTimeout(bgCtx, 10*time.Second)
