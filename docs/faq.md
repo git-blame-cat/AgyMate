@@ -16,7 +16,7 @@ AgyMate 是独立的非官方开源社区伴侣工具。我们**刻意恪守以�
 ### Q2：AgyMate 会上传我的代码、聊天记录、账单或凭据吗？
 **不会，零远端遥测。**
 - Hub 仅监听本地回环 `127.0.0.1:3778`（配置非回环地址会被直接拒绝），且全 `/api/*` 默认启用读鉴权。
-- 只有当你**主动配置并启用** Telegram/Webhook 推送、Google Colab OAuth2、GCP 预算查询或 `GEMINI_API_KEY` 验活时，AgyMate 才会向你指定的对应官方接口发起必要请求。
+- 只有当你**主动配置并启用** Telegram/Webhook 推送或使用 `--backend api` 直连 Gemini API 时，AgyMate 才会向你指定的对应接口发起必要请求（且 Webhook 拨号期内置 SSRF 防护与连接池重试）。
 - macOS 健康体检仅读取 Keychain 元数据，绝不传递 `-w` 提取明文密钥。
 
 ### Q3：AgyMate 与其他常见方案有什么区别？
@@ -49,8 +49,8 @@ AgyMate 是独立的非官方开源社区伴侣工具。我们**刻意恪守以�
 CLI 安装（一行脚本 / Homebrew / 源码编译）不受此影响。
 
 ### Q6：Linux 和 Windows 分别支持哪些功能？
-- **macOS（`arm64`/`amd64`，Tier 1）**：全功能支持（核心 Hub/CLI/账单/会话库/多开/Colab/Perks/MCP App + 可选 `AgyMate.app` 桌面伴侣 + 原生 Swift AX 15 路并发桥接 + 无头 CLI/API 后端）。
-- **Windows（`amd64`/`arm64`，Tier 1）**：Pure Go 零 CGO 单二进制，支持核心 Hub/CLI/账单/会话库/Colab/Perks，内置**原生 Windows UIA 驱动**（免 TCC 授权）、`LockFileEx` 跨进程公平锁、`.cmd` Shim 与无头 CLI/API 后端；后台服务目前建议前台运行 `agymate serve`。详阅 [Windows 与全平台原生支持指南](windows-guide.md)。
+- **macOS（`arm64`/`amd64`，Tier 1）**：全功能支持（核心 Hub/CLI/账单/会话库/多开/MCP App + 可选 `AgyMate.app` 桌面伴侣 + 原生 Swift AX 15 路并发桥接 + 无头 CLI/API 后端）。
+- **Windows（`amd64`/`arm64`，Tier 1）**：Pure Go 零 CGO 单二进制，支持核心 Hub/CLI/账单/会话库，内置**原生 Windows UIA 驱动**（免 TCC 授权，支持真实批检状态探测与会话级自动审批守护）、`LockFileEx` 跨进程公平锁、`.cmd` Shim 与无头 CLI/API 后端；后台服务目前建议前台运行 `agymate serve`。详阅 [Windows 与全平台原生支持指南](windows-guide.md)。
 - **Linux（`amd64`/`arm64`，Tier 1）**：支持全部核心能力、`systemd --user` 后台服务、隔离多开与全平台无头 CLI/API `gswarm` 编排；不包含 macOS 专属 `AgyMate.app` 与桌面 AX/UIA 驱动。
 
 ### Q7：如何预览安装变更或彻底无残留卸载？
@@ -67,7 +67,7 @@ agymate uninstall --purge    # 连同 ~/.config/agymate 与 ~/.local/share/agyma
 ## 三、Hub 鉴权、配额、账单与隔离多开
 
 ### Q8：直接 `curl` 或外部脚本调用本地 Hub `/api/*` 返回 `401 Unauthorized` 怎么办？
-从 `v0.15.2` 起，Hub 对全部 `/api/*` 路由启用**默认拒绝读鉴权**（仅豁免 `/api/health`、`/api/events`、`/api/colab/oauth/callback`），防止本机浏览器中的未知网页跨域探测或读取本地账号与会话数据。
+Hub 对全部 `/api/*` 路由启用**默认拒绝读鉴权**（仅豁免 `/api/health` 与 `/api/events`），同时对 SSE 订阅实施并发上限护栏，防止本机浏览器中的未知网页跨域探测或耗尽连接。
 通过脚本或 `curl` 访问本地 API 时，读取 `0600` 权限的 `~/.config/agymate/hub.token` 并放入请求头 `X-AgyMate-Token`（或 `Authorization: Bearer <token>`）：
 
 ```bash
@@ -78,10 +78,10 @@ curl -sS -H "X-AgyMate-Token: $TOKEN" "http://${HUB_ADDR}/api/overview"
 curl -sS -H "Authorization: Bearer $TOKEN" "http://${HUB_ADDR}/api/dock"
 ```
 
-> 切勿将 `hub.token` 提交到版本库或贴到公开 Issue；如果你在 Go 代码中调用 Hub，建议直接复用 `internal/hubclient/`，可自动注入令牌并在 Hub 重启轮换后自动重载重试。
+> 切勿将 `hub.token` 提交到版本库或贴到公开 Issue；如果你在 Go 代码中调用 Hub，建议直接复用 `internal/hubclient/`（`internal/mcpapp` 亦已统一复用），可自动注入令牌并在 Hub 重启轮换后自动重载重试。
 
 ### Q9：为什么 Antigravity 2.33+ 窗口右上角看不到悬浮窗（HUD）？
-Antigravity 2.33+ 默认不再自动开放本地调试端口（`DevToolsActivePort`）。AgyMate 不修改官方 `.app` 包，因此需要通过内置的 CDP 增强命令启动：
+Antigravity 2.33+ 默认不再自动开放本地调试端口（`DevToolsActivePort`）。AgyMate 不修改官方 `.app` 包，因此需要通过内置的 CDP 增强命令启动（悬浮窗内部已内置 20 条会话详情 LRU 缓存，不影响客户端响应）：
 ```bash
 agymate launch                # 以本地临时 CDP 端口启动官方客户端（不改安装包签名）
 agymate launch --restart      # 若主窗口已打开，优雅重启并开启 HUD
@@ -132,7 +132,7 @@ macOS 下 `agymate dock` 内嵌了 8 模块 Swift 辅助功能助手源码（`in
 > **提示**：升级 AgyMate 重编 `gemini-ax-helper` 后，若系统报退出码 `10`（权限失效），请在辅助功能列表中先选中该条目点 `-` 移除，再点 `+` 重新添加。
 
 ### Q14：Windows 原生 UIA 驱动如何调试与校准选择器？
-Windows 10/11 使用内置纯 Go UIA 驱动（`--backend windows-uia`，免 TCC 授权），当宿主机桌面版客户端升级导致控件名称或 AutomationId 变动时，可按以下 3 步免编译热校准：
+Windows 10/11 使用内置纯 Go UIA 驱动（`--backend windows-uia`，免 TCC 授权，内置真实批检与会话级自动审批守护），当宿主机桌面版客户端升级导致控件名称或 AutomationId 变动时，可按以下 3 步免编译热校准：
 1. **检查 UIA 探测状态**：运行 `agymate dock check`，确认已找到目标客户端主窗口；
 2. **导出实时控件树**：运行 `agymate dock dump --json` 查看输入框、发送按钮、模型切换与审批按钮的最新 UIA 节点属性（`Name`、`AutomationId`、`ControlType`）；
 3. **热覆盖选择器配置**：将调整后的匹配规则写入 `~/.config/agymate/win_uia_selectors.json`（Windows 下对应 `%USERPROFILE%\.config\agymate\win_uia_selectors.json`），保存即生效，无需重编二进制。完整字段示例见 [Windows 与全平台原生支持指南](windows-guide.md)。
@@ -140,10 +140,10 @@ Windows 10/11 使用内置纯 Go UIA 驱动（`--backend windows-uia`，免 TCC 
 ### Q15：任务反复卡在 `needs_attention`（退出码 `17`）怎么办？
 这是因为 Gemini.app 默认内置沙箱在跑 `git`、`go test`、`npm` 或访问本地回环端口时会弹出人工确认框。根治分两步：
 1. **核心方案（强烈推荐）**：运行 `agymate dock install-shell-mcp`，按终端提示把 `~/.local/share/agymate/dock/gemini-shell-mcp`（Windows 为 `.cmd`）绑定到 **Gemini.app → 自定义 → 关联应用（连接器）→ 自定义 → 本地 MCP**（名称填 `gemini-shell-mcp`）。绑定后引擎会自动路由 `@gemini-shell-mcp` 走零弹窗高速通道。
-2. **兜底方案（可选）**：运行 `agymate dock guardian install` 开启事件驱动自动审批守护。
+2. **兜底方案（可选）**：运行 `agymate dock guardian install` 开启事件驱动自动审批守护（Windows 下支持会话级 UIA 守护）。
 
 ### Q16：Swarm 并发上限为什么是 15？槽位池 15 分钟自动回收如何运作？
-- **15 路硬护栏与 Ready-Queue**：实测 macOS `/Applications/Gemini.app` 同时运行的后台任务存在 **15 个硬上限**，AgyMate 在 `pool` / `batch` / `swarm` / `research` 全链路内置了 `[1, 15]` 全局闸门（可用 `AGYMATE_DOCK_MAX_RUNNING` 设更保守上限；日常推荐 `--max-concurrent 8` 到 `12` 给前台预留余量）。`gswarm` 采用 **Ready-Queue 动态就绪队列**，任意前置节点完成后立即拉起后继节点，不再等待整波完成。
+- **15 路硬护栏与 Ready-Queue**：实测 macOS `/Applications/Gemini.app` 同时运行的后台任务存在 **15 个硬上限**，AgyMate 在 `pool` / `batch` / `swarm` 全链路内置了 `[1, 15]` 全局闸门（可用 `AGYMATE_DOCK_MAX_RUNNING` 设更保守上限；日常推荐 `--max-concurrent 8` 到 `12` 给前台预留余量）。`gswarm` 采用 **Ready-Queue 动态就绪队列**，任意前置节点完成后立即拉起后继节点，不再等待整波完成。
 - **15 分钟槽位自动回收**：任务结束后对话槽位默认保留 **15 分钟** 以便追问或复用（可通过 `GEMINI_APP_RUN_RESERVE_SEC` 调整），且单个挂载目录最多保留 `MaxReservedPerMount = 8` 个预留槽位；超期或超限的陈旧 `reserved` 槽位会在 `PruneIdlePoolEntries` 中自动释放，避免多轮并发后槽位堆积。
 - **60 秒早期失联快检**：派发后超过 60 秒（`AGYMATE_DOCK_EARLY_LOST_SEC` 可配）无产出且连续失联会自动触发自愈重派。
 
@@ -158,20 +158,7 @@ Windows 10/11 使用内置纯 Go UIA 驱动（`--backend windows-uia`，免 TCC 
 
 ---
 
-## 五、Google Colab 与 Ultra 权益
-
-### Q18：使用 `agymate colab` 必须自己去 Google Cloud 申请 OAuth Client 吗？
-默认内置了标准 PKCE OAuth2 流程，直接运行 `agymate colab login` 即可绑定多账号查询 CCU 与活跃 VM；若你希望使用自己的 OAuth 应用，也可通过环境变量 `AGYMATE_COLAB_CLIENT_ID` 与 `AGYMATE_COLAB_CLIENT_SECRET` 覆盖。如需使用选卡开 VM、GGUF 一键部署与无头 Notebook，先跑 `agymate colab check` 确认已安装 `google-colab-cli (>=0.8.1)` 与 SSH `ed25519` 密钥。
-
-### Q19：如何防止 Colab GPU 忘了关机把 CCU 烧光？
-通过 `agymate colab up` 或 `agymate colab deploy` 启动的会话默认注入 **VM 端独立看门狗**（如 `--max-hours 4`），到点即使本机休眠或断网，云端 VM 也会自动解绑停止计费；中途需要加时执行 `agymate colab extend <session>`，紧急一键清场执行 `agymate colab nuke`。
-
-### Q20：`agymate perks budget-guard` 会帮我开通计费或自动扣费吗？
-不会。默认不加 `--apply` 时只做只读审计与命令预览；即使加上 `--apply`，也只是调用本机已登录的 `gcloud` 为你创建 **95% 预算预警通知**（防反薅护栏），不会开通任何额外付费资源。
-
----
-
-## 六、提交 Bug 报告前的标准诊断
+## 五、提交 Bug 报告前的标准诊断
 
 如果遇到无法自行定位的问题，请先运行以下**自动脱敏**命令收集诊断信息（自动掩码本机目录路径与邮箱前缀，切勿直接粘贴未脱敏的 `config.json` 或 `hub.token`）：
 

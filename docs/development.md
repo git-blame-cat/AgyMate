@@ -27,18 +27,19 @@ make check
 
 ## 2. 目录与模块职责速查
 
-修改前建议先看 **[CODEBASE_MAP.md](../CODEBASE_MAP.md)** 一步定位文件，常用核心边界如下：
+修改前建议先看 **[CODEBASE_MAP.md](../CODEBASE_MAP.md)** 一步定位文件。瘦身后全仓收敛为 **核心 20 个高内聚 Go 包** 与 **7 个零打包前端子模块**，常用核心边界如下：
 
-- **CLI 入口**：`cmd/agymate/`（`main.go` + `init_cmd.go`、`status_cmd.go`、`profile_cmd.go`、`telemetry_cmd.go`、`cache_cmd.go`、`dock_cmd.go`、`swarm_cmd.go` 等）。CLI 层只做参数解析、输出格式化与退出码映射，核心逻辑一律下沉至 `internal/`。
+- **CLI 入口**：`cmd/agymate/`（`main.go` + `init_cmd.go`、`status_cmd.go`、`profile_cmd.go`、`telemetry_cmd.go`、`cache_cmd.go`、`dock_cmd.go`、`swarm_cmd.go`、`fleet_cmd.go`、`guardian_cmd.go` 等）。CLI 层只做参数解析、输出格式化与退出码映射，核心逻辑一律下沉至 `internal/`。
 - **公共底层包**：
   - `internal/mcpproto/`：所有内置 stdio MCP Server（`agymate_hub`、`dock mcp`、`dock shell-mcp`）的统一 JSON-RPC 2.0 4MB 有界 NDJSON 传输、写锁与取消引擎；
-  - `internal/hubclient/`：本地 Hub 回环客户端，统一处理 `X-AgyMate-Token` 注入与 `401` 令牌重载重试。
+  - `internal/hubclient/`：本地 Hub 回环客户端（供 CLI、`internal/mcpapp` 与桌面伴侣统一复用），自动处理 `X-AgyMate-Token` 注入与 `401` 令牌重载重试。
 - **核心业务包**：
   - `internal/config/`：`config.go`（静态配置）+ `state.go`（运行时状态机与 14 天/Runway 预测）+ `listen.go` + `binary.go`；
   - `internal/telemetry/`：`store.go`（只读快照）+ `search.go`（FTS5/LIKE）+ `cache_gc.go`（写盘清理隔离）+ `detail.go` + `parser.go` + `export.go`；
   - `internal/instances/`：`paragravity.go`（生命周期）+ `account.go`（`state.vscdb`/OAuth）+ `symlinks.go`（符号链接策略）+ `discovery.go` + `version_sync.go`；
-  - `internal/dock/`：`lock_fair.go` + `lock_unix.go`/`lock_windows.go` + `axhelper/*.swift`（8 模块）+ `uia_windows.go` + `runner*.go`（4 文件）+ `swarm.go`（Ready-Queue）。
-- **零打包 Web 前端**：`frontend/js/` 8 个模块（`utils.js`、`modals.js`、`charts.js`、`workbench.js`、`recap.js`、`dock-panel.js`、`colab-perks.js`、`settings-views.js`）+ 精简骨架 `frontend/app.js`。
+  - `internal/dock/`：`lock_fair.go` + `lock_unix.go`/`lock_windows.go` + `axhelper/*.swift`（8 模块）+ `uia_windows.go`（真实批检与会话级守护）+ `runner*.go`（4 文件）+ `swarm.go`（Ready-Queue）；
+  - `internal/cdp/` 与 `internal/notify/`：HUD 内置 20 条 LRU 缓存；通知模块采用共享连接池与指数退避重试。
+- **零打包 Web 前端**：`frontend/js/` 7 个模块（`utils.js`、`modals.js`、`charts.js`、`workbench.js`、`recap.js`、`dock-panel.js`、`settings-views.js`）+ 精简骨架 `frontend/app.js`，对应 **4 个核心主视图（总览 / 账单 / 会话 / 子代理）+ 2 个运维工具（体检 / 缓存）+ 设置**。
 
 ---
 
@@ -57,9 +58,9 @@ make check
 ### 3.2 新增 Hub HTTP API
 
 1. **编写处理器**：在 `internal/hub/handlers_<domain>.go` 新增 `handle*` 方法，并在 `internal/hub/server.go` 的 `http.ServeMux` 中注册路由。
-2. **遵循默认拒绝读鉴权**：`internal/hub/security.go` 的 `requiresReadAuth` 采用反向白名单——**所有 `/api/*` 路由默认受 `X-AgyMate-Token` / `Bearer` 保护**（仅豁免 `/api/health`、`/api/events`、`/api/colab/oauth/callback`）。除非有明确的公开健康探针或 OAuth 回调需求，**严禁**随意扩大豁免名单。
+2. **遵循默认拒绝读鉴权与统一校验**：`internal/hub/security.go` 的 `requiresReadAuth` 采用反向白名单——**所有 `/api/*` 路由默认受 `X-AgyMate-Token` / `Bearer` 保护**（仅豁免 `/api/health` 与 `/api/events`）。除非有明确的公开健康探针需求，**严禁**随意扩大豁免名单；所有写接口须接入统一请求解码与参数校验，SSE 订阅须遵守并发上限护栏。
 3. **控制响应体积**：禁止在 `GET /api/overview` 中塞入大体积任务列表、槽位数组或完整 `prompt` 正文，明细数据应放在独立子路由按需拉取。
-4. **同步客户端与单测**：若 CLI/MCP 需调用该新接口，在 `internal/hubclient/` 补充方法，并在 `internal/hub/` 补充覆盖 `401`（无 Token）、`403`（非法 Origin/Host）与 `200`（有效 Token）的测试。
+4. **同步客户端与单测**：若 CLI/MCPApp 需调用该新接口，在 `internal/hubclient/` 补充方法，并在 `internal/hub/` 补充覆盖 `401`（无 Token）、`403`（非法 Origin/Host）与 `200`（有效 Token）的测试。
 
 ### 3.3 新增或修改前端视图模块（`window.__agymate` 契约与门禁）
 

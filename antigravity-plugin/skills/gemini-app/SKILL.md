@@ -1,11 +1,11 @@
 ---
 name: gemini-app
-description: 把代码、多模态分析、深度调研、全媒体生成、云端沙箱、夜间巡检或 DAG Swarm 任务通过纯 CLI 派给本机 Gemini.app（Task/Chat 模式），支持最高 15 路后台静默并发（推荐 8–12 路）与原生零弹窗 shell-mcp 通道。
+description: 把代码、多模态分析、全媒体生成、云端沙箱或 DAG Swarm 任务通过纯 CLI 派给本机 Gemini.app（Task/Chat 模式），支持最高 15 路后台静默并发（推荐 8–12 路）与原生零弹窗 shell-mcp 通道。
 ---
 
 # Gemini.app 桥接与并发算力池（`agymate dock` / `grun` / `gswarm`）
 
-通过纯 CLI（`agymate dock` / `agymate swarm`，安装 shim 后可简写为 `grun` / `geminidock` / `gswarm`）把任务派发给 macOS 本机 `/Applications/Gemini.app`，零额外上下文占用、**后台静默不抢焦点**、默认 `--new-conv` 新开干净对话、支持 **最高 15 路并发（推荐 8–12 路，受 Gemini.app 同时运行任务实测硬上限 15 限制）**，并内置纯 Go `agymate dock shell-mcp` 实现零弹窗高速本地文件读写与命令执行。
+通过纯 CLI（`agymate dock` / `agymate swarm`，安装 shim 后可简写为 `grun` / `geminidock` / `gswarm`）把任务派发给本机 Gemini.app（macOS 原生 AX / Windows 原生 UIA），零额外上下文占用、**后台静默不抢焦点**、默认 `--new-conv` 新开干净对话、支持 **最高 15 路并发（推荐 8–12 路，受 Gemini.app 同时运行任务实测硬上限 15 限制）**，并内置纯 Go `agymate dock shell-mcp` 实现零弹窗高速本地文件读写与命令执行。
 
 ## 首次接入（一次性 3 步）
 
@@ -35,10 +35,10 @@ grun peek <task_id> [--json]
 grun steer --conv-id <conv_id> --dir <目录> --text "修正方向"
 grun cancel <task_id>
 
-# 3. 深度调研、全模态媒体、资产发现、GC、性能诊断、守护与夜间巡检
-grun research --topic "主题" --out-dir <目录> [--concurrency 4] [--json]
+# 3. 全模态媒体、资产发现、槽位池、GC、性能诊断与自动审批守护
 grun media --kind image|video|music --prompt "..." [--attach <参考图>] [--batch <prompts.json>] --out-dir <目录> [--json]
 grun notebooks --json | grun gems --json | grun library --json | grun scheduled --json | grun list-models --json
+grun pool-status --json
 grun gc [--max-age-hours 6] [--keep 15] [--dry-run] [--json]
 grun perf [--hours 24] [--json]
 grun guardian status
@@ -46,13 +46,9 @@ grun guardian install
 grun guardian mode <strict|balanced|auto|off|all|managed|pause>
 grun guardian policy show
 grun guardian approve-all [--dry-run] [--json]
-grun nightshift recipes [--json]
-grun nightshift run <recipe> [--dry-run] [--json]
-grun nightshift schedule status
-grun nightshift history [--json]
 
 # 4. 多 Agent DAG + 自动 Worktree 隔离 +（可选）对抗 Review + 断点续跑 + 原子合码回滚
-gswarm init --out plan.json [--template code|research|ui-audit|colab-ml|content-media]
+gswarm init --out plan.json [--template code|ui-audit|content-media]
 gswarm validate plan.json && gswarm run plan.json --max-concurrent 12 [--dry-run] [--json]
 gswarm resume <id|latest> [--max-concurrent 12] [--json] | gswarm status <id|latest> | gswarm board <id|latest>
 gswarm merge <id|latest> [--dry-run] [--verify-cmd "<cmd>"] [--cleanup] [--json]
@@ -67,6 +63,6 @@ gswarm clean <id|latest>
 - **防递归**：Gemini.app Worker 侧规则应禁止递归调用 `agymate dock` / `grun` / `gswarm`。
 
 ## 进阶参考（按需读取）
-- 能力矩阵（6 Profile、`--chat` + 6 原生工具、`media`、`gc`、`nightshift`、`perf`）：[references/capabilities.md](references/capabilities.md)
-- 最高 15 路多 Agent 编排、`plan.json` 字段、5 套模板与原子合码回滚：[references/swarm-playbook.md](references/swarm-playbook.md)
+- 能力矩阵（4 Profile、`--chat` + 6 原生工具、`media`、`gc`、`perf`）：[references/capabilities.md](references/capabilities.md)
+- 最高 15 路多 Agent 编排、`plan.json` 字段、内置模板与原子合码回滚：[references/swarm-playbook.md](references/swarm-playbook.md)
 - 退出码、`needs_attention`、`shell-mcp` 自检与高并发排障：[references/troubleshooting.md](references/troubleshooting.md)

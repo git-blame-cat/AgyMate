@@ -19,22 +19,23 @@
 
 ## 核心能力
 
+经过奥卡姆架构精炼，AgyMate 收敛为 **核心 20 个高内聚 Go 包** 与 **4 个核心主视图（总览 / 账单 / 会话 / 子代理）+ 2 个运维工具（体检 / 缓存）+ 设置**，极致聚焦高频刚需场景：
+
 | 模块 | 核心价值与已落地能力 |
 | :--- | :--- |
 | **一条命令开箱（`agymate init`）** | 自动识别操作系统（macOS / Linux / Windows 6 架构）与全机可用执行后端，支持 `--dry-run` / `--json`，一步串联 `setup`、`install-shim`、`install-shell-mcp` 与权限自检。 |
-| **实时配额驾驶舱 & 一键 Handoff** | 通过本机 Connect-RPC 实时采集 5 小时 / 周度配额桶、重置倒计时与自适应燃尽预测（Runway / 安全速率）；支持 Telegram 与通用 Webhook（飞书、钉钉、企业微信、Slack、Discord、Bark、HMAC JSON）推送任务完成、卡审批、**低配额预警**与**满血复活提醒**；`agymate handoff` 一键生成脱敏交接简报并推荐/聚焦或拉起最健康实例（含已跨过重置窗口的离线满血待命候选）。 |
+| **实时配额驾驶舱 & 一键 Handoff** | 通过本机 Connect-RPC 实时采集 5 小时 / 周度配额桶、重置倒计时与自适应燃尽预测（Runway / 安全速率）；支持 Telegram 与通用 Webhook（飞书、钉钉、企业微信、Slack、Discord、Bark、HMAC JSON，内置连接池复用与失败重试）推送任务完成、卡审批、**低配额预警**与**满血复活提醒**；`agymate handoff` 一键生成脱敏交接简报并推荐/聚焦或拉起最健康实例（含已跨过重置窗口的离线满血待命候选）。 |
 | **按项目只读账单、上下文法医 & 复盘卡** | 严格只读解析 Antigravity SQLite WAL 与 Gemini CLI 日志（`~/.gemini/tmp/`），按项目（Workspace）自动沿 `parent_conversation_id` 归并子代理成本，核算 USD/CNY 等效 API 账单、缓存节省与 Pro（`$20`）/ Ultra（`$200`）回本倍率；逐轮诊断**上下文膨胀拐点**、**缓存断崖根因**（模型切换 / 闲置超时 / 压缩 / 前缀变动）与估算浪费，实时给出 `/compact` 止损建议，内置纯前端 **双语 SVG / PNG 复盘分享卡**与 `pricing.json` 热加载自定义单价。 |
 | **跨实例会话库 & 双引擎脱敏导出** | 跨全部发现的实例提供 FTS5 全文检索与分页浏览（含主库修剪后由本地 FTS 还原的历史会话）；支持单条导出为 **精简决策版 (`digest`)** / **完整记录版 (`full`)** / **跨号交接简报 (`handoff`)** Markdown，以及 Web 端多选**批量打包脱敏 Markdown ZIP**，全链路可选掩码本机路径、邮箱、密钥与项目名。 |
 | **隔离多开沙盒 & 自动更新收敛** | 单账号开箱即用，进阶多账号可安全创建、自愈、工作区绑定路由（`agymate profile bind`）、启停与删除隔离沙盒，官方 `main` 与 `ide` 严格受只读保护；解决 Antigravity 2.36+ Keychain 串号隐患，并在官方客户端自动更新后后台自动清理旧缓存、同步开发环境软链与一键恢复更新前窗口（`agymate profile sync` / `agymate update-agy`）。 |
-| **Ready-Queue Swarm 与跨平台后端** | 支持 **macOS 原生 Swift AX（8 模块）**、**Windows 原生 UIA**、**无头 CLI（`gemini-cli`/`claude`/`codex`）** 与 **纯 Go API** 四类后端；内置 **Ready-Queue 动态就绪队列**（拆掉 Wave 同步栅栏，前置节点完成即刻拉起后继）、**15 路全局并发护栏**、15 分钟槽位自动回收、60s 早期失联快检自愈、跨平台两级公平锁、Git Worktree 隔离与验绿原子合码回滚，以及内置纯 Go `shell-mcp` 零弹窗通道。 |
-| **多账号 Google Colab 云算力 & Ultra 权益** | 内置 PKCE OAuth2 多账号 CCU 池监控、选卡开 VM（A100 80GB 抽卡与 VM 端独立看门狗防偷跑）、带 `proxy_guard` 护栏的 `127.0.0.1` SSH 端口挂载、一键部署 Hugging Face GGUF 为本地 OpenAI API；汇总 Google AI Ultra 7 大权益池回本总账、只读 `gcloud` 结算与 **95% 预算防反薅护栏**审计。 |
-| **Tone UI v1.3 亮/暗/移动三端与四端入口** | ① **独立 Web 控制台**（`127.0.0.1:3778`，Tone UI v1.3 亮/暗双主题、390px 移动端 `0px` 横向溢出、单屏唯一主 CTA、4 核心视图 + 折叠扩展组、中英双语零残留、`⌘K` 快速跳转）；② **Antigravity 原生插件 & MCP App**（`agymate_hub`）；③ **macOS 原生菜单栏伴侣 `AgyMate.app`**（Wails v3，SSE 实时托盘）；④ **Shadow-DOM 悬浮窗 HUD**（CDP 无损挂载）。 |
+| **Ready-Queue Swarm 与跨平台后端** | 支持 **macOS 原生 Swift AX（8 模块）**、**Windows 原生 UIA（真实批检与会话级守护）**、**无头 CLI（`gemini-cli`/`claude`/`codex`）** 与 **纯 Go API** 四类后端；内置 **Ready-Queue 动态就绪队列**（拆掉 Wave 同步栅栏，前置节点完成即刻拉起后继）、**15 路全局并发护栏**、15 分钟槽位自动回收、60s 早期失联快检自愈、跨平台两级公平锁、Git Worktree 隔离与验绿原子合码回滚，以及内置纯 Go `shell-mcp` 零弹窗通道。 |
+| **Tone UI v1.3 亮/暗/移动三端与四端入口** | ① **独立 Web 控制台**（`127.0.0.1:3778`，Tone UI v1.3 亮/暗双主题、390px 移动端 `0px` 横向溢出、4 核心主视图 + 2 运维工具 + 设置、中英双语零残留、`⌘K` 快速跳转）；② **Antigravity 原生插件 & MCP App**（`agymate_hub`，统一复用 `hubclient`）；③ **macOS 原生菜单栏伴侣 `AgyMate.app`**（Wails v3，SSE 实时托盘）；④ **Shadow-DOM 悬浮窗 HUD**（CDP 无损挂载 + 20 条 LRU 缓存）。 |
 
 ---
 
 ## 界面预览
 
-遵循 Tone UI v1.3 克制排版、亮/暗双主题与 390px 移动端零溢出规范，执行 `agymate open` 或访问 `http://127.0.0.1:3778` 即可直达控制台（支持 URL `#hash` 直达：`#overview`、`#telemetry`、`#sessions`、`#dock`、`#colab`、`#perks`、`#doctor`、`#storage`、`#settings`）。
+遵循 Tone UI v1.3 克制排版、亮/暗双主题与 390px 移动端零溢出规范，执行 `agymate open` 或访问 `http://127.0.0.1:3778` 即可直达控制台（支持 URL `#hash` 直达：`#overview`、`#telemetry`、`#sessions`、`#dock`、`#doctor`、`#storage`、`#settings`）。
 
 | 驾驶舱总览（浅色） | 驾驶舱总览（深色） |
 | :---: | :---: |
@@ -49,15 +50,15 @@
 ```mermaid
 flowchart TB
     subgraph UI["四端交互面（全部直连本地回环 Hub）"]
-        Web["独立 Web 控制台<br/>127.0.0.1:3778 · Tone UI v1.3"]
+        Web["独立 Web 控制台<br/>127.0.0.1:3778 · 4 主视图 + 2 运维 + 设置"]
         MacApp["macOS 菜单栏伴侣<br/>AgyMate.app (Wails v3)"]
         MCP["Antigravity MCP App<br/>agymate_hub (SEP-1865)"]
-        HUD["窗口悬浮窗 HUD<br/>Shadow-DOM · CDP Token 透传"]
+        HUD["窗口悬浮窗 HUD<br/>Shadow-DOM · 20 条 LRU 缓存"]
     end
 
     subgraph Hub["本地 Loopback Hub（Pure Go · CGO_ENABLED=0）"]
-        Sec["securityGuard（默认拒绝读鉴权）<br/>回环IP · Host/Origin · X-AgyMate-Token"]
-        Core["轮询收敛 · SSE (/api/events) · REST API · Hooks/通知"]
+        Sec["securityGuard（默认拒绝读鉴权 + 统一校验）<br/>回环IP · Host/Origin · X-AgyMate-Token"]
+        Core["轮询收敛 · SSE 有界上限 (/api/events) · REST API · Hooks/通知"]
     end
 
     subgraph Shared["高内聚公共底层包"]
@@ -65,11 +66,11 @@ flowchart TB
         Client["internal/hubclient<br/>回环客户端 · Token 自动注入与 401 重载重试"]
     end
 
-    subgraph Engines["核心领域引擎"]
+    subgraph Engines["核心领域引擎（核心 20 个高内聚 Go 包）"]
         E1["instances + rpc<br/>多开沙盒 · 版本收敛"]
         E2["telemetry<br/>只读 SQLite · FTS5 · 法医"]
-        E3["dock + swarm<br/>Ready-Queue · 15路护栏 · 公平锁"]
-        E4["colab + perks<br/>云算力 · 95% 预算护栏"]
+        E3["dock + swarm<br/>Ready-Queue · 15路护栏 · Windows UIA 守护"]
+        E4["doctor + notify + updater<br/>自愈体检 · 连接池重试通知 · Zip-Slip 防护"]
     end
 
     Web & MacApp & HUD --> Sec --> Core
@@ -92,7 +93,7 @@ AgyMate 采用 **单二进制自包含设计**（Web 前端、MCP App UI、Antig
 | 平台与架构 | Core CLI / Hub / 账单 / 会话库 / MCP App | `dock` 与 `gswarm` 编排后端 | 后台常驻服务 | 支持等级 |
 | :--- | :---: | :--- | :---: | :--- |
 | **macOS** (`darwin/arm64`, `darwin/amd64`) | 纯 Go 单二进制 + 可选原生桌面伴侣 `AgyMate.app` | 原生 Swift AX（`gemini-app`，8 模块）+ 无头 CLI / API | LaunchAgent (`io.agymate.hub`) | **Tier 1** |
-| **Windows** (`windows/amd64`, `windows/arm64`) | 纯 Go 单二进制 + `LockFileEx` 跨进程锁 + `.cmd` Shim | 内置原生 UIA（`windows-uia`，免 TCC 授权）+ 无头 CLI / API | 前台运行（`agymate serve`） | **Tier 1** |
+| **Windows** (`windows/amd64`, `windows/arm64`) | 纯 Go 单二进制 + `LockFileEx` 跨进程锁 + `.cmd` Shim | 内置原生 UIA（`windows-uia`，真实批检与会话级守护）+ 无头 CLI / API | 前台运行（`agymate serve`） | **Tier 1** |
 | **Linux** (`linux/amd64`, `linux/arm64`) | 纯 Go 单二进制 | 无头 CLI（`gemini-cli`/`claude`/`codex`）+ 纯 Go API 后端 | `systemd --user` (`agymate.service`) | **Tier 1** |
 
 > Windows 10/11（含 macOS 上 UTM / Parallels 虚拟机）实机上手与 UIA 控件树热校准，请查阅 **[Windows 与全平台原生支持指南](docs/windows-guide.md)**。
@@ -142,7 +143,7 @@ agymate uninstall --purge    # 连同 ~/.config/agymate 与 ~/.local/share/agyma
 
 ### 三层渐进配置（默认零配置）
 
-1. **可视化设置（推荐）**：运行 `agymate open settings` 或打开 `http://127.0.0.1:3778/#settings` 配置币种、回本基线、预警阈值、HUD 位置、Telegram / 通用 Webhook 与 Colab 账号。
+1. **可视化设置（推荐）**：运行 `agymate open settings` 或打开 `http://127.0.0.1:3778/#settings` 配置币种、回本基线、预警阈值、HUD 位置与 Telegram / 通用 Webhook。
 2. **终端快捷配置**：
    ```bash
    agymate config path
@@ -154,7 +155,7 @@ agymate uninstall --purge    # 连同 ~/.config/agymate 与 ~/.local/share/agyma
 3. **声明式文件与自定义模型单价（`0600`）**：
    - 主配置：`~/.config/agymate/config.json`（完整 Schema 见 [`config.schema.json`](config.schema.json)，支持 `AGYMATE_CONFIG` 覆盖）
    - 自定义模型单价（热加载，无需重启）：`~/.config/agymate/pricing.json`（支持 `AGYMATE_PRICING` 覆盖）
-   - 状态与凭据：`~/.local/share/agymate/state.json`、`~/.config/agymate/hub.token`、`~/.config/agymate/colab_accounts.json`
+   - 状态与凭据：`~/.local/share/agymate/state.json`、`~/.config/agymate/hub.token`
 
 ---
 
@@ -186,7 +187,7 @@ grun run --dir ~/code/my-app --brief /tmp/brief.md --model Neon --new-conv
 gswarm init --out /tmp/plan.json --template code --project-root ~/code/my-app --goal "并行开发 A/B 模块"
 gswarm validate /tmp/plan.json --json
 gswarm run /tmp/plan.json --max-concurrent 12 --json
-gswarm merge latest --strategy squash --verify-cmd "go test ./..." --cleanup --json
+gswarm merge latest --verify-cmd "go test ./..." --cleanup --json
 
 # 侧栏受管会话 GC 与 24 小时性能/锁争用诊断
 agymate dock gc --max-age-hours 6 --keep 15 --sidebar --dry-run
@@ -204,7 +205,7 @@ agymate dock perf --hours 24
 ```bash
 # 初始化、状态、配额、交接、账单、检索与导出
 agymate init [--dry-run] [--json]
-agymate open [overview|telemetry|sessions|dock|colab|perks|doctor|storage|settings] [--web]
+agymate open [overview|telemetry|sessions|dock|doctor|storage|settings] [--web]
 agymate status [--watch] [--interval 5s] [--json]
 agymate quota [--best] [--pool auto|gemini|claude] [--json]
 agymate handoff [--pool auto|gemini|claude] [--copy] [--focus | --launch] [--no-redact] [--json]
@@ -227,19 +228,10 @@ agymate dock run --dir <项目目录> --brief <任务书.md> --model Neon --new-
 agymate dock batch --spec tasks.json [--watch] | watch --batch <batch-id> | peek <task-id> | cancel --task <task-id>
 agymate dock followup | steer --conv-id <conv-id> --dir <目录> --text "补充单测"
 agymate dock chat --prompt "..." [--out out.md] | media --kind image|video|music --prompt "..." --out-dir <目录>
-agymate dock research --topic "..." --out-dir <目录> [--concurrency 4]
 agymate dock gc [--max-age-hours 72] [--keep 50] [--sidebar] [--dry-run]
 agymate dock guardian status | install | uninstall | mode | policy | approve-all | loop
 agymate swarm init | validate | run | status | board | merge | resume | clean
-agymate fleet [status|guardian|gc|nightshift]
-agymate nightshift recipes | run | schedule | history
-
-# Google Colab 云算力与 Ultra 全家桶权益
-agymate colab [--json] | login [--hint user@example.com] | remove <email> | nuke [--account <email>] | check
-agymate colab up --gpu A100 --min-vram 60 --max-hours 4
-agymate colab deploy --repo unsloth/Qwen3-30B-A3B-GGUF --gpu L4
-agymate colab deployments | extend <session> | forward --session <name> --remote-port 8000 | stop <session> | notebook --url <url>
-agymate perks [--json] | probe | claim [--tier ultra_20x|ultra_5x|pro] | verify-key --key <KEY> --save | budget-guard [--apply]
+agymate fleet [status|guardian|gc]
 
 # 悬浮窗增强启动、体检、缓存清理与后台服务
 agymate launch [workspace] [--ide] [--no-cdp] [--restart] [--install-app]
@@ -255,7 +247,7 @@ agymate serve [--addr 127.0.0.1:3778]
 
 完整威胁模型与漏洞反馈通道见 **[SECURITY.md](SECURITY.md)**：
 
-- **默认拒绝读鉴权与严格回环隔离**：拒绝绑定非回环监听地址；强制校验回环 IP、`Host` 白名单、`Origin` 策略；全 `/api/*` 默认要求携带 `0600` 权限的 `X-AgyMate-Token` 或 `Authorization: Bearer`（仅豁免 `/api/health`、`/api/events`、`/api/colab/oauth/callback`），未鉴权跨域 GET 拒绝回写 CORS 头并返回 `401`。
+- **默认拒绝读鉴权与严格回环隔离**：拒绝绑定非回环监听地址；强制校验回环 IP、`Host` 白名单、`Origin` 策略与 SSE 并发订阅上限；全 `/api/*` 默认要求携带 `0600` 权限的 `X-AgyMate-Token` 或 `Authorization: Bearer`（仅豁免 `/api/health` 与 `/api/events`），未鉴权跨域 GET 拒绝回写 CORS 头并返回 `401`。
 - **绝对只读遥测与零默认态触碰**：Antigravity SQLite 恒定以 `mode=ro&_pragma=query_only(1)` 打开，Gemini CLI 日志严格只读扫描；官方 `main` / `ide` 禁止销毁性变更；macOS 健康体检绝不传 `-w` 提取明文钥匙串。
 - **密钥防落盘与防 Zip-Slip**：Gemini API 后端使用官方 `x-goog-api-key` 请求头并对错误脱敏；Updater 解压内置链式符号链接 Zip-Slip 防护与 `EvalSymlinks` 实时复检；隔离 `HomeDir` 下绝不误伤宿主机 `/Applications/AgyMate.app` 或 `systemd` 配置。
 - **一键脱敏诊断**：提交 Issue 前运行 `agymate doctor --redact --json`，自动掩码本机路径与邮箱前缀。
@@ -272,7 +264,7 @@ agymate serve [--addr 127.0.0.1:3778]
 | **[docs/gemini-app-bridge.md](docs/gemini-app-bridge.md)** | Gemini.app 桥接与 `gswarm` 并发池 5 分钟接入实战指南 |
 | **[docs/windows-guide.md](docs/windows-guide.md)** | Windows 10/11 原生 UIA 驱动、`.cmd` Shim、选择器热校准与跨平台无头后端指南 |
 | **[docs/faq.md](docs/faq.md)** | 常见问题与排障速查（`401` 鉴权、Windows UIA、Swarm 并发与槽位回收、`agymate init`、合规边界） |
-| **[CODEBASE_MAP.md](CODEBASE_MAP.md)** | 全仓代码地图：目录树、高内聚模块边界、单二进制嵌入关系与快速改动定位 |
+| **[CODEBASE_MAP.md](CODEBASE_MAP.md)** | 全仓代码地图：核心 20 个高内聚 Go 包目录树、单二进制嵌入关系与快速改动定位 |
 | **[docs/agent-routing-template.md](docs/agent-routing-template.md)** | 可直接复用的 `AGENTS.md` / `CLAUDE.md` 算力路由规则模板 |
 | **[CHANGELOG.md](CHANGELOG.md)** | 完整版本变更记录 |
 | **[SECURITY.md](SECURITY.md)** | 安全架构与私有漏洞披露规范 |
@@ -293,4 +285,4 @@ make install-app  # 构建并安装 CLI 与 /Applications/AgyMate.app，同时�
 
 ## 开源许可与致谢
 
-本项目基于 **[MIT](LICENSE)** 协议开源。第三方开源组件归属与致谢（含 GeminiDock、colab-playground、Wails v3 等）详见 **[NOTICE](NOTICE)**。
+本项目基于 **[MIT](LICENSE)** 协议开源。第三方开源组件归属与致谢（含 GeminiDock、Wails v3 等）详见 **[NOTICE](NOTICE)**。

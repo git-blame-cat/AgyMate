@@ -105,8 +105,8 @@ func TestSkillDocCLICommandsMatchCobra(t *testing.T) {
 		totalChecked += fileChecked
 	}
 
-	if totalChecked < 60 {
-		t.Fatalf("expected to validate at least 60 CLI commands across %s, only checked %d", skillsRoot, totalChecked)
+	if totalChecked < 45 {
+		t.Fatalf("expected to validate at least 45 CLI commands across %s, only checked %d", skillsRoot, totalChecked)
 	}
 }
 
@@ -124,7 +124,6 @@ func TestSkillDocValidatorRejectsInvalidCommands(t *testing.T) {
 		"gswarm clean latest --delete-branches",
 		"gswarm clean <id|latest> [--delete-branches]",
 		"grun run --dir /tmp --brief b.md --tier pro",
-		"grun nightshift schedule status --json",
 	}
 	for _, cmdLine := range invalid {
 		if _, err := validateSkillCLISegment(root, cmdLine); err == nil {
@@ -201,8 +200,6 @@ func expandShimTokens(bin string, args []string) []string {
 			return append([]string{"dock", "status", "--fleet"}, rest...)
 		case "swarm":
 			return append([]string{"swarm"}, rest...)
-		case "nightshift":
-			return append([]string{"nightshift"}, rest...)
 		case "list-tools":
 			return append([]string{"dock", "list", "tools"}, rest...)
 		case "list-models":
