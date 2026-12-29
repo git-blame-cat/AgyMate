@@ -11,9 +11,6 @@
     sessions: null,
     dock: null,
     fleet: null,
-    colabWB: null,
-    colabInspect: null,
-    perks: null,
     doctor: null,
     cache: null,
     config: null,
@@ -34,10 +31,6 @@
     recapRedact: true,
     knownWorkspaces: [],
     cdpPos: 'top-right',
-    cwGpu: 'L4',
-    nbGpu: 'T4',
-    csGpu: 'L4',
-    perksTier: 'auto',
     cfgPriceMode: 'std',
     cfgPriceCur: 'USD',
     cpLinks: 'minimal',
@@ -68,7 +61,6 @@
   const renderFp = {
     overviewKpis: '',
     instanceGrid: '',
-    colabRadar: '',
     dockRadar: '',
     fleetOverview: '',
     recommendStrip: '',
@@ -85,7 +77,6 @@
     esc,
     shellQuote,
     numOr,
-    localizeColabState,
     getLocalStorage,
     safeStorageGet,
     safeStorageSet,
@@ -157,15 +148,9 @@
     renderForensicsHTML,
     renderExportToolbarHTML,
     renderTurnCurveAndListHTML,
-    renderColabRadar,
     buildUpdaterCardHtml,
     renderDockRadar,
     renderDockFleet,
-    syncColabNavBadge,
-    renderColabInspectBox,
-    renderColabWorkbench,
-    syncPerksNavBadge,
-    renderPerks,
     buildRecapSVG,
     renderRecapPreview,
     svgToPngBlob,
@@ -178,13 +163,6 @@
     openDockPrepareModal,
     openDockTaskResult,
     wireDockEvents,
-    triggerColabLogin,
-    openColabBindPop,
-    loadColabWorkbench,
-    openColabStartModal,
-    loadPerks,
-    handleColabRadarAction,
-    wireColabPerksEvents,
     loadDoctor,
     renderDoctor,
     loadCache,
@@ -382,62 +360,6 @@
         { value: 'host', label: '宿主机脱敏继承', desc: '保留偏好设置并清除登录态' },
         { value: '', label: '空白初始化', desc: '使用默认配置' },
       ],
-    },
-    'cw-gpu': {
-      get: () => state.cwGpu || 'L4',
-      set: (v) => { state.cwGpu = v || 'L4'; },
-      options: [
-        { value: 'L4', label: 'L4 (24GB)' },
-        { value: 'A100', label: 'A100 (40/80GB)' },
-        { value: 'H100', label: 'H100 (80GB)' },
-        { value: 'T4', label: 'T4 (16GB)' },
-        { value: 'G4', label: 'G4' },
-      ],
-    },
-    'nb-gpu': {
-      get: () => state.nbGpu || 'T4',
-      set: (v) => { state.nbGpu = v || 'T4'; },
-      options: [
-        { value: 'T4', label: 'T4' },
-        { value: 'L4', label: 'L4' },
-        { value: 'A100', label: 'A100' },
-        { value: 'CPU', label: 'CPU' },
-      ],
-    },
-    'cs-gpu': {
-      get: () => state.csGpu || 'L4',
-      set: (v) => { state.csGpu = v || 'L4'; },
-      options: [
-        { value: 'L4', label: 'L4 (24GB)' },
-        { value: 'A100', label: 'A100 (40/80GB)' },
-        { value: 'H100', label: 'H100 (80GB)' },
-        { value: 'T4', label: 'T4 (16GB)' },
-        { value: 'G4', label: 'G4' },
-        { value: 'CPU', label: 'CPU 仅计算' },
-      ],
-    },
-    'perks-tier-select': {
-      get: () => state.perksTier || 'auto',
-      set: (v) => { state.perksTier = v || 'auto'; },
-      options: [
-        { value: 'auto', label: '自动识别套餐' },
-        { value: 'ultra_20x', label: 'Ultra 20x ($200/月)' },
-        { value: 'ultra_5x', label: 'Ultra 5x ($100/月)' },
-        { value: 'pro', label: 'Pro ($20/月)' },
-      ],
-      onChange: async (val) => {
-        try {
-          const res = await api('/api/perks/checkin', {
-            method: 'POST',
-            body: JSON.stringify({ planTier: val }),
-          });
-          state.perks = res.perks || state.perks;
-          renderPerks();
-          showStatus('已更新订阅套餐核算口径', 'ok');
-        } catch (err) {
-          showStatus('切换套餐失败：' + humanizeError(err), 'err');
-        }
-      },
     },
   };
   NS.SELECT_DEFS = SELECT_DEFS;
@@ -699,14 +621,12 @@
     telemetry: '账单',
     sessions: '会话',
     dock: '子代理',
-    colab: '算力',
-    perks: '权益',
     doctor: '体检',
     storage: '缓存',
     settings: '设置',
   };
 
-  const VALID_VIEWS = new Set(['overview', 'telemetry', 'sessions', 'dock', 'colab', 'perks', 'doctor', 'storage', 'settings']);
+  const VALID_VIEWS = new Set(['overview', 'telemetry', 'sessions', 'dock', 'doctor', 'storage', 'settings']);
 
   function parseHashRoute() {
     const raw = String(location.hash || '').replace(/^#\/?/, '').trim();
@@ -753,7 +673,7 @@
         btn.setAttribute('aria-selected', on ? 'true' : 'false');
       }
     });
-    if (view === 'colab' || view === 'perks' || view === 'doctor' || view === 'storage') {
+    if (view === 'doctor' || view === 'storage') {
       const navMore = $('nav-more');
       if (navMore && !navMore.open) navMore.open = true;
     }
@@ -768,8 +688,6 @@
     if (view === 'telemetry') loadTelemetry();
     if (view === 'sessions') loadSessions();
     if (view === 'dock') loadDock(false);
-    if (view === 'colab') loadColabWorkbench(false);
-    if (view === 'perks') loadPerks(false);
     if (view === 'doctor') loadDoctor();
     if (view === 'storage') {
       if (!state.cache) renderCache();
@@ -896,7 +814,6 @@
 
     renderRecommendStrip(ov);
     refreshQuotaRecommend(false);
-    renderColabRadar(ov.colab);
     renderDockRadar(ov.dock, accounts, ov.geminiDockFleet);
     renderOverviewFleet(ov.geminiDockFleet);
     renderVersionSyncBanner(ov);
@@ -1835,6 +1752,8 @@
       : renderEmptyState('暂无进行中会话');
 
     const ctxs = data.contexts || [];
+    const ctxSec = $('sessions-context-section') || $('context-cards')?.closest('.section-block');
+    if (ctxSec) ctxSec.hidden = ctxs.length === 0;
     $('context-cards').innerHTML = ctxs.length ? ctxs.map((entry, idx) => {
       const c = entry.context || {};
       const pct = Math.max(0, Math.min(100, c.usagePct || 0));
@@ -1857,7 +1776,7 @@
             ${pct >= 80 ? '<span class="badge warn">建议压缩</span>' : `<span>${esc(c.model || '默认模型')}</span>`}
           </div>
         </div>`;
-    }).join('') : `<div class="list grid-span-full">${renderEmptyState('暂无活跃上下文')}</div>`;
+    }).join('') : '';
 
     const hits = data.hits || [];
     const hasQuery = $('session-search-input').value.trim().length > 0;
@@ -1975,12 +1894,6 @@
       }
       if (state.view === 'dock' && activeKind !== 'cdp') {
         loadDock(false);
-      }
-      if (state.view === 'colab' && activeKind !== 'cdp') {
-        loadColabWorkbench(false);
-      }
-      if (state.view === 'perks' && activeKind !== 'cdp') {
-        loadPerks(false);
       }
     }, delay);
   }
@@ -2314,11 +2227,9 @@
       { id: 'telemetry', label: '账单', meta: '视图 · 2', kw: 'billing telemetry spend cost tokens usage', run: () => switchView('telemetry') },
       { id: 'sessions', label: '会话', meta: '视图 · 3', kw: 'sessions conversations history search context', run: () => switchView('sessions') },
       { id: 'dock', label: '子代理', meta: '视图 · 4', kw: 'subagents dock gemini background tasks', run: () => switchView('dock') },
-      { id: 'colab', label: '算力 · Colab 云模型工作台', meta: '视图 · 5', kw: 'colab compute gpu gguf workbench vm', run: () => switchView('colab') },
-      { id: 'perks', label: '权益 · Ultra 全家桶与防反薅', meta: '视图 · 6', kw: 'perks ultra gcp credits budget api key', run: () => switchView('perks') },
-      { id: 'doctor', label: '体检', meta: '视图 · 7', kw: 'doctor health check fix cdp diagnostics', run: () => switchView('doctor') },
-      { id: 'storage', label: '缓存', meta: '视图 · 8', kw: 'storage cache disk clean brain', run: () => switchView('storage') },
-      { id: 'settings', label: '设置', meta: '视图 · 9', kw: 'settings config preferences theme language', run: () => switchView('settings') },
+      { id: 'doctor', label: '体检', meta: '视图 · 5', kw: 'doctor health check fix cdp diagnostics', run: () => switchView('doctor') },
+      { id: 'storage', label: '缓存', meta: '视图 · 6', kw: 'storage cache disk clean brain', run: () => switchView('storage') },
+      { id: 'settings', label: '设置', meta: '视图 · 7', kw: 'settings config preferences theme language', run: () => switchView('settings') },
     ].filter(matchItem);
     if (views.length) groups.push({ title: '页面', items: views });
 
@@ -2366,8 +2277,6 @@
 
     const actions = [
       { label: '复制最新会话交接简报', meta: '交接', kw: 'handoff export copy session markdown redact', run: () => copyLatestHandoff(null) },
-      { label: '一键部署云端 GGUF 模型', meta: '算力', kw: 'deploy gguf huggingface colab gpu model', run: () => { switchView('colab'); $('cw-repo')?.focus(); } },
-      { label: 'Ultra 权益与 GCP 防反薅体检', meta: '权益', kw: 'ultra perks gcp budget guard audit', run: () => { switchView('perks'); loadPerks(true); } },
       { label: '派发后台任务', meta: '子代理', kw: 'dispatch subagent dock background task', run: () => { switchView('dock'); openDockDispatchModal(); } },
       { label: '新建实例', meta: '操作', kw: 'new create profile instance sandbox', run: () => openCreateModal() },
       { label: '同步窗口浮窗', meta: '操作', kw: 'sync hud cdp overlay window', run: () => $('btn-cdp-now')?.click() },
@@ -2533,8 +2442,8 @@
 
     $('dtl-close-btn').addEventListener('click', () => closeModal($('detail-modal')));
 
-    // 点击遮罩关闭模态框（统一覆盖全部 8 个模态框，并防提交中误关）
-    ['create-modal', 'confirm-modal', 'detail-modal', 'quick-find-modal', 'recap-modal', 'dock-dispatch-modal', 'dock-prepare-modal', 'colab-start-modal'].forEach((mid) => {
+    // 点击遮罩关闭模态框（统一覆盖全部 7 个模态框，并防提交中误关）
+    ['create-modal', 'confirm-modal', 'detail-modal', 'quick-find-modal', 'recap-modal', 'dock-dispatch-modal', 'dock-prepare-modal'].forEach((mid) => {
       const mEl = $(mid);
       if (!mEl) return;
       mEl.addEventListener('click', (e) => {
@@ -2631,13 +2540,6 @@
         return;
       }
 
-      const bindMenuBtn = e.target.closest('button[data-colab-act="bind-menu"]');
-      if (bindMenuBtn) {
-        e.stopPropagation();
-        openColabBindPop(bindMenuBtn);
-        return;
-      }
-
       if (!e.target.closest('#pop-host')) {
         closePop();
       }
@@ -2708,13 +2610,6 @@
         if (recBtn.dataset.recAct === 'handoff') {
           await copyLatestHandoff(recBtn);
         }
-        return;
-      }
-
-      // Colab 云算力操作（委托至 js/colab-perks.js）
-      const colabBtn = e.target.closest('button[data-colab-act]');
-      if (colabBtn) {
-        await handleColabRadarAction(colabBtn);
         return;
       }
 
@@ -3033,8 +2928,8 @@
         else if (state.view === 'storage') loadCache();
         return;
       }
-      const viewShortcutOrder = ['overview', 'telemetry', 'sessions', 'dock', 'colab', 'perks', 'doctor', 'storage', 'settings'];
-      if (e.key >= '1' && e.key <= '9') {
+      const viewShortcutOrder = ['overview', 'telemetry', 'sessions', 'dock', 'doctor', 'storage', 'settings'];
+      if (e.key >= '1' && e.key <= '7') {
         const targetView = viewShortcutOrder[Number(e.key) - 1];
         if (targetView) {
           e.preventDefault();
@@ -3254,11 +3149,10 @@
     $('session-export-digest')?.addEventListener('click', () => exportSelectedSessions('digest'));
     $('session-export-handoff')?.addEventListener('click', () => exportSelectedSessions('handoff'));
 
-    // 体检 / 缓存 / 设置 / 更新助手 / 子代理 / Colab 算力 / Ultra 权益模块事件绑定
+    // 体检 / 缓存 / 设置 / 更新助手 / 子代理模块事件绑定
     const wireCtx = { api, switchView, loadOverview, renderOverview, openExternalLink, syncFieldLabel, syncAllSelectLabels };
     wireSettingsViewsEvents(wireCtx);
     wireDockEvents(wireCtx);
-    wireColabPerksEvents(wireCtx);
 
     // 新建隔离实例模态框提交（带防重复提交与内联中文错误反馈）
     $('create-profile-form').addEventListener('submit', async (e) => {
@@ -3375,9 +3269,6 @@
   requestAnimationFrame(() => syncAllSegs(true));
   connectSSE();
   loadOverview(false);
-  if (qs.get('panel') !== '1') {
-    api('/api/perks').then((p) => { state.perks = p; syncPerksNavBadge(p); }).catch(() => {});
-  }
   const applyRouteFromHash = () => {
     const route = parseHashRoute();
     if (!route) return false;

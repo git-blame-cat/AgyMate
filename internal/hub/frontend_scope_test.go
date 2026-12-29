@@ -33,7 +33,6 @@ func TestFrontendJSSyntaxCheck(t *testing.T) {
 		filepath.Join("js", "workbench.js"),
 		filepath.Join("js", "recap.js"),
 		filepath.Join("js", "dock-panel.js"),
-		filepath.Join("js", "colab-perks.js"),
 		filepath.Join("js", "settings-views.js"),
 		"app.js",
 	}
@@ -73,7 +72,7 @@ if (scriptSrcs.length === 0) {
 
 // 1. 静态词法与跨 IIFE 未声明符号审计（排除 i18n.js，仅审计共享 window.__agymate 的业务模块）
 const appModules = scriptSrcs.filter((s) => s !== 'i18n.js');
-const expectedModules = ['js/utils.js', 'js/modals.js', 'js/charts.js', 'js/workbench.js', 'js/recap.js', 'js/dock-panel.js', 'js/colab-perks.js', 'js/settings-views.js', 'app.js'];
+const expectedModules = ['js/utils.js', 'js/modals.js', 'js/charts.js', 'js/workbench.js', 'js/recap.js', 'js/dock-panel.js', 'js/settings-views.js', 'app.js'];
 for (const req of expectedModules) {
   if (!appModules.includes(req)) {
     console.error('index.html 缺少预期脚本:', req);

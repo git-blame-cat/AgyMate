@@ -249,13 +249,6 @@
       $('cfg-warn-quota').value = cfg.quotaWarnPct ?? 20;
       $('cfg-warn-ctx').value = cfg.contextWarnPct ?? 80;
 
-      setSwitch('cfg-colab-enabled', !!cfg.colab?.enabled);
-      $('cfg-colab-poll').value = cfg.colab?.pollIntervalSec ?? 60;
-      $('cfg-colab-allowance').value = cfg.colab?.monthlyAllowance ?? 2000;
-      $('cfg-colab-warnmin').value = cfg.colab?.warnActiveMinutes ?? 30;
-      $('cfg-colab-lowccu').value = cfg.colab?.lowBalanceCcu ?? 200;
-      $('cfg-colab-cli').value = cfg.colab?.cliPath || '';
-
       setSwitch('cfg-dock-enabled', !!cfg.dock?.enabled);
       if ($('cfg-dock-statedir')) $('cfg-dock-statedir').value = cfg.dock?.stateDir || '';
       if ($('cfg-dock-maxidle')) $('cfg-dock-maxidle').value = cfg.dock?.maxIdlePerMount ?? 3;
@@ -621,14 +614,6 @@
           ultraMonthlyUsd: $('cfg-price-sub').value.trim() === '' ? 0 : Math.max(0, Number($('cfg-price-sub').value)),
         },
         paths: base.paths || {},
-        colab: {
-          enabled: getSwitch('cfg-colab-enabled'),
-          cliPath: $('cfg-colab-cli').value.trim(),
-          pollIntervalSec: numOr('cfg-colab-poll', 60),
-          monthlyAllowance: numOr('cfg-colab-allowance', 2000),
-          warnActiveMinutes: numOr('cfg-colab-warnmin', 30),
-          lowBalanceCcu: numOr('cfg-colab-lowccu', 200),
-        },
         dock: {
           enabled: getSwitch('cfg-dock-enabled'),
           stateDir: $('cfg-dock-statedir')?.value.trim() || '',

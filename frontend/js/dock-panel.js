@@ -91,6 +91,7 @@
         getState().fleet = snap;
         renderDockFleet();
         renderDockGuardianPane();
+        if (getState().dock) renderDock();
       } catch (err) {
         if (refresh) showStatus('加载 Dock 舰队遥测失败：' + humanizeError(err), 'err');
       } finally {
@@ -600,8 +601,22 @@
             </div>
           </div>`;
       } else if (snap.trusted === false) {
+        const fl = getState().fleet || getState().overview?.geminiDockFleet || {};
+        const cliSwarmActive = running.length > 0 || Number(fl.activeCount || 0) > 0 || Number(fl.totalRuns24h || 0) > 0;
         banner.hidden = false;
-        banner.innerHTML = `
+        if (cliSwarmActive) {
+          banner.innerHTML = `
+          <div class="dock-alert">
+            <div class="dock-alert-text">
+              <b>Web 后台直派需辅助功能权限 · CLI / Swarm 通道已就绪</b>
+              <span>当前 CLI / Swarm 通道运行正常；如需 Web 后台直接派发，可在「系统设置 → 隐私与安全性 → 辅助功能」勾选 AgyMate 与助手。</span>
+            </div>
+            <div class="dock-alert-acts">
+              <button type="button" class="text" data-dock-banner="recheck">重新检测</button>
+            </div>
+          </div>`;
+        } else {
+          banner.innerHTML = `
           <div class="dock-alert err">
             <div class="dock-alert-text">
               <b>缺少辅助功能权限</b>
@@ -611,6 +626,7 @@
               <button type="button" class="text" data-dock-banner="recheck">重新检测</button>
             </div>
           </div>`;
+        }
       } else {
         banner.hidden = true;
         banner.innerHTML = '';

@@ -1568,7 +1568,7 @@ assert.strictEqual(sandbox.window.__agymate.getLocalStorage(), null);
 assert.strictEqual(sandbox.window.__agymate.safeStorageGet('agymate-theme'), null);
 sandbox.window.__agymate.safeStorageSet('agymate-theme', 'dark');
 sandbox.window.__agymate.safeStorageRemove('agymate-theme');
-for (const fn of ['fmtMoney', 'openModal', 'renderTrendSVG', 'renderColabWorkbench', 'buildRecapSVG']) {
+for (const fn of ['fmtMoney', 'openModal', 'renderTrendSVG', 'renderDockRadar', 'buildRecapSVG']) {
   assert.strictEqual(typeof sandbox.window.__agymate[fn], 'function', 'missing exported helper: ' + fn);
 }
 `

@@ -36,23 +36,6 @@ function numOr(id, def) {
   return Number.isFinite(n) ? n : def;
 }
 
-function localizeColabState(st) {
-  const map = {
-    provisioning: '配置中',
-    deploying: '部署中',
-    starting: '启动中',
-    running: '运行中',
-    ready: '已就绪',
-    done: '已完成',
-    open: '已打开',
-    queued: '排队中',
-    failed: '已失败',
-    stopped: '已停止',
-  };
-  const key = String(st || '').toLowerCase();
-  return map[key] || st || '--';
-}
-
 function getLocalStorage() {
   try { return window.localStorage || null; } catch { return null; }
 }
@@ -553,7 +536,6 @@ function localizeCompactAdvice(reason) {
     esc,
     shellQuote,
     numOr,
-    localizeColabState,
     getLocalStorage,
     safeStorageGet,
     safeStorageSet,

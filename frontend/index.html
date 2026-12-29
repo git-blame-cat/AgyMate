@@ -123,16 +123,6 @@
             <svg class="nav-more-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </summary>
           <div class="nav-more-list" role="tablist" aria-label="更多模块">
-            <button type="button" class="opt tone-focus" role="tab" aria-selected="false" data-view="colab">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg>
-              <span>算力</span>
-              <span class="opt-badge" id="badge-colab" hidden>0</span>
-            </button>
-            <button type="button" class="opt tone-focus" role="tab" aria-selected="false" data-view="perks">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M12 12 20 7.5M12 12v9M12 12 4 7.5"/></svg>
-              <span>权益</span>
-              <span class="opt-badge warn" id="badge-perks" hidden>1</span>
-            </button>
             <button type="button" class="opt tone-focus" role="tab" aria-selected="false" data-view="doctor">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h4l2.5-6 3.5 12 2.5-6H20"/></svg>
               <span>体检</span>
@@ -211,8 +201,6 @@
         <button type="button" class="mnav-btn mnav-secondary tone-focus" data-view="telemetry">账单</button>
         <button type="button" class="mnav-btn tone-focus" data-view="sessions">会话</button>
         <button type="button" class="mnav-btn tone-focus" data-view="dock">子代理</button>
-        <button type="button" class="mnav-btn tone-focus" data-view="colab">算力</button>
-        <button type="button" class="mnav-btn mnav-secondary tone-focus" data-view="perks">权益</button>
         <button type="button" class="mnav-btn mnav-secondary tone-focus" data-view="doctor">体检</button>
         <button type="button" class="mnav-btn mnav-secondary tone-focus" data-view="storage">缓存</button>
         <button type="button" class="mnav-btn mnav-secondary tone-focus" data-view="settings">设置</button>
@@ -227,7 +215,6 @@
           <div id="version-sync-banner" class="forensics-banner" hidden></div>
 
           <div id="recommend-strip-host"></div>
-          <div id="colab-radar-urgent-host"></div>
           <div id="dock-radar-host"></div>
           <div id="geminidock-fleet-host"></div>
 
@@ -242,7 +229,6 @@
             <div class="subscription-usage" id="instance-grid"></div>
           </div>
 
-          <div id="colab-radar-host"></div>
         </section>
 
         <!-- 视图 2：账单 -->
@@ -350,7 +336,7 @@
             <div class="list" id="live-sessions-list"></div>
           </div>
 
-          <div class="section-block">
+          <div class="section-block" id="sessions-context-section" hidden>
             <div class="row-head"><span class="label">上下文</span></div>
             <div class="subscription-usage" id="context-cards"></div>
           </div>
@@ -453,215 +439,6 @@
           </div>
         </section>
 
-        <!-- 视图 3.6：算力 (Colab 云端模型工作台) -->
-        <section class="view-panel" id="view-colab" hidden>
-          <div class="page-header actions-bar">
-            <div class="page-title-group">
-              <span class="badge mono" id="colab-wb-cli-pill">检测中…</span>
-            </div>
-            <div class="page-header-actions">
-              <button type="button" class="text" id="btn-colab-wb-check">检测 CLI</button>
-              <button type="button" class="text" id="btn-colab-wb-login">+ 绑定账号</button>
-              <button type="button" class="text" id="btn-colab-vm-start">+ 启动 GPU</button>
-              <button type="button" class="text danger-outline" id="btn-colab-wb-nuke">一键清场</button>
-            </div>
-          </div>
-
-          <div id="colab-cli-banner" hidden></div>
-
-          <div class="stats" id="colab-wb-kpis"></div>
-
-          <div class="section-block">
-            <div class="row-head">
-              <span class="label">部署 Hugging Face GGUF</span>
-            </div>
-            <div class="cw-presets" id="colab-presets-bar"></div>
-            <form id="colab-deploy-form" class="cw-form">
-              <div class="cw-row">
-                <div class="cw-field cw-grow">
-                  <div class="dock-dir-row">
-                    <input type="text" class="set-field mono" id="cw-repo" required placeholder="unsloth/Qwen3-30B-A3B-GGUF" aria-label="Hugging Face GGUF 仓库">
-                    <button type="button" class="text" id="btn-cw-inspect">显存匹配</button>
-                  </div>
-                </div>
-                <div class="cw-field cw-field-auto">
-                  <button type="button" class="field" data-select="cw-gpu" id="cw-gpu" aria-label="加速卡">
-                    <span class="v">L4 (24GB)</span>
-                    <span class="chev"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 3.75 5 6.25 7.5 3.75" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-                  </button>
-                </div>
-                <div class="cw-field cw-field-auto">
-                  <button type="submit" class="text primary" id="btn-cw-deploy">部署模型</button>
-                </div>
-              </div>
-              <div id="cw-inspect-result" class="cw-inspect-box" hidden></div>
-              <details class="cw-adv">
-                <summary>高级选项</summary>
-                <div class="cw-row cw-row-compact">
-                  <div class="cw-field">
-                    <label class="label" for="cw-quant">量化精度</label>
-                    <input type="text" class="set-field mono" id="cw-quant" value="auto" placeholder="auto / Q4_K_M">
-                  </div>
-                  <div class="cw-field">
-                    <label class="label" for="cw-min-vram">最低显存 (GiB)</label>
-                    <input type="number" class="set-field" id="cw-min-vram" min="0" max="80" value="0" placeholder="60">
-                  </div>
-                  <div class="cw-field">
-                    <label class="label" for="cw-local-port">本地端口</label>
-                    <input type="number" class="set-field" id="cw-local-port" min="0" max="65535" value="0">
-                  </div>
-                  <div class="cw-field">
-                    <label class="label" for="cw-max-hours">看门狗时长 (h)</label>
-                    <input type="number" class="set-field" id="cw-max-hours" min="0.5" max="24" step="0.5" value="4">
-                  </div>
-                  <div class="cw-field">
-                    <label class="label" for="cw-idle-min">空闲释放 (m)</label>
-                    <input type="number" class="set-field" id="cw-idle-min" min="0" max="240" value="30">
-                  </div>
-                  <div class="cw-field">
-                    <label class="label" for="cw-spend-cap">CCU 上限</label>
-                    <input type="number" class="set-field" id="cw-spend-cap" min="0" max="2000" step="10" value="0">
-                  </div>
-                  <div class="cw-field">
-                    <label class="label" for="cw-ctx">上下文长度</label>
-                    <input type="number" class="set-field" id="cw-ctx" min="0" max="262144" step="1024" value="0">
-                  </div>
-                  <div class="cw-field">
-                    <label class="label" for="cw-alias">OpenAI 模型别名</label>
-                    <input type="text" class="set-field mono" id="cw-alias" placeholder="可选">
-                  </div>
-                  <div class="cw-field">
-                    <label class="label" for="cw-session">复用已有会话</label>
-                    <input type="text" class="set-field mono" id="cw-session" placeholder="留空新开">
-                  </div>
-                  <div class="cw-field">
-                    <label class="label" for="cw-apikey">API Key</label>
-                    <input type="password" class="set-field mono" id="cw-apikey" placeholder="可选">
-                  </div>
-                  <div class="cw-field">
-                    <label class="label" for="cw-hftoken">HF Token</label>
-                    <input type="password" class="set-field mono" id="cw-hftoken" placeholder="hf_...">
-                  </div>
-                </div>
-              </details>
-            </form>
-          </div>
-
-          <div class="section-block">
-            <div class="row-head">
-              <span class="label">模型部署与离线作业</span>
-              <div class="acts" id="colab-deployments-meta"></div>
-            </div>
-            <div class="list" id="colab-deployments-list"></div>
-          </div>
-
-          <div class="section-block">
-            <div class="row-head">
-              <span class="label">活跃云端 GPU 与安全看门狗</span>
-              <div class="acts" id="colab-sessions-meta"></div>
-            </div>
-            <div class="list" id="colab-sessions-list"></div>
-          </div>
-
-          <div class="section-block">
-            <div class="row-head">
-              <span class="label">本地端口转发</span>
-              <form id="colab-tunnel-form" class="acts dock-inline-form">
-                <input type="text" class="set-field mono cw-mini-in" id="ct-session" placeholder="会话名" required>
-                <input type="number" class="set-field cw-port-in" id="ct-remote" min="1" max="65535" value="8000" title="VM 端口">
-                <input type="number" class="set-field cw-port-in" id="ct-local" min="0" max="65535" value="0" title="本地端口">
-                <button type="submit" class="text" id="btn-ct-start">开启转发</button>
-              </form>
-            </div>
-            <div class="list" id="colab-tunnels-list"></div>
-          </div>
-
-          <div class="section-block">
-            <div class="row-head">
-              <span class="label">离线 Notebook 执行</span>
-            </div>
-            <form id="colab-notebook-form" class="cw-row cw-row-compact">
-              <div class="cw-field cw-grow">
-                <input type="url" class="set-field mono" id="nb-url" required placeholder="https://github.com/.../demo.ipynb">
-              </div>
-              <div class="cw-field">
-                <input type="text" class="set-field mono" id="nb-params" placeholder='{"epochs":3}'>
-              </div>
-              <div class="cw-field cw-field-auto">
-                <button type="button" class="field" data-select="nb-gpu" id="nb-gpu" aria-label="加速卡">
-                  <span class="v">T4</span>
-                  <span class="chev"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 3.75 5 6.25 7.5 3.75" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-                </button>
-              </div>
-              <div class="cw-field cw-field-auto">
-                <button type="submit" class="text" id="btn-nb-run">后台执行</button>
-              </div>
-            </form>
-          </div>
-        </section>
-
-        <!-- 视图 3.7：权益 -->
-        <section class="view-panel" id="view-perks" hidden>
-          <div class="page-header actions-bar">
-            <div class="page-header-actions">
-              <button type="button" class="field" data-select="perks-tier-select" id="perks-tier-select" aria-label="订阅套餐档位">
-                <span class="v">自动识别套餐</span>
-                <span class="chev"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 3.75 5 6.25 7.5 3.75" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              </button>
-              <button type="button" class="text primary" id="btn-perks-probe">深度体检</button>
-            </div>
-          </div>
-
-          <div class="perks-hero" id="perks-roi-hero"></div>
-
-          <div class="section-block">
-            <div class="row-head">
-              <span class="label">独立额度池</span>
-            </div>
-            <div class="perks-grid" id="perks-matrix"></div>
-          </div>
-
-          <div class="section-block">
-            <div class="row-head">
-              <span class="label">GCP 赠金与预算护栏</span>
-              <div class="acts" id="perks-gcp-meta"></div>
-            </div>
-            <div class="list" id="perks-claim-steps"></div>
-            <div class="perks-flat" id="perks-gcloud-card"></div>
-          </div>
-
-          <div class="section-block">
-            <div class="row-head">
-              <span class="label">GEMINI_API_KEY 管理</span>
-              <div class="acts" id="perks-key-meta"></div>
-            </div>
-            <div class="perks-flat" id="perks-apikey-card">
-              <div id="perks-apikey-status"></div>
-              <form id="perks-apikey-form" class="cw-row cw-row-compact">
-                <div class="cw-field cw-grow">
-                  <input type="password" class="set-field mono" id="perks-apikey-input" autocomplete="off" placeholder="AIza...">
-                </div>
-                <div class="cw-field cw-submit-col">
-                  <div class="acts">
-                    <button type="submit" class="text" id="btn-perks-key-save">保存并验活</button>
-                    <button type="button" class="text" id="btn-perks-key-verify">重新验活</button>
-                    <button type="button" class="text danger-outline" id="btn-perks-key-clear">清除密钥</button>
-                  </div>
-                </div>
-              </form>
-              <div class="perks-snippets" id="perks-snippets-list"></div>
-            </div>
-          </div>
-
-          <div class="section-block">
-            <div class="row-head">
-              <span class="label">第三方编程代理</span>
-              <span class="perks-pilot-note mono" id="perks-pilot-meta" hidden></span>
-            </div>
-            <div class="list" id="perks-agents-list"></div>
-          </div>
-        </section>
-
         <!-- 视图 4：体检 -->
         <section class="view-panel" id="view-doctor" hidden>
           <div class="page-header actions-bar">
@@ -721,7 +498,6 @@
             <button type="button" class="settings-tab on" role="tab" aria-selected="true" data-stab="general">常规与计价</button>
             <button type="button" class="settings-tab" role="tab" aria-selected="false" data-stab="window">窗口浮窗</button>
             <button type="button" class="settings-tab" role="tab" aria-selected="false" data-stab="notify">通知</button>
-            <button type="button" class="settings-tab" role="tab" aria-selected="false" data-stab="colab">Colab 算力</button>
             <button type="button" class="settings-tab" role="tab" aria-selected="false" data-stab="dock">子代理</button>
           </div>
 
@@ -918,41 +694,6 @@
                       <div class="name">签名密钥</div>
                     </div>
                     <input type="password" class="set-field wide mono" id="cfg-wh-secret" autocomplete="off" placeholder="HMAC-SHA256（可选）">
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- 分组 4：Colab 算力 -->
-            <div class="settings-pane" data-spane="colab" hidden>
-              <div class="section-block">
-                <div class="row-head"><span class="label">Google Colab</span></div>
-                <div class="list" id="set-group-colab">
-                  <div class="row pref">
-                    <div class="who"><div class="name">启用算力监控</div></div>
-                    <button type="button" class="switch" role="switch" aria-checked="false" id="cfg-colab-enabled"><i></i></button>
-                  </div>
-                  <div class="row pref">
-                    <div class="who"><div class="name">轮询间隔 (s)</div></div>
-                    <input type="number" class="set-field" id="cfg-colab-poll" min="15" max="600">
-                  </div>
-                  <div class="row pref">
-                    <div class="who"><div class="name">月额度基准</div></div>
-                    <input type="number" class="set-field" id="cfg-colab-allowance" step="100" min="100" max="10000">
-                  </div>
-                  <div class="row pref">
-                    <div class="who"><div class="name">挂机告警 (m)</div></div>
-                    <input type="number" class="set-field" id="cfg-colab-warnmin" min="5" max="1440">
-                  </div>
-                  <div class="row pref">
-                    <div class="who"><div class="name">低余额预警线</div></div>
-                    <input type="number" class="set-field" id="cfg-colab-lowccu" min="0" max="5000">
-                  </div>
-                  <div class="row pref stack-narrow">
-                    <div class="who">
-                      <div class="name">CLI 路径</div>
-                    </div>
-                    <input type="text" class="set-field wide mono" id="cfg-colab-cli" placeholder="内置 OAuth">
                   </div>
                 </div>
               </div>
@@ -1279,73 +1020,6 @@
     </div>
   </div>
 
-  <!-- 模态框 8：启动 Colab GPU 会话 -->
-  <div class="modal tone-modal-scrim" id="colab-start-modal" hidden>
-    <div class="dialog tone-glass-floating" role="dialog" aria-modal="true" aria-labelledby="cs-title">
-      <form id="colab-start-form" class="editor framed">
-        <div class="ehead">
-          <div class="ehead-main">
-            <div class="ehead-titles">
-              <b id="cs-title">启动 Colab GPU</b>
-            </div>
-          </div>
-          <button type="button" class="icon modal-close" id="cs-close-btn" aria-label="关闭">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-          </button>
-        </div>
-        <div class="ebody">
-          <div class="modal-fields">
-            <div class="row pref stack-narrow">
-              <div class="who"><div class="name">会话名（可选）</div></div>
-              <input type="text" class="set-field mono" id="cs-name" placeholder="a100-work">
-            </div>
-            <div class="row pref">
-              <div class="who"><div class="name">加速卡规格</div></div>
-              <button type="button" class="field" data-select="cs-gpu" id="cs-gpu" aria-label="加速卡规格">
-                <span class="v">L4 (24GB)</span>
-                <span class="chev"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 3.75 5 6.25 7.5 3.75" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              </button>
-            </div>
-            <div class="row pref">
-              <div class="who">
-                <div class="name">最低显存 (GiB)</div>
-              </div>
-              <input type="number" class="set-field" id="cs-min-vram" min="0" max="80" value="0" placeholder="60">
-            </div>
-            <div class="row pref">
-              <div class="who">
-                <div class="name">高系统内存 (--high-mem)</div>
-              </div>
-              <button type="button" class="switch" role="switch" aria-checked="false" id="cs-highmem"><i></i></button>
-            </div>
-            <div class="row pref">
-              <div class="who"><div class="name">看门狗最长运行 (小时)</div></div>
-              <input type="number" class="set-field" id="cs-max-hours" min="0.5" max="24" step="0.5" value="4">
-            </div>
-            <div class="row pref">
-              <div class="who">
-                <div class="name">空闲自动释放 (分钟)</div>
-              </div>
-              <input type="number" class="set-field" id="cs-idle-min" min="0" max="240" value="30">
-            </div>
-            <div class="row pref">
-              <div class="who"><div class="name">CCU 上限 / 止损底线</div></div>
-              <div class="acts">
-                <input type="number" class="set-field cw-port-in" id="cs-spend-cap" min="0" max="2000" value="0" placeholder="上限">
-                <input type="number" class="set-field cw-port-in" id="cs-bal-floor" min="0" max="2000" value="0" placeholder="底线">
-              </div>
-            </div>
-          </div>
-          <div class="err-line" id="cs-error" role="alert" hidden></div>
-        </div>
-        <div class="bar">
-          <button type="button" class="text" id="cs-cancel-btn">取消</button>
-          <button type="submit" class="text primary" id="cs-submit-btn">启动 VM</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
   <div class="pop tone-glass-floating" id="pop-host" role="listbox" hidden></div>
   <div class="tip-pop tone-glass-floating" id="tip-host" role="tooltip" hidden></div>
   <div class="status lift tone-glass-floating" id="status-pill" role="status" aria-live="polite" hidden></div>
@@ -1356,7 +1030,6 @@
   <script src="/js/workbench.js"></script>
   <script src="/js/recap.js"></script>
   <script src="/js/dock-panel.js"></script>
-  <script src="/js/colab-perks.js"></script>
   <script src="/js/settings-views.js"></script>
   <script src="/app.js"></script>
 </body>
