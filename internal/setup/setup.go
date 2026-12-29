@@ -35,12 +35,8 @@ type Options struct {
 	NoHooks             bool
 	NoSidecar           bool
 	NoPlugin            bool
-	WithMagpie          bool
-	NoMagpie            bool
-	MagpieDevDir        string
 	NoWait              bool
 	AntigravityPluginFS fs.FS
-	MagpiePluginFS      fs.FS
 	HomeDir             string // optional override for testing
 }
 
@@ -408,27 +404,7 @@ func Run(ctx context.Context, opts Options) Report {
 		}
 	}
 
-	// Step 6: Optional Magpie Page Plugin
-	if opts.Minimal || opts.NoMagpie {
-		rep.Steps = append(rep.Steps, StepResult{
-			ID:      "magpie",
-			Title:   "Magpie 页面插件（可选）",
-			Status:  "skipped",
-			Summary: skipReason(opts.Minimal, "--no-magpie"),
-		})
-	} else if iso.any() {
-		rep.Steps = append(rep.Steps, StepResult{
-			ID:      "magpie",
-			Title:   "Magpie 页面插件（可选）",
-			Status:  "skipped",
-			Summary: fmt.Sprintf("检测到隔离环境（%s），跳过宿主机 Magpie 插件操作", iso.reason),
-		})
-	} else {
-		mStep := stepInstallMagpiePlugin(ctx, home, opts.MagpiePluginFS, opts.WithMagpie, opts.MagpieDevDir, opts.DryRun)
-		rep.Steps = append(rep.Steps, mStep)
-	}
-
-	// Step 7: Refresh running Language Servers + wait for Hub readiness + sync HUD
+	// Step 6: Refresh running Language Servers + wait for Hub readiness + sync HUD
 	if opts.DryRun || opts.NoWait || iso.any() {
 		reason := "预览模式不触发运行时刷新"
 		if !opts.DryRun && opts.NoWait {
@@ -537,8 +513,15 @@ func Uninstall(ctx context.Context, opts UninstallOptions) Report {
 			Status:  "skipped",
 			Summary: "已通过 --keep-app 保留桌面应用与启动器",
 		})
+	} else if skipHostComponents {
+		rep.Steps = append(rep.Steps, StepResult{
+			ID:      "desktop",
+			Title:   "移除 AgyMate 桌面应用、启动器与日志",
+			Status:  "skipped",
+			Summary: fmt.Sprintf("检测到隔离环境（%s），跳过宿主机桌面应用与日志清理", iso.reason),
+		})
 	} else {
-		targets := desktopCleanupTargets(home)
+		targets := desktopCleanupTargets(home, !iso.any())
 		if len(targets) == 0 {
 			rep.Steps = append(rep.Steps, StepResult{
 				ID:      "desktop",
@@ -723,54 +706,7 @@ func Uninstall(ctx context.Context, opts UninstallOptions) Report {
 		})
 	}
 
-	// 5. Remove Magpie Page Plugin registration & directory
-	magpieDir := filepath.Join(home, ".local", "share", "agymate", "magpie-plugin")
-	if skipHostComponents {
-		rep.Steps = append(rep.Steps, StepResult{
-			ID:      "magpie",
-			Title:   "移除 Magpie 页面插件",
-			Status:  "skipped",
-			Summary: fmt.Sprintf("检测到隔离环境（%s），跳过宿主机 Magpie 插件移除", iso.reason),
-		})
-	} else if opts.DryRun {
-		rep.Steps = append(rep.Steps, StepResult{
-			ID:      "magpie",
-			Title:   "移除 Magpie 页面插件",
-			Status:  "dry_run",
-			Summary: "将尝试反注册并清理 " + magpieDir,
-			Paths:   []string{magpieDir},
-		})
-	} else {
-		var magpieErrs []string
-		if !iso.any() {
-			if magpieBin := findMagpieBinary(); magpieBin != "" {
-				if err := runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "rm", magpieDir); err != nil {
-					magpieErrs = append(magpieErrs, err.Error())
-				}
-				if err := runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "rm", "agymate"); err != nil {
-					magpieErrs = append(magpieErrs, err.Error())
-				}
-			}
-		}
-		if err := os.RemoveAll(magpieDir); err != nil && !os.IsNotExist(err) {
-			magpieErrs = append(magpieErrs, fmt.Sprintf("移除 %s 失败: %v", magpieDir, err))
-		}
-		status := "ok"
-		summary := "已清理 Magpie 插件目录与注册项"
-		if len(magpieErrs) > 0 {
-			status = "warn"
-			summary = fmt.Sprintf("已清理 Magpie 插件目录，部分步骤提示: %s", strings.Join(magpieErrs, "; "))
-		}
-		rep.Steps = append(rep.Steps, StepResult{
-			ID:      "magpie",
-			Title:   "移除 Magpie 页面插件",
-			Status:  status,
-			Summary: summary,
-			Paths:   []string{magpieDir},
-		})
-	}
-
-	// 6. Optional data purge (--purge)
+	// 5. Optional data purge (--purge)
 	cfgDir := filepath.Dir(cfgPath)
 	stateDir := filepath.Dir(statePath)
 	purgeTargets := collectPurgeTargets(home, cfgPath, tokPath, statePath)
@@ -870,11 +806,13 @@ func loadConfigFromPath(cfgPath string) (config.Config, error) {
 // desktopCleanupTargets returns only fixed AgyMate-owned desktop app, launcher
 // and log paths. Launcher bundles are accepted only when their Info.plist carries
 // an io.agymate.* bundle id, so unrelated apps are never removed.
-func desktopCleanupTargets(home string) []string {
+func desktopCleanupTargets(home string, includeSystemApp bool) []string {
 	var out []string
-	mainApp := "/Applications/AgyMate.app"
-	if _, err := os.Stat(mainApp); err == nil {
-		out = append(out, mainApp)
+	if includeSystemApp {
+		mainApp := "/Applications/AgyMate.app"
+		if _, err := os.Stat(mainApp); err == nil {
+			out = append(out, mainApp)
+		}
 	}
 	appsDir := filepath.Join(home, "Applications")
 	entries, _ := os.ReadDir(appsDir)
@@ -929,7 +867,7 @@ func collectPurgeTargets(home, cfgPath, tokPath, statePath string) []string {
 			}
 		}
 	}
-	handleFile(cfgPath, tokPath, config.PricingPath(), config.ColabAccountsPath())
+	handleFile(cfgPath, tokPath, config.PricingPath())
 	handleFile(statePath)
 	return out
 }
@@ -1111,7 +1049,7 @@ func stepInstallAntigravityPlugin(ctx context.Context, home string, cfg config.C
 
 	var installed []string
 	for _, dst := range targets {
-		if err := extractPluginTree(pluginFS, dst, binPath, true); err != nil {
+		if err := doctor.ExtractEmbeddedPluginTree(pluginFS, dst, binPath); err != nil {
 			return StepResult{
 				ID:      "plugin",
 				Title:   "Antigravity 原生插件 & MCP App",
@@ -1143,91 +1081,6 @@ func stepInstallAntigravityPlugin(ctx context.Context, home string, cfg config.C
 		Status:  "ok",
 		Summary: fmt.Sprintf("已同步安装 %d 处插件目录%s", len(installed), validateNote),
 		Paths:   installed,
-	}
-}
-
-func stepInstallMagpiePlugin(ctx context.Context, home string, magpieFS fs.FS, force bool, devDir string, dryRun bool) StepResult {
-	magpieBin := findMagpieBinary()
-	if magpieBin == "" && !force && strings.TrimSpace(devDir) == "" {
-		return StepResult{
-			ID:      "magpie",
-			Title:   "Magpie 页面插件（可选）",
-			Status:  "skipped",
-			Summary: "未检测到 Magpie 客户端（可随时通过 `agymate setup --with-magpie` 单独启用）",
-		}
-	}
-
-	dst := filepath.Join(home, ".local", "share", "agymate", "magpie-plugin")
-	target := dst
-	if strings.TrimSpace(devDir) != "" {
-		target = config.ExpandPath(strings.TrimSpace(devDir))
-	}
-
-	if dryRun {
-		return StepResult{
-			ID:      "magpie",
-			Title:   "Magpie 页面插件（可选）",
-			Status:  "dry_run",
-			Summary: "将同步并注册 Magpie 页面插件: " + target,
-			Paths:   []string{target},
-		}
-	}
-
-	if strings.TrimSpace(devDir) == "" {
-		if magpieFS == nil {
-			return StepResult{
-				ID:      "magpie",
-				Title:   "Magpie 页面插件（可选）",
-				Status:  "skipped",
-				Summary: "未提供内置 Magpie 插件资源",
-			}
-		}
-		if err := extractPluginTree(magpieFS, dst, "", false); err != nil {
-			return StepResult{
-				ID:      "magpie",
-				Title:   "Magpie 页面插件（可选）",
-				Status:  "warn",
-				Summary: fmt.Sprintf("释放 Magpie 插件失败: %v", err),
-			}
-		}
-	}
-
-	if magpieBin != "" {
-		var errs []string
-		if strings.TrimSpace(devDir) != "" {
-			_ = runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "rm", dst)
-		}
-		if err := runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "add", target); err != nil {
-			errs = append(errs, err.Error())
-		}
-		if err := runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "on", target); err != nil {
-			if err2 := runCmdWithTimeout(ctx, 10*time.Second, magpieBin, "plugin", "on", "agymate"); err2 != nil {
-				errs = append(errs, err.Error())
-			}
-		}
-		if len(errs) > 0 {
-			return StepResult{
-				ID:      "magpie",
-				Title:   "Magpie 页面插件（可选）",
-				Status:  "warn",
-				Summary: fmt.Sprintf("Magpie 插件注册存在异常: %s", strings.Join(errs, "; ")),
-				Paths:   []string{target},
-			}
-		}
-		return StepResult{
-			ID:      "magpie",
-			Title:   "Magpie 页面插件（可选）",
-			Status:  "ok",
-			Summary: "已注册并启用 Magpie 页面插件: " + target,
-			Paths:   []string{target},
-		}
-	}
-	return StepResult{
-		ID:      "magpie",
-		Title:   "Magpie 页面插件（可选）",
-		Status:  "ok",
-		Summary: "已释放插件文件（未检测到 Magpie 可执行文件，跳过自动注册）: " + target,
-		Paths:   []string{target},
 	}
 }
 
@@ -1375,82 +1228,6 @@ func refreshRunningLanguageServers(ctx context.Context, home string, cfg config.
 	return count
 }
 
-func extractPluginTree(srcFS fs.FS, dst, binPath string, isAntigravityPlugin bool) error {
-	parent := filepath.Dir(dst)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.MkdirTemp(parent, ".agymate-plugin-*.tmp")
-	if err != nil {
-		return err
-	}
-	cleanup := func() { _ = os.RemoveAll(tmp) }
-
-	walkErr := fs.WalkDir(srcFS, ".", func(rel string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		target := filepath.Join(tmp, filepath.FromSlash(rel))
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		data, rerr := fs.ReadFile(srcFS, rel)
-		if rerr != nil {
-			return rerr
-		}
-		// On Windows, rewrite mcp_config.json to invoke the native agymate binary directly (no bash required).
-		if isAntigravityPlugin && runtime.GOOS == "windows" && rel == "mcp_config.json" && strings.TrimSpace(binPath) != "" {
-			cfgDoc := map[string]any{
-				"mcpServers": map[string]any{
-					"hub": map[string]any{
-						"command": binPath,
-						"args":    []string{"mcp"},
-					},
-				},
-			}
-			if b, merr := json.MarshalIndent(cfgDoc, "", "  "); merr == nil {
-				data = append(b, '\n')
-			}
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		mode := os.FileMode(0o644)
-		if strings.HasSuffix(rel, ".sh") {
-			mode = 0o755
-		}
-		return os.WriteFile(target, data, mode)
-	})
-	if walkErr != nil {
-		cleanup()
-		return walkErr
-	}
-
-	// Atomic swap with rollback so an interrupted rename never leaves dst missing.
-	var backup string
-	if _, statErr := os.Stat(dst); statErr == nil {
-		backup = fmt.Sprintf("%s.bak-%d", dst, time.Now().UnixNano())
-		if err := os.Rename(dst, backup); err != nil {
-			cleanup()
-			return err
-		}
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		if backup != "" {
-			_ = os.Rename(backup, dst)
-		}
-		cleanup()
-		return err
-	}
-	if backup != "" {
-		_ = os.RemoveAll(backup)
-	}
-	return nil
-}
-
 func collectTargetHomes(home string, cfg config.Config, requireGeminiConfig bool) []string {
 	homes := []string{home}
 	profilesDir := config.ExpandPath(cfg.Paths.ProfilesDir)
@@ -1508,19 +1285,6 @@ func findAgyBinary(home string) string {
 	cand := filepath.Join(home, ".local", "bin", "agy")
 	if st, err := os.Stat(cand); err == nil && !st.IsDir() {
 		return cand
-	}
-	return ""
-}
-
-func findMagpieBinary() string {
-	if runtime.GOOS == "darwin" {
-		const appBin = "/Applications/magpie.app/Contents/MacOS/magpie"
-		if st, err := os.Stat(appBin); err == nil && !st.IsDir() {
-			return appBin
-		}
-	}
-	if p, err := exec.LookPath("magpie"); err == nil && p != "" {
-		return p
 	}
 	return ""
 }

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -38,83 +40,139 @@ func cmdDock() *cobra.Command {
 	}
 
 	root.AddCommand(
+		// 核心高频命令（agymate dock --help 首屏可见）
 		cmdDockRun(),
-		cmdDockFollowup(),
 		cmdDockStatus(),
 		cmdDockCheck(),
-		cmdDockBuildHelper(),
-		cmdDockPreparePool(),
-		cmdDockPoolStatus(),
-		cmdDockPoolFree(),
-		cmdDockResolveMount(),
-		cmdDockConnectFolder(),
-		cmdDockSetupRoots(),
-		cmdDockStop(),
-		cmdDockSteer(),
-		cmdDockResume(),
-		cmdDockConvHealth(),
-		cmdDockConvActivity(),
-		cmdDockRenameConv(),
-		cmdDockReadModel(),
 		cmdDockBatch(),
 		cmdDockWatch(),
+		cmdDockPeek(),
+		cmdDockSteer(),
 		cmdDockCancel(),
-		cmdDockBatches(),
-		cmdDockDismissBackup(),
-		cmdDockDump(),
-		cmdDockMCP(),
-		cmdDockShellMCP(),
+		cmdDockGC(),
+		cmdDockPerf(),
+		cmdDockChat(),
+		cmdDockMedia(),
+		cmdDockInstallShim(),
 		cmdDockInstallShellMCP(),
 		cmdDockHostDaemon(),
 		cmdDockInstallHostDaemon(),
-		cmdDockPrintMCPConfig(),
-		cmdDockInstallShim(),
-		cmdDockMigrateLegacy(),
-		cmdDockChat(),
-		cmdDockMedia(),
-		cmdDockResearch(),
-		cmdDockList(),
-		cmdDockGC(),
 		cmdDockGuardian(),
-		cmdDockPeek(),
-		cmdDockPerf(),
+		cmdDockMCP(),
+		cmdDockShellMCP(),
+		cmdDockDebug(),
+
+		// 底层调试与运维命令（默认隐藏，保持 100% 向后兼容，可通过 agymate dock debug 查阅）
+		hideDockCmd(cmdDockDump()),
+		hideDockCmd(cmdDockDismissBackup()),
+		hideDockCmd(cmdDockConvActivity()),
+		hideDockCmd(cmdDockConvHealth()),
+		hideDockCmd(cmdDockPreparePool()),
+		hideDockCmd(cmdDockPoolFree()),
+		hideDockCmd(cmdDockPoolStatus()),
+		hideDockCmd(cmdDockSetupRoots()),
+		hideDockCmd(cmdDockConnectFolder()),
+		hideDockCmd(cmdDockBuildHelper()),
+		hideDockCmd(cmdDockRenameConv()),
+		hideDockCmd(cmdDockReadModel()),
+		hideDockCmd(cmdDockPrintMCPConfig()),
+		hideDockCmd(cmdDockFollowup()),
+		hideDockCmd(cmdDockStop()),
+		hideDockCmd(cmdDockResume()),
+		hideDockCmd(cmdDockBatches()),
+		hideDockCmd(cmdDockList()),
+		hideDockCmd(cmdDockResolveMount()),
 	)
 	return root
 }
 
+func hideDockCmd(cmd *cobra.Command) *cobra.Command {
+	cmd.Hidden = true
+	return cmd
+}
+
+func cmdDockDebug() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "debug",
+		Short: "只读展示所有已隐藏的底层调试与运维子命令",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			parent := cmd.Parent()
+			if parent == nil {
+				return nil
+			}
+			type hiddenEntry struct {
+				Name    string   `json:"name"`
+				Aliases []string `json:"aliases,omitempty"`
+				Short   string   `json:"short"`
+			}
+			var items []hiddenEntry
+			for _, sub := range parent.Commands() {
+				if !sub.Hidden {
+					continue
+				}
+				items = append(items, hiddenEntry{
+					Name:    sub.Name(),
+					Aliases: sub.Aliases,
+					Short:   sub.Short,
+				})
+			}
+			sort.Slice(items, func(i, j int) bool {
+				return items[i].Name < items[j].Name
+			})
+			out := cmd.OutOrStdout()
+			if asJSON {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(items)
+			}
+			fmt.Fprintf(out, "底层调试与运维命令（共 %d 条，均可直接运行）：\n\n", len(items))
+			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+			for _, it := range items {
+				name := it.Name
+				if len(it.Aliases) > 0 {
+					name += " (" + strings.Join(it.Aliases, ", ") + ")"
+				}
+				fmt.Fprintf(tw, "  agymate dock %s\t%s\n", name, it.Short)
+			}
+			_ = tw.Flush()
+			fmt.Fprintln(out, "\n提示：上述命令在 `agymate dock --help` 中默认折叠以保持首屏精简，全部脚本与自动化调用 100% 向后兼容。")
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 格式输出隐藏命令列表")
+	return cmd
+}
+
 func cmdDockRun() *cobra.Command {
 	var (
-		dir              string
-		briefPath        string
-		briefText        string
-		prompt           string
-		outPath          string
-		outDir           string
-		convID           string
-		convTitle        string
-		appTag           string
-		line             string
-		steerFile        string
-		qualityGate      bool
-		timeoutMin       float64
-		pollSec          float64
-		allowFolderMenu  bool
-		allowOpenPanel   bool
-		compatTier       string
-		compatProfile    string
-		model            string
-		mode             string
-		tool             string
-		notebook         string
-		gem              string
-		attachments      []string
-		chatMode         bool
-		newConv          bool
-		asJSON           bool
-		compact          bool
-		reuseConv        bool
-		compatLockNeon   bool
-		compatNoFallback bool
+		dir             string
+		briefPath       string
+		briefText       string
+		prompt          string
+		outPath         string
+		outDir          string
+		convID          string
+		convTitle       string
+		appTag          string
+		line            string
+		steerFile       string
+		qualityGate     bool
+		timeoutMin      float64
+		pollSec         float64
+		allowFolderMenu bool
+		allowOpenPanel  bool
+		compatProfile   string
+		backend         string
+		model           string
+		mode            string
+		tool            string
+		notebook        string
+		gem             string
+		attachments     []string
+		chatMode        bool
+		newConv         bool
+		asJSON          bool
 	)
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -129,15 +187,10 @@ func cmdDockRun() *cobra.Command {
 					timeoutMin = dock.DefaultTimeoutMin
 				}
 			}
-			if compatTier != "" || compatLockNeon || compatNoFallback {
-				fmt.Fprintln(os.Stderr, "提示：--tier/--lock-neon/--no-fallback 仅记录；模型选择请用 --model。")
-			}
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
 			mode = strings.ToLower(strings.TrimSpace(mode))
-			_ = compact
-			_ = reuseConv
 			if chatMode || mode == "chat" {
 				res := eng.RunChat(ctx, dock.ChatOptions{
 					Dir: dir, BriefPath: briefPath, BriefText: firstStr(briefText, prompt), OutPath: outPath,
@@ -204,7 +257,7 @@ func cmdDockRun() *cobra.Command {
 				PollSec:         pollSec,
 				AllowFolderMenu: allowFolderMenu,
 				AllowOpenPanel:  allowOpenPanel,
-				RequestedTier:   compatTier,
+				Backend:         backend,
 				Profile:         compatProfile,
 				Mode:            mode,
 				Tool:            tool,
@@ -247,8 +300,8 @@ func cmdDockRun() *cobra.Command {
 	cmd.Flags().Float64Var(&pollSec, "poll", dock.DefaultPollSec, "轮询 result.md 间隔秒数")
 	cmd.Flags().BoolVar(&allowFolderMenu, "allow-folder-menu", true, "无空闲槽位时允许短暂弹文件夹菜单自动建槽（默认开启，可设 --allow-folder-menu=false 禁用）")
 	cmd.Flags().BoolVar(&allowOpenPanel, "allow-open-panel", false, "未连目录时允许回退系统文件选择框")
-	cmd.Flags().StringVar(&compatTier, "tier", "", "兼容 GeminiDock：请求档位（记录，不自动切换）")
 	cmd.Flags().StringVar(&compatProfile, "profile", "", "能力 Profile（code|research|ops|colab|creative|cloud-vm，控制工具路由与引导）")
+	cmd.Flags().StringVar(&backend, "backend", "", "执行后端（auto|gemini-app|windows-uia|gemini-cli|claude|codex|api）")
 	cmd.Flags().StringVar(&model, "model", "", "模型名（透传 helper --model）")
 	cmd.Flags().StringVar(&mode, "mode", "", "task / chat / research / image / video / music")
 	cmd.Flags().StringVar(&tool, "tool", "", "工具名（deep_research / canvas / image / video / music 等）")
@@ -258,10 +311,6 @@ func cmdDockRun() *cobra.Command {
 	cmd.Flags().BoolVar(&chatMode, "chat", false, "轻量对话模式（等价于 --mode chat）")
 	cmd.Flags().BoolVar(&newConv, "new-conv", false, "强制新建对话")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
-	cmd.Flags().BoolVar(&compact, "compact", false, "紧凑输出（兼容 GeminiDock，当前忽略）")
-	cmd.Flags().BoolVar(&reuseConv, "reuse-conv", false, "兼容 GeminiDock：优先复用会话池（当前默认行为）")
-	cmd.Flags().BoolVar(&compatLockNeon, "lock-neon", false, "兼容 GeminiDock：锁定 Neon（记录）")
-	cmd.Flags().BoolVar(&compatNoFallback, "no-fallback", false, "兼容 GeminiDock：禁用降级（记录）")
 	return cmd
 }
 
@@ -416,9 +465,8 @@ func cmdDockStatus() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&showAll, "all", false, "显示全部历史任务记录")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "以 JSON 格式输出")
-	cmd.Flags().BoolVar(&fleetMode, "fleet", false, "合并显示原生与遗留 GeminiDock 任务（迁移期）")
-	cmd.Flags().Int("hours", 24, "兼容 GeminiDock fleet-status：时间窗口（当前固定 24h/7d）")
-	cmd.Flags().Bool("live", false, "兼容 GeminiDock fleet-status：持续刷新（当前忽略）")
+	cmd.Flags().BoolVar(&fleetMode, "fleet", false, "以 Fleet 遥测格式显示原生 Dock 任务与统计")
+	cmd.Flags().Int("hours", 24, "时间窗口（当前固定 24h/7d）")
 	return cmd
 }
 
@@ -521,6 +569,7 @@ func cmdDockCheck() *cobra.Command {
 				for _, f := range resp.ConnectedFolders {
 					fmt.Printf("    - %s\n", f)
 				}
+				printAvailableBackends(eng)
 				if hints := formatDockCheckRemediation(plat, code, resp, shellMCPReady, guardianSnap); len(hints) > 0 {
 					fmt.Println("\n建议与一键自愈：")
 					for _, h := range hints {
@@ -530,6 +579,7 @@ func cmdDockCheck() *cobra.Command {
 				return
 			}
 			fmt.Fprintf(os.Stderr, "检查未通过（退出码 %d）：%s\n", code, firstStr(resp.Error, "未知错误"))
+			printAvailableBackends(eng)
 			if hints := formatDockCheckRemediation(plat, code, resp, shellMCPReady, guardianSnap); len(hints) > 0 {
 				fmt.Fprintln(os.Stderr, "\n一键修复指引：")
 				for _, h := range hints {
@@ -543,6 +593,21 @@ func cmdDockCheck() *cobra.Command {
 	return cmd
 }
 
+func printAvailableBackends(eng *dock.Engine) {
+	backends := dock.ProbeBackends(eng)
+	if len(backends) == 0 {
+		return
+	}
+	fmt.Println("\n本机可用执行后端（--backend）：")
+	for _, b := range backends {
+		mark := "✗"
+		if b.Available {
+			mark = "✓"
+		}
+		fmt.Printf("  %s %-12s [%s] %s\n", mark, b.Name, b.Kind, b.Detail)
+	}
+}
+
 func formatDockCheckRemediation(plat dock.PlatformInfo, code int, resp dock.HelperResponse, shellMCPReady bool, guardian *dock.FleetGuardianSnapshot) []string {
 	var hints []string
 	errLower := strings.ToLower(resp.Error + " " + resp.Message)
@@ -551,7 +616,18 @@ func formatDockCheckRemediation(plat dock.PlatformInfo, code int, resp dock.Help
 		if plat.UnsupportedMsg != "" {
 			hints = append(hints, plat.UnsupportedMsg)
 		}
+		hints = append(hints, "跨平台无头执行可直接指定 --backend gemini-cli / claude / codex / api（无需桌面 App）")
 		return hints
+	}
+
+	if plat.GOOS == "windows" {
+		if code != 0 || !resp.OK {
+			if !plat.AppInstalled {
+				hints = append(hints, "未检测到 Windows 官方 Gemini 桌面 App：安装后重跑 agymate dock check，或直接用 --backend gemini-cli|claude|codex|api 无头运行")
+			}
+			hints = append(hints, "若 Gemini 已打开但控件匹配异常，执行 agymate dock dump --json 导出 UIA 控件树，并写入 ~/.config/agymate/win_uia_selectors.json 热校准选择器")
+			return hints
+		}
 	}
 
 	if code != 0 || !resp.OK {
@@ -984,8 +1060,9 @@ func cmdDockReadModel() *cobra.Command {
 
 func cmdDockDismissBackup() *cobra.Command {
 	return &cobra.Command{
-		Use:   "dismiss-backup-prompt",
-		Short: "后台检查并点击 Gemini.app 备份上限提示卡片的「继续」",
+		Use:     "dismiss-backup-prompt",
+		Aliases: []string{"dismiss-backup"},
+		Short:   "后台检查并点击 Gemini.app 备份上限提示卡片的「继续」",
 		Run: func(_ *cobra.Command, _ []string) {
 			eng := newDockEngineFromConfig(loadCfg())
 			_, resp := eng.DismissBackupPrompt(context.Background(), false)

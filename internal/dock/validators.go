@@ -12,7 +12,6 @@ const maxSteerMessageRunes = 4000
 
 var (
 	validSafeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	validRecipeRe = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
 	allowedGuardianModes = map[string]struct{}{
 		"strict":   {},
@@ -90,17 +89,6 @@ func ValidateGuardianMode(mode string) error {
 func ValidateGuardianScope(scope string) error {
 	if _, ok := allowedGuardianScopes[scope]; !ok {
 		return fmt.Errorf("无效的 guardian scope %q（可选: all|managed|pause）", scope)
-	}
-	return nil
-}
-
-// ValidateRecipe validates a Nightshift recipe name against the strict allowlist.
-func ValidateRecipe(recipe string) error {
-	if !validRecipeRe.MatchString(recipe) {
-		return fmt.Errorf("invalid recipe %q: must match ^[a-z0-9-]{1,64}$", recipe)
-	}
-	if strings.HasPrefix(recipe, "-") {
-		return fmt.Errorf("invalid recipe %q: leading dash not allowed", recipe)
 	}
 	return nil
 }

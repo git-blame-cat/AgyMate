@@ -22,7 +22,7 @@ description: 用本机 Gemini.app 独立额度池跑多 Agent DAG Swarm（推荐
    - 并行写代码节点一律设 `"worktree": true`，并显式写 `"model": "Neon"`（或 `"Helium"`）；
    - 纯文案/生图/调研节点可设 `"chat_mode": true`（跳过 git worktree），搭配 `profile` / `tool` / `notebook` / `gem`；
    - `"review"` 默认关闭，仅在需要独立交叉审查时启用；
-   - 5 套内置模板：`gswarm init --out plan.json --template code|research|ui-audit|colab-ml|content-media`。
+   - 内置模板：`gswarm init --out plan.json --template code|ui-audit|content-media`。
 3. **静态校验 + 并发派发**
    ```bash
    gswarm validate plan.json --json && gswarm run plan.json --max-concurrent 12 --json

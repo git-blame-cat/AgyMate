@@ -153,22 +153,17 @@ func (s *Server) BuildOverview() OverviewPayload {
 	}
 
 	accounts := buildAccountViews(views, instToday, s.state, now)
-	colabSnap := s.colabCollector.Last()
 	var dockSnapPtr *dock.Snapshot
 	if s.dockMgr != nil {
-		ds := s.dockMgr.Snapshot(s.backgroundCtx(), false)
+		ds := slimOverviewDockSnapshot(s.dockMgr.Snapshot(s.backgroundCtx(), false))
 		dockSnapPtr = &ds
 	}
 	var fleetSnapPtr *dock.FleetSnapshot
 	if s.fleetCollector != nil {
-		legacy := s.fleetCollector.Collect(false, 10)
-		native := dock.FleetSnapshot{}
-		if dockSnapPtr != nil {
-			native = dock.NativeSnapshotToFleet(*dockSnapPtr, now)
-		}
-		merged := dock.MergeFleetSnapshots(native, legacy)
-		if merged.Available {
-			fleetSnapPtr = &merged
+		fs := s.fleetCollector.Collect(false, 0)
+		if fs.Available {
+			slim := slimOverviewFleetSnapshot(fs)
+			fleetSnapPtr = &slim
 		}
 	}
 
@@ -198,8 +193,6 @@ func (s *Server) BuildOverview() OverviewPayload {
 		MonthROI:        todayRep.MonthROI,
 		LiveSessions:    liveSessions,
 		CDPTargets:      cdpTargets,
-		Colab:           colabSnap,
-		ColabAccounts:   colabSnap.Accounts,
 		Dock:            dockSnapPtr,
 		GeminiDockFleet: fleetSnapPtr,
 
@@ -210,9 +203,84 @@ func (s *Server) BuildOverview() OverviewPayload {
 	}
 }
 
+// slimOverviewDockSnapshot strips high-volume detail fields (RecentTasks, Pool.Slots,
+// and large prompt/path fields on active tasks) from a dock.Snapshot so GET /api/overview
+// stays lightweight while keeping all summary counts and radar/badge fields intact.
+func slimOverviewDockSnapshot(ds dock.Snapshot) dock.Snapshot {
+	ds.RecentTasks = nil
+	ds.Pool.Slots = nil
+	ds.RunningTasks = slimOverviewTaskStates(ds.RunningTasks)
+	ds.QueuedTasks = slimOverviewTaskStates(ds.QueuedTasks)
+	return ds
+}
+
+func slimOverviewTaskStates(src []dock.TaskState) []dock.TaskState {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]dock.TaskState, len(src))
+	for i, t := range src {
+		var elapsedPtr *float64
+		if t.ElapsedSec != nil {
+			v := *t.ElapsedSec
+			elapsedPtr = &v
+		}
+		var exitPtr *int
+		if t.ExitCode != nil {
+			v := *t.ExitCode
+			exitPtr = &v
+		}
+		out[i] = dock.TaskState{
+			TaskID:              t.TaskID,
+			BatchID:             t.BatchID,
+			AppTag:              t.AppTag,
+			ConvTitle:           t.ConvTitle,
+			ConvID:              t.ConvID,
+			PID:                 t.PID,
+			Status:              t.Status,
+			AppState:            t.AppState,
+			Dir:                 t.Dir,
+			Profile:             t.Profile,
+			Mode:                t.Mode,
+			Model:               t.Model,
+			ModelTier:           t.ModelTier,
+			RequestedTier:       t.RequestedTier,
+			ResolvedTier:        t.ResolvedTier,
+			ActualModel:         t.ActualModel,
+			StartedAt:           t.StartedAt,
+			StartedTS:           t.StartedTS,
+			QueuedAt:            t.QueuedAt,
+			DispatchedAt:        t.DispatchedAt,
+			ElapsedSec:          elapsedPtr,
+			TimeoutMin:          t.TimeoutMin,
+			ContinueCount:       t.ContinueCount,
+			Steered:             t.Steered,
+			Extended:            t.Extended,
+			LockBusy:            t.LockBusy,
+			NeedsAttentionSince: t.NeedsAttentionSince,
+			ExitCode:            exitPtr,
+			ManagedByHub:        t.ManagedByHub,
+		}
+	}
+	return out
+}
+
+// slimOverviewFleetSnapshot strips historical task/batch/approval lists from FleetSnapshot
+// for GET /api/overview while preserving aggregate metrics, active counts, and window stats.
+func slimOverviewFleetSnapshot(fs dock.FleetSnapshot) dock.FleetSnapshot {
+	fs.RecentTasks = nil
+	fs.RecentBatches = nil
+	if fs.Guardian != nil {
+		gCopy := *fs.Guardian
+		gCopy.RecentApprovals = nil
+		fs.Guardian = &gCopy
+	}
+	return fs
+}
+
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("refresh") == "1" {
-		s.PollOnceWithForce(r.Context(), true)
+		s.PollOnce(r.Context())
 	} else {
 		s.waitBootPoll(r.Context())
 	}

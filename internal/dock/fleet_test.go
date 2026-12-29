@@ -71,7 +71,7 @@ func TestFleetCollectorMalformedJSONLAndAggregation(t *testing.T) {
 		`{"ts":` + itoa64(ts1h) + `,"task_id":"t-he","status":"done","requested_tier":"fast","resolved_tier":"fast","actual_model":"Helium","elapsed_sec":10.0,"profile":"code","dir":"/repo/a"}` + "\n" +
 		"\n" +
 		`not valid json at all` + "\n" +
-		`{"ts":` + itoa64(ts2h) + `,"task_id":"t-ne","status":"done","requested_tier":"heavy","resolved_tier":"balanced","actual_model":"Neon","fallback_from":"Carbon","elapsed_sec":20.0,"profile":"research","dir":"/repo/b"}` + "\n" +
+		`{"ts":` + itoa64(ts2h) + `,"task_id":"t-ne","status":"done","requested_tier":"heavy","resolved_tier":"balanced","actual_model":"Neon","fallback_from":"Carbon","elapsed_sec":20.0,"profile":"ops","dir":"/repo/b"}` + "\n" +
 		`{"ts":` + itoa64(ts3h) + `,"task_id":"t-ca","status":"failed","exit_code":14,"requested_tier":"heavy","resolved_tier":"heavy","actual_model":"Carbon","elapsed_sec":30.0,"profile":"code","dir":"/repo/c"}` + "\n" +
 		`{"ts":` + itoa64(ts4h) + `,"task_id":"t-missing-status"}` + "\n" +
 		`{truncated` + "\n" +
@@ -108,7 +108,7 @@ func TestFleetCollectorMalformedJSONLAndAggregation(t *testing.T) {
 	if snap.ModelDistribution["Helium"] != 1 || snap.ModelDistribution["Neon"] != 1 || snap.ModelDistribution["Carbon"] != 1 {
 		t.Fatalf("unexpected 24h ModelDistribution: %+v", snap.ModelDistribution)
 	}
-	if snap.ProfileDistribution["code"] != 2 || snap.ProfileDistribution["research"] != 1 {
+	if snap.ProfileDistribution["code"] != 2 || snap.ProfileDistribution["ops"] != 1 {
 		t.Fatalf("unexpected 24h ProfileDistribution: %+v", snap.ProfileDistribution)
 	}
 
@@ -220,10 +220,8 @@ func TestFleetCollectorToolchainAndGuardianTelemetry(t *testing.T) {
 
 	// 1. Setup fake toolchain executables (~/.local/bin and ~/.local/share/geminidock)
 	localBin := filepath.Join(home, ".local", "bin")
-	shareDir := filepath.Join(home, ".local", "share", "geminidock")
 	gdPath := makeExecFile(t, localBin, "geminidock")
 	guardianPath := makeExecFile(t, localBin, "geminidock-guardian")
-	nightshiftPath := makeExecFile(t, shareDir, "geminidock-nightshift")
 
 	// 2. Setup approve-policy.json
 	cfgDir := filepath.Join(home, ".config", "geminidock")
@@ -294,7 +292,6 @@ func TestFleetCollectorToolchainAndGuardianTelemetry(t *testing.T) {
 	}
 	if snap.Toolchain.Commands["geminidock"] != gdPath ||
 		snap.Toolchain.Commands["geminidock-guardian"] != guardianPath ||
-		snap.Toolchain.Commands["geminidock-nightshift"] != nightshiftPath ||
 		snap.Toolchain.Commands["geminidock-swarm"] != "/opt/bin/geminidock-swarm" {
 		t.Fatalf("unexpected Toolchain.Commands: %+v", snap.Toolchain.Commands)
 	}

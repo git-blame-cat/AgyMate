@@ -3,88 +3,48 @@
 package dock
 
 import (
-	"context"
+	"errors"
 	"os"
-	"path/filepath"
-	"sync"
-	"sync/atomic"
-	"time"
+
+	"golang.org/x/sys/windows"
 )
 
-var (
-	winLockMu  sync.Mutex
-	winLockMap = map[string]*sync.Mutex{}
-)
-
-func stateDirMutex(stateDir string) *sync.Mutex {
-	key := filepath.Clean(stateDir)
-	winLockMu.Lock()
-	defer winLockMu.Unlock()
-	m, ok := winLockMap[key]
-	if !ok {
-		m = &sync.Mutex{}
-		winLockMap[key] = m
-	}
-	return m
-}
-
-// PIDAlive checks whether pid matches the current process on Windows (best-effort stub).
+// PIDAlive checks whether a local Windows process with pid is still alive.
 func PIDAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	return pid == os.Getpid()
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var exitCode uint32
+	if err := windows.GetExitCodeProcess(h, &exitCode); err != nil {
+		return false
+	}
+	const stillActive = 259
+	return exitCode == stillActive
 }
 
-// FairLockLease represents an acquired in-process lock on Windows.
-type FairLockLease struct {
-	mu       *sync.Mutex
-	released atomic.Bool
+func tryLockFileExclusive(f *os.File) error {
+	ol := new(windows.Overlapped)
+	return windows.LockFileEx(
+		windows.Handle(f.Fd()),
+		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		0,
+		1,
+		0,
+		ol,
+	)
 }
 
-// Release releases the lock.
-func (l *FairLockLease) Release() {
-	if l == nil || !l.released.CompareAndSwap(false, true) {
-		return
-	}
-	if l.mu != nil {
-		l.mu.Unlock()
-	}
+func unlockFile(f *os.File) error {
+	ol := new(windows.Overlapped)
+	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, ol)
 }
 
-// AcquireFairLock acquires an in-process mutex on Windows so cross-platform builds remain Pure Go.
-func AcquireFairLock(ctx context.Context, stateDir, _ string, _ int, waitDur time.Duration) (*FairLockLease, bool, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	mu := stateDirMutex(stateDir)
-	if waitDur == 0 {
-		if !mu.TryLock() {
-			return nil, false, nil
-		}
-		return &FairLockLease{mu: mu}, true, nil
-	}
-	var deadline time.Time
-	hasDeadline := waitDur > 0
-	if hasDeadline {
-		deadline = time.Now().Add(waitDur)
-	}
-	for {
-		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
-		}
-		if mu.TryLock() {
-			return &FairLockLease{mu: mu}, true, nil
-		}
-		if hasDeadline && time.Now().After(deadline) {
-			return nil, false, nil
-		}
-		timer := time.NewTimer(25 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, false, ctx.Err()
-		case <-timer.C:
-		}
-	}
+func isLockContention(err error) bool {
+	return errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+		errors.Is(err, windows.ERROR_SHARING_VIOLATION)
 }

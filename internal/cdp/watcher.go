@@ -53,6 +53,7 @@ type HUDData struct {
 	StateLabel       string                     `json:"stateLabel,omitempty"`
 	Position         string                     `json:"position"`
 	HubURL           string                     `json:"hubUrl"`
+	HubToken         string                     `json:"hubToken,omitempty"`
 	ActiveCascadeID  string                     `json:"activeCascadeId,omitempty"`
 	ActiveTitle      string                     `json:"activeTitle,omitempty"`
 	ActiveModel      string                     `json:"activeModel,omitempty"`
@@ -84,8 +85,6 @@ type HUDData struct {
 	LastTTFTMs       int64                      `json:"lastTtftMs,omitempty"`
 	LastPrefillTPS   float64                    `json:"lastPrefillTps,omitempty"`
 	LastOutputTokens int64                      `json:"lastOutputTokens,omitempty"`
-	ColabLabel       string                     `json:"colabLabel,omitempty"`
-	ColabBurning     bool                       `json:"colabBurning,omitempty"`
 	Buckets          []HUDBucket                `json:"buckets,omitempty"`
 	Models           []HUDModelQuota            `json:"models,omitempty"`
 	Breakdown        []HUDBreakdown             `json:"breakdown,omitempty"`
@@ -650,20 +649,36 @@ func (w *Watcher) syncSingleTarget(
 }
 
 // ProbeTargetStatus inspects live #agymate-hud-host shadowRoot state
-// on every reachable CDP page target.
+// on every reachable CDP page target concurrently (up to 6 workers).
 func (w *Watcher) ProbeTargetStatus(ctx context.Context, instList []instances.Instance) []TargetStatus {
 	targets := w.ScanTargets(ctx, instList)
-	for i := range targets {
-		val, err := Eval(ctx, targets[i].WSURL, `({hud: Boolean(document.getElementById('agymate-hud-host')?.shadowRoot)})`)
+	probeOne := func(tgt *TargetStatus) {
+		val, err := Eval(ctx, tgt.WSURL, `({hud: Boolean(document.getElementById('agymate-hud-host')?.shadowRoot)})`)
 		if err != nil {
-			targets[i].LastError = err.Error()
-			continue
+			tgt.LastError = err.Error()
+			return
 		}
 		if m, ok := val.(map[string]any); ok {
 			if b, ok := m["hud"].(bool); ok {
-				targets[i].HUDActive = b
+				tgt.HUDActive = b
 			}
 		}
+	}
+	if len(targets) == 1 {
+		probeOne(&targets[0])
+	} else if len(targets) > 1 {
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 6)
+		for i := range targets {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				probeOne(&targets[idx])
+			}(i)
+		}
+		wg.Wait()
 	}
 	return targets
 }

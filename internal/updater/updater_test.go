@@ -263,6 +263,27 @@ func TestZipSlipProtectionAndSafeExtract(t *testing.T) {
 	}
 }
 
+func TestZipSlipChainedRelativeSymlinks(t *testing.T) {
+	tmp := t.TempDir()
+	zp := filepath.Join(tmp, "chained_symlink_escape.zip")
+	createTestZip(t, zp, []zipEntrySpec{
+		{Name: "a/b", Content: "..", Mode: os.ModeSymlink | 0o777},
+		{Name: "a/b/c", Content: "..", Mode: os.ModeSymlink | 0o777},
+		{Name: "a/b/c/evil", Content: "pwned", Mode: 0o644},
+	})
+
+	dest := filepath.Join(tmp, "out")
+	if err := ValidateZipSafe(zp, dest); !errors.Is(err, ErrZipSlip) {
+		t.Fatalf("ValidateZipSafe on chained symlink escape = %v, want ErrZipSlip", err)
+	}
+	if err := ExtractZipSafe(zp, dest); !errors.Is(err, ErrZipSlip) {
+		t.Fatalf("ExtractZipSafe on chained symlink escape = %v, want ErrZipSlip", err)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "evil")); !os.IsNotExist(err) {
+		t.Fatalf("escaped file must not exist outside destDir, stat err=%v", err)
+	}
+}
+
 func TestValidateAppPathAndEscaping(t *testing.T) {
 	badPaths := []string{
 		"",

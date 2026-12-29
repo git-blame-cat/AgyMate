@@ -176,7 +176,7 @@ func (s *Server) handleInstanceStop(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
-	s.schedulePollAsync(false)
+	s.schedulePollAsync()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
@@ -224,7 +224,7 @@ func (s *Server) handleInstanceHeal(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
-	s.schedulePollAsync(false)
+	s.schedulePollAsync()
 	writeJSON(w, http.StatusOK, rep)
 }
 
@@ -254,7 +254,7 @@ func (s *Server) handleInstanceDelete(w http.ResponseWriter, r *http.Request) {
 	if _, herr := hooks.InstallHooks(cfg, ""); herr != nil {
 		resp["hooksWarning"] = herr.Error()
 	}
-	s.schedulePollAsync(false)
+	s.schedulePollAsync()
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -290,7 +290,7 @@ func (s *Server) handleProfileCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		s.schedulePostLaunchSync()
 	} else {
-		s.schedulePollAsync(false)
+		s.schedulePollAsync()
 	}
 	resp["pid"] = pid
 	writeJSON(w, http.StatusOK, resp)
@@ -333,7 +333,7 @@ func (s *Server) handleInstancesSync(w http.ResponseWriter, r *http.Request) {
 	if rep.Restarted > 0 {
 		s.schedulePostLaunchSync()
 	} else {
-		s.schedulePollAsync(false)
+		s.schedulePollAsync()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
@@ -378,7 +378,7 @@ func (s *Server) handleInstancesResume(w http.ResponseWriter, r *http.Request) {
 	if len(started) > 0 {
 		s.schedulePostLaunchSync()
 	} else {
-		s.schedulePollAsync(false)
+		s.schedulePollAsync()
 	}
 	// Dismiss the banner only when the restore actually started windows or nothing failed.
 	if len(started) > 0 || len(errs) == 0 {

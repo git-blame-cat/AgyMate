@@ -1,12 +1,14 @@
 package dock
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -50,9 +52,6 @@ var profileGuidanceBlocks = map[string]string{
 	"ops": "## 执行 Profile: ops（只读诊断与审查）\n" +
 		"- 遵循严格只读原则：优先使用本机 MCP（`read_files` / `rg_search` / `host_exec`）执行只读检查与证据收集。\n" +
 		"- 严禁擅自修改仓库代码、重启服务或变更系统配置；所有改动建议需给出确凿代码证据（文件:行号）与风险边界。",
-	"colab": "## 执行 Profile: colab（Google Colab GPU/TPU 算力卸载）\n" +
-		"- 涉及训练、微调、重推理或大规模数据处理时，优先通过 `host_exec` 使用 `agymate colab` 卸载至无头 Google Colab GPU/TPU（T4/L4/A100/H100/TPU）。\n" +
-		"- 标准流程：本地准备自包含脚本与小样本校验 -> 同步并执行 -> 回收结果/日志/模型权重至项目目录 -> 在 `result.md` 写明算力规格与产物路径。",
 	"creative": "## 执行 Profile: creative（多模态视觉审查 / 媒体生成 / 创意表达）\n" +
 		"- 若含界面截图附件，请逐项检查排版、对比度、留白与信息层级；若为图像/视频/音乐生成任务，将生成产物落盘到指定输出目录并记录文件名。\n" +
 		"- 输出精炼、可执行的结果说明，不堆砌空话。",
@@ -62,67 +61,80 @@ var profileGuidanceBlocks = map[string]string{
 		"- 将精炼结论与关键产物路径写入 `result.md`，完成后末行写 `DONE`。",
 }
 
+func localMCPStoreCandidatesForGOOS(goos, home, localAppData string) []string {
+	home = strings.TrimSpace(home)
+	localAppData = strings.TrimSpace(localAppData)
+
+	switch strings.ToLower(strings.TrimSpace(goos)) {
+	case "windows":
+		var out []string
+		localBase := localAppData
+		if localBase == "" && home != "" {
+			localBase = filepath.Join(home, "AppData", "Local")
+		}
+		if localBase != "" {
+			out = append(out,
+				filepath.Join(localBase, "Google", "Gemini", "Data", "custom-local-mcp-servers.store"),
+				filepath.Join(localBase, "Google", "Gemini", "custom-local-mcp-servers.store"),
+			)
+		}
+		roamingBase := strings.TrimSpace(os.Getenv("APPDATA"))
+		if roamingBase == "" && home != "" {
+			roamingBase = filepath.Join(home, "AppData", "Roaming")
+		}
+		if roamingBase == "" && localBase != "" && strings.EqualFold(filepath.Base(localBase), "Local") {
+			roamingBase = filepath.Join(filepath.Dir(localBase), "Roaming")
+		}
+		if roamingBase != "" {
+			out = append(out, filepath.Join(roamingBase, "Google", "Gemini", "mcp_servers.json"))
+		}
+		return out
+	default:
+		if home == "" {
+			return nil
+		}
+		return []string{
+			filepath.Join(home, "Library", "Application Support", "com.google.GeminiMacOS", "Data", "custom-local-mcp-servers.store"),
+		}
+	}
+}
+
 func localMCPStorePath() string {
 	if override := strings.TrimSpace(os.Getenv("GEMINI_APP_MCP_STORE")); override != "" {
 		return configExpandPath(override)
 	}
-	home := hostHome()
-	if home == "" {
-		return ""
+	cands := localMCPStoreCandidatesForGOOS(runtime.GOOS, hostHome(), os.Getenv("LOCALAPPDATA"))
+	for _, cand := range cands {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
 	}
-	return filepath.Join(home, "Library", "Application Support", "com.google.GeminiMacOS", "Data", "custom-local-mcp-servers.store")
+	if len(cands) > 0 {
+		return cands[0]
+	}
+	return ""
 }
 
-// DetectRegisteredLocalShellMCP inspects Gemini.app's local MCP CoreData SQLite store
-// read-only to find the registered custom local shell MCP server and preferred tool name.
-func DetectRegisteredLocalShellMCP() (LocalShellMCP, bool) {
-	storePath := localMCPStorePath()
-	if storePath == "" {
-		return LocalShellMCP{}, false
-	}
-	st, err := os.Stat(storePath)
-	if err != nil || st.IsDir() {
-		return LocalShellMCP{}, false
-	}
+type localMCPCandidate struct {
+	id       string
+	name     string
+	command  string
+	opsNames []string
+}
 
-	uriPath := filepath.ToSlash(storePath)
-	if len(uriPath) >= 2 && uriPath[1] == ':' {
-		uriPath = "/" + uriPath
-	}
-	u := url.URL{
-		Scheme:   "file",
-		Path:     uriPath,
-		RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)",
-	}
-	con, err := sql.Open("sqlite", u.String())
-	if err != nil {
-		return LocalShellMCP{}, false
-	}
-	defer con.Close()
-
-	rows, err := con.Query(`SELECT ZID, ZNAME, ZCOMMAND, ZSUPPORTEDOPERATIONSDATA FROM ZPERSISTENTCUSTOMLOCALMCPSERVER WHERE ZISBUNDLED IS NULL OR ZISBUNDLED != 1`)
-	if err != nil {
-		return LocalShellMCP{}, false
-	}
-	defer rows.Close()
-
+func selectBestLocalShellMCP(cands []localMCPCandidate) (LocalShellMCP, bool) {
 	preferredTools := []string{"host_exec", "start_process", "run_command"}
 	bestPriority := 999
 	var best LocalShellMCP
 	found := false
 
-	for rows.Next() {
-		var zid, zname, zcmd sql.NullString
-		var opsBlob []byte
-		if err := rows.Scan(&zid, &zname, &zcmd, &opsBlob); err != nil {
-			continue
-		}
-		name := strings.TrimSpace(zname.String)
+	for _, c := range cands {
+		name := strings.TrimSpace(c.name)
 		if name == "" {
-			name = strings.TrimSpace(zid.String)
+			name = strings.TrimSpace(c.id)
 		}
-		cmd := strings.TrimSpace(zcmd.String)
-		low := strings.ToLower(zid.String + " " + name + " " + cmd)
+		cmd := strings.TrimSpace(c.command)
+		low := strings.ToLower(c.id + " " + name + " " + cmd)
 		if !strings.Contains(low, "gemini-shell-mcp") &&
 			!strings.Contains(low, "shell-mcp") &&
 			!strings.Contains(low, "dc-bridge.sh") &&
@@ -130,22 +142,10 @@ func DetectRegisteredLocalShellMCP() (LocalShellMCP, bool) {
 			continue
 		}
 
-		var opsNames []string
-		if len(opsBlob) > 0 {
-			var parsed []map[string]any
-			if json.Unmarshal(opsBlob, &parsed) == nil {
-				for _, item := range parsed {
-					if n, ok := item["name"].(string); ok && strings.TrimSpace(n) != "" {
-						opsNames = append(opsNames, strings.TrimSpace(n))
-					}
-				}
-			}
-		}
-
 		toolName := ""
 		for _, pref := range preferredTools {
-			for _, op := range opsNames {
-				if op == pref {
+			for _, op := range c.opsNames {
+				if strings.TrimSpace(op) == pref {
 					toolName = pref
 					break
 				}
@@ -155,7 +155,7 @@ func DetectRegisteredLocalShellMCP() (LocalShellMCP, bool) {
 			}
 		}
 		if toolName == "" {
-			if strings.Contains(low, "gemini-shell-mcp") {
+			if strings.Contains(low, "gemini-shell-mcp") || strings.Contains(low, "shell-mcp") {
 				toolName = "host_exec"
 			} else {
 				toolName = "start_process"
@@ -186,6 +186,189 @@ func DetectRegisteredLocalShellMCP() (LocalShellMCP, bool) {
 	return best, found
 }
 
+func detectLocalShellMCPFromJSONFile(path string) (LocalShellMCP, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return LocalShellMCP{}, false
+	}
+	return detectLocalShellMCPFromJSONBytes(raw)
+}
+
+func extractJSONTools(v any) []string {
+	var out []string
+	switch list := v.(type) {
+	case []any:
+		for _, item := range list {
+			switch t := item.(type) {
+			case string:
+				if s := strings.TrimSpace(t); s != "" {
+					out = append(out, s)
+				}
+			case map[string]any:
+				if s, ok := t["name"].(string); ok && strings.TrimSpace(s) != "" {
+					out = append(out, strings.TrimSpace(s))
+				}
+			}
+		}
+	}
+	return out
+}
+
+func detectLocalShellMCPFromJSONBytes(raw []byte) (LocalShellMCP, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return LocalShellMCP{}, false
+	}
+
+	var cands []localMCPCandidate
+	parseServerMap := func(m map[string]any) {
+		for key, val := range m {
+			entry, ok := val.(map[string]any)
+			if !ok {
+				continue
+			}
+			cmd, _ := entry["command"].(string)
+			name, _ := entry["name"].(string)
+			if strings.TrimSpace(name) == "" {
+				name = key
+			}
+			var ops []string
+			for _, tk := range []string{"tools", "supportedOperations", "supported_operations"} {
+				if tv, ok := entry[tk]; ok {
+					ops = append(ops, extractJSONTools(tv)...)
+				}
+			}
+			cands = append(cands, localMCPCandidate{
+				id:       key,
+				name:     name,
+				command:  cmd,
+				opsNames: ops,
+			})
+		}
+	}
+
+	if trimmed[0] == '[' {
+		var arr []map[string]any
+		if json.Unmarshal(trimmed, &arr) != nil {
+			return LocalShellMCP{}, false
+		}
+		for _, entry := range arr {
+			id, _ := entry["id"].(string)
+			name, _ := entry["name"].(string)
+			cmd, _ := entry["command"].(string)
+			var ops []string
+			for _, tk := range []string{"tools", "supportedOperations", "supported_operations"} {
+				if tv, ok := entry[tk]; ok {
+					ops = append(ops, extractJSONTools(tv)...)
+				}
+			}
+			cands = append(cands, localMCPCandidate{
+				id:       id,
+				name:     name,
+				command:  cmd,
+				opsNames: ops,
+			})
+		}
+		return selectBestLocalShellMCP(cands)
+	}
+
+	var obj map[string]any
+	if json.Unmarshal(trimmed, &obj) != nil {
+		return LocalShellMCP{}, false
+	}
+	matchedNested := false
+	for _, containerKey := range []string{"mcpServers", "mcp_servers", "servers"} {
+		if nested, ok := obj[containerKey].(map[string]any); ok {
+			parseServerMap(nested)
+			matchedNested = true
+		}
+	}
+	if !matchedNested {
+		parseServerMap(obj)
+	}
+	return selectBestLocalShellMCP(cands)
+}
+
+// DetectRegisteredLocalShellMCP inspects Gemini.app's local MCP store (CoreData SQLite store
+// or JSON mcp_servers.json) read-only to find the registered custom local shell MCP server.
+func DetectRegisteredLocalShellMCP() (LocalShellMCP, bool) {
+	storePath := localMCPStorePath()
+	if storePath == "" {
+		return LocalShellMCP{}, false
+	}
+	st, err := os.Stat(storePath)
+	if err != nil || st.IsDir() {
+		return LocalShellMCP{}, false
+	}
+
+	if strings.EqualFold(filepath.Ext(storePath), ".json") {
+		return detectLocalShellMCPFromJSONFile(storePath)
+	}
+
+	uriPath := filepath.ToSlash(storePath)
+	if len(uriPath) >= 2 && uriPath[1] == ':' {
+		uriPath = "/" + uriPath
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     uriPath,
+		RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)",
+	}
+	con, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return detectLocalShellMCPFromJSONFile(storePath)
+	}
+	defer con.Close()
+
+	rows, err := con.Query(`SELECT ZID, ZNAME, ZCOMMAND, ZSUPPORTEDOPERATIONSDATA FROM ZPERSISTENTCUSTOMLOCALMCPSERVER WHERE ZISBUNDLED IS NULL OR ZISBUNDLED != 1`)
+	if err != nil {
+		return detectLocalShellMCPFromJSONFile(storePath)
+	}
+	defer rows.Close()
+
+	var cands []localMCPCandidate
+	for rows.Next() {
+		var zid, zname, zcmd sql.NullString
+		var opsBlob []byte
+		if err := rows.Scan(&zid, &zname, &zcmd, &opsBlob); err != nil {
+			continue
+		}
+		var opsNames []string
+		if len(opsBlob) > 0 {
+			var parsed []map[string]any
+			if json.Unmarshal(opsBlob, &parsed) == nil {
+				for _, item := range parsed {
+					if n, ok := item["name"].(string); ok && strings.TrimSpace(n) != "" {
+						opsNames = append(opsNames, strings.TrimSpace(n))
+					}
+				}
+			}
+		}
+		cands = append(cands, localMCPCandidate{
+			id:       zid.String,
+			name:     zname.String,
+			command:  zcmd.String,
+			opsNames: opsNames,
+		})
+	}
+
+	return selectBestLocalShellMCP(cands)
+}
+
+func isLocalMCPWrapperAvailable(path string) bool {
+	if isExecutableFile(path) {
+		return true
+	}
+	// Windows wrapper scripts (.cmd/.bat) do not carry POSIX +x mode bits.
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".cmd" || ext == ".bat" || ext == ".exe" {
+		if st, err := os.Stat(path); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 // LocalMCPBridgeAvailable reports whether Gemini.app prompts should route local shell/network
 // commands to an installed/registered local shell MCP server (e.g. gemini-shell-mcp:host_exec).
 func LocalMCPBridgeAvailable() bool {
@@ -212,20 +395,24 @@ func LocalMCPBridgeAvailable() bool {
 		if installBase != "" {
 			candidates = append(candidates,
 				filepath.Join(installBase, "gemini-shell-mcp"),
+				filepath.Join(installBase, "gemini-shell-mcp.cmd"),
 				filepath.Join(installBase, "mcp-gateway", "dc-bridge.sh"),
 			)
 		}
 		if home != "" {
-			candidates = append(candidates, filepath.Join(home, ".local", "share", "agymate", "dock", "gemini-shell-mcp"))
+			candidates = append(candidates,
+				filepath.Join(home, ".local", "share", "agymate", "dock", "gemini-shell-mcp"),
+				filepath.Join(home, ".local", "share", "agymate", "dock", "gemini-shell-mcp.cmd"),
+			)
 		}
 	}
 	for _, cand := range candidates {
-		if isExecutableFile(cand) {
+		if isLocalMCPWrapperAvailable(cand) {
 			return true
 		}
 	}
 	if detected, ok := DetectRegisteredLocalShellMCP(); ok {
-		if detected.Command == "" || isExecutableFile(configExpandPath(detected.Command)) {
+		if detected.Command == "" || isLocalMCPWrapperAvailable(configExpandPath(detected.Command)) {
 			return true
 		}
 	}

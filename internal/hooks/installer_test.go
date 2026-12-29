@@ -1,13 +1,16 @@
 package hooks
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/realchendahuang/AgyMate/internal/config"
 	"github.com/realchendahuang/AgyMate/internal/instances"
@@ -321,5 +324,148 @@ func TestShellQuoteWindowsAndCustomMarkerBoundary(t *testing.T) {
 	}
 	if id, ok := matchProfileAfterMarker("/foo/bar/p1/home", "/foo/bar/"); !ok || id != "p1" {
 		t.Fatalf("expected exact /foo/bar/ match -> p1, got ok=%v id=%q", ok, id)
+	}
+}
+
+func TestUninstallHooksPreservesThirdPartyAndProtectsCorruptJSON(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AGYMATE_HOST_HOME", "")
+	t.Setenv("REAL_HOME", "")
+
+	profilesDir := filepath.Join(home, "profiles")
+	profileHooksPath := filepath.Join(profilesDir, "work", "home", ".gemini", "config", "hooks.json")
+	globalHooksPath := filepath.Join(home, ".gemini", "config", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(globalHooksPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(profileHooksPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	globalExisting := `{"herdr":{"PreInvocation":[{"type":"command","command":"herdr-state"}]},"custom_user":{"Stop":[{"type":"command","command":"echo hi"}]}}`
+	if err := os.WriteFile(globalHooksPath, []byte(globalExisting), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profileExisting := `{"team_hook":{"Stop":[{"type":"command","command":"team-notify"}]}}`
+	if err := os.WriteFile(profileHooksPath, []byte(profileExisting), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Paths.ProfilesDir = profilesDir
+
+	if _, err := InstallHooks(cfg, "/usr/local/bin/agymate"); err != nil {
+		t.Fatalf("InstallHooks failed: %v", err)
+	}
+
+	modified, err := UninstallHooks(cfg)
+	if err != nil {
+		t.Fatalf("UninstallHooks failed: %v", err)
+	}
+	if len(modified) != 2 {
+		t.Fatalf("expected 2 modified hooks.json files, got %v", modified)
+	}
+
+	// Verify agymate removed while all third-party hooks remain intact.
+	for path, wantKeys := range map[string][]string{
+		globalHooksPath:  {"herdr", "custom_user"},
+		profileHooksPath: {"team_hook"},
+	} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("unmarshal %s: %v", path, err)
+		}
+		if _, hasAgy := doc["agymate"]; hasAgy {
+			t.Fatalf("%s still contains agymate key after UninstallHooks", path)
+		}
+		for _, k := range wantKeys {
+			if _, ok := doc[k]; !ok {
+				t.Fatalf("%s lost third-party key %q after UninstallHooks", path, k)
+			}
+		}
+	}
+
+	// Second call must be a clean idempotent no-op.
+	modified2, err := UninstallHooks(cfg)
+	if err != nil || len(modified2) != 0 {
+		t.Fatalf("expected idempotent no-op on second UninstallHooks, got modified=%v err=%v", modified2, err)
+	}
+
+	// Corrupt JSON must fail safely without overwriting or destroying the file.
+	const corruptContent = "{corrupt-json-content"
+	if err := os.WriteFile(globalHooksPath, []byte(corruptContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UninstallHooks(cfg); err == nil {
+		t.Fatal("expected UninstallHooks to return error on corrupt JSON")
+	}
+	afterRaw, err := os.ReadFile(globalHooksPath)
+	if err != nil {
+		t.Fatalf("read corrupt file: %v", err)
+	}
+	if string(afterRaw) != corruptContent {
+		t.Fatalf("corrupt hooks.json was modified: got %q, want %q", string(afterRaw), corruptContent)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestTrackerDispatchAlertBoundedAndSanitizedError(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Webhook.Enabled = true
+	cfg.Webhook.URL = "http://" + "127.0.0.1:1/hook/super-secret-path"
+	cfg.Webhook.Secret = "top-secret-hmac"
+
+	var errBuf syncBuffer
+	tr := NewTracker(func() config.Config { return cfg })
+	tr.errWriter = &errBuf
+
+	// Pre-fill all semaphore slots to verify bounded concurrency drops excess alerts cleanly.
+	for i := 0; i < cap(tr.alertSem); i++ {
+		tr.alertSem <- struct{}{}
+	}
+	tr.dispatchAlert(cfg, "Overflow", "<b>msg</b>")
+	if !strings.Contains(errBuf.String(), "queue full") {
+		t.Fatalf("expected queue full log when semaphore saturated, got %q", errBuf.String())
+	}
+	// Drain semaphore slots and verify failed dispatch logs sanitized error.
+	for i := 0; i < cap(tr.alertSem); i++ {
+		<-tr.alertSem
+	}
+
+	tr.dispatchAlert(cfg, "FailTest", "<b>msg</b>")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(errBuf.String(), "alert dispatch failed") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := errBuf.String()
+	if !strings.Contains(got, "alert dispatch failed") {
+		t.Fatalf("expected dispatch error logged, got %q", got)
+	}
+	if strings.Contains(got, "super-secret-path") || strings.Contains(got, "top-secret-hmac") {
+		t.Fatalf("expected secrets redacted from stderr log, got %q", got)
 	}
 }

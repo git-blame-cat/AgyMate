@@ -26,10 +26,10 @@ while [ "$i" -lt "$orig_count" ]; do
     --no-setup)
       SKIP_SETUP=1
       ;;
-    --dry-run|--minimal|--no-service|--no-hooks|--no-sidecar|--no-plugin|--with-magpie|--no-magpie|--no-wait|--json)
+    --dry-run|--minimal|--no-service|--no-hooks|--no-sidecar|--no-plugin|--no-wait|--json)
       set -- "$@" "$arg"
       ;;
-    --bin|--magpie-dev-dir)
+    --bin)
       if [ $((i + 1)) -ge "$orig_count" ]; then
         echo "error: flag '${arg}' requires a value" >&2
         exit 1
@@ -37,12 +37,12 @@ while [ "$i" -lt "$orig_count" ]; do
       set -- "$@" "$arg"
       expect_val=1
       ;;
-    --bin=*|--magpie-dev-dir=*)
+    --bin=*)
       set -- "$@" "$arg"
       ;;
     *)
       echo "error: unsupported installer argument '${arg}'" >&2
-      echo "supported flags: --no-setup --dry-run --minimal --no-service --no-hooks --no-sidecar --no-plugin --with-magpie --no-magpie --no-wait --json --bin <path> --magpie-dev-dir <path>" >&2
+      echo "supported flags: --no-setup --dry-run --minimal --no-service --no-hooks --no-sidecar --no-plugin --no-wait --json --bin <path>" >&2
       exit 1
       ;;
   esac

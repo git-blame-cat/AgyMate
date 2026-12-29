@@ -23,7 +23,6 @@ func isolateMCPEnv(t *testing.T) config.Config {
 	t.Setenv("AGYMATE_STATE", filepath.Join(dir, "state.json"))
 	t.Setenv("AGYMATE_CONFIG", filepath.Join(dir, "config.json"))
 	t.Setenv("AGYMATE_HUB_TOKEN", filepath.Join(dir, "hub.token"))
-	t.Setenv("AGYMATE_COLAB_ACCOUNTS", filepath.Join(dir, "colab.json"))
 
 	mockHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -38,7 +37,6 @@ func isolateMCPEnv(t *testing.T) config.Config {
 	cfg := config.DefaultConfig()
 	cfg.ListenAddr = strings.TrimPrefix(mockHub.URL, "http://")
 	cfg.Paths.ProfilesDir = filepath.Join(dir, "profiles")
-	cfg.Colab.Enabled = false
 	return cfg
 }
 
@@ -167,7 +165,6 @@ func TestMCPLoopbackIgnoresHTTPProxyAndSupportsNewTools(t *testing.T) {
 	t.Setenv("AGYMATE_STATE", filepath.Join(dir, "state.json"))
 	t.Setenv("AGYMATE_CONFIG", filepath.Join(dir, "config.json"))
 	t.Setenv("AGYMATE_HUB_TOKEN", filepath.Join(dir, "hub.token"))
-	t.Setenv("AGYMATE_COLAB_ACCOUNTS", filepath.Join(dir, "colab.json"))
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
 	t.Setenv("http_proxy", "http://127.0.0.1:1")
 
@@ -257,7 +254,6 @@ func TestMCPGeminiDockFleetTool(t *testing.T) {
 	t.Setenv("AGYMATE_STATE", filepath.Join(dir, "state.json"))
 	t.Setenv("AGYMATE_CONFIG", filepath.Join(dir, "config.json"))
 	t.Setenv("AGYMATE_HUB_TOKEN", filepath.Join(dir, "hub.token"))
-	t.Setenv("AGYMATE_COLAB_ACCOUNTS", filepath.Join(dir, "colab.json"))
 
 	fleetDir := t.TempDir()
 	t.Setenv("GEMINI_APP_RUN_STATE_DIR", fleetDir)
@@ -323,5 +319,45 @@ func TestMCPGeminiDockFleetTool(t *testing.T) {
 	qFl := qSC["fleet"].(map[string]any)
 	if int(qFl["totalRuns24h"].(float64)) != 1 {
 		t.Fatalf("expected app_query geminidock_fleet totalRuns24h=1, got %+v", qFl)
+	}
+}
+
+func TestMCPHubClient401TokenRotationRetry(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	tokenPath := filepath.Join(dir, "hub.token")
+	t.Setenv("AGYMATE_HUB_TOKEN", tokenPath)
+	if err := os.WriteFile(tokenPath, []byte("stale-token\n"), 0o600); err != nil {
+		t.Fatalf("write stale token: %v", err)
+	}
+
+	calls := 0
+	mockHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		tok := r.Header.Get("X-AgyMate-Token")
+		if tok != "fresh-token" {
+			_ = os.WriteFile(tokenPath, []byte("fresh-token\n"), 0o600)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"ok":false,"error":"unauthorized"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"0.9.0","accounts":[],"instances":[],"todaySummary":{},"burnRate15m":{},"monthRoi":{}}`))
+	}))
+	defer mockHub.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.ListenAddr = strings.TrimPrefix(mockHub.URL, "http://")
+	srv := NewServer(cfg)
+
+	ov, online := srv.fetchOverview(context.Background())
+	if !online {
+		t.Fatalf("expected hub online after 401 token rotation retry")
+	}
+	if ov.Version != "0.9.0" {
+		t.Fatalf("expected version 0.9.0, got %q", ov.Version)
+	}
+	if calls != 2 {
+		t.Fatalf("expected exactly 2 HTTP attempts (401 + retry), got %d", calls)
 	}
 }

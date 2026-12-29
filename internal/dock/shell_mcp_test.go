@@ -9,9 +9,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/realchendahuang/AgyMate/internal/mcpproto"
 )
 
-func runShellMCPRequests(t *testing.T, srv *ShellMCPServer, reqs ...map[string]any) []mcpResponse {
+func runShellMCPRequests(t *testing.T, srv *ShellMCPServer, reqs ...map[string]any) []mcpproto.Response {
 	t.Helper()
 	var in bytes.Buffer
 	for _, r := range reqs {
@@ -26,12 +28,12 @@ func runShellMCPRequests(t *testing.T, srv *ShellMCPServer, reqs ...map[string]a
 	if err := srv.ServeStream(context.Background(), &in, &out); err != nil {
 		t.Fatalf("ServeStream: %v", err)
 	}
-	var resps []mcpResponse
+	var resps []mcpproto.Response
 	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		var resp mcpResponse
+		var resp mcpproto.Response
 		if err := json.Unmarshal([]byte(line), &resp); err != nil {
 			t.Fatalf("unmarshal resp %q: %v", line, err)
 		}
@@ -40,7 +42,7 @@ func runShellMCPRequests(t *testing.T, srv *ShellMCPServer, reqs ...map[string]a
 	return resps
 }
 
-func extractToolText(t *testing.T, resp mcpResponse) (string, bool) {
+func extractToolText(t *testing.T, resp mcpproto.Response) (string, bool) {
 	t.Helper()
 	if resp.Error != nil {
 		t.Fatalf("unexpected RPC error: %+v", resp.Error)

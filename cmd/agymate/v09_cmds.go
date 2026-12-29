@@ -83,8 +83,6 @@ var allowedOpenViews = map[string]bool{
 	"telemetry": true,
 	"sessions":  true,
 	"dock":      true,
-	"colab":     true,
-	"perks":     true,
 	"doctor":    true,
 	"storage":   true,
 	"settings":  true,
@@ -101,7 +99,7 @@ func cmdOpen() *cobra.Command {
 			if len(args) > 0 {
 				view = strings.ToLower(strings.TrimSpace(args[0]))
 				if view != "" && !allowedOpenViews[view] {
-					return fmt.Errorf("不支持的视图 %q（可选: overview|telemetry|sessions|dock|colab|perks|doctor|storage|settings）", view)
+					return fmt.Errorf("不支持的视图 %q（可选: overview|telemetry|sessions|dock|doctor|storage|settings）", view)
 				}
 			}
 			cfg := loadCfg()

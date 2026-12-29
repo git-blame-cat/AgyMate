@@ -32,7 +32,6 @@ func TestUpdaterHTTPRoutesAndAuth(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.ListenAddr = "127.0.0.1:3778"
-	cfg.Colab.Enabled = false
 
 	srv := NewServer(cfg, nil)
 
@@ -85,7 +84,7 @@ func TestUpdaterHTTPRoutesAndAuth(t *testing.T) {
 
 	// 1. GET /api/updater/status
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/updater/status", nil, ""))
+	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/updater/status", nil, srv.AuthToken()))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/updater/status expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}

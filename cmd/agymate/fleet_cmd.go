@@ -11,18 +11,13 @@ import (
 	"github.com/realchendahuang/AgyMate/internal/dock"
 )
 
-// newFleetCollectorFn is kept overridable for tests and legacy read-model merges.
-var newFleetCollectorFn = func() *dock.FleetCollector {
-	return dock.NewFleetCollector("")
-}
-
 func cmdFleet() *cobra.Command {
 	var asJSON bool
 	var dryRun bool
 
 	root := &cobra.Command{
 		Use:   "fleet",
-		Short: "原生 Dock Fleet 遥测、Guardian、GC 与 Nightshift 维护控制面",
+		Short: "原生 Dock Fleet 遥测、Guardian 与 GC 维护控制面",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return runFleetStatus(asJSON)
 		},
@@ -32,7 +27,7 @@ func cmdFleet() *cobra.Command {
 
 	statusCmd := &cobra.Command{
 		Use:   "status",
-		Short: "输出合并后的原生 + legacy Fleet 指标",
+		Short: "输出原生 Dock Fleet 指标",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return runFleetStatus(asJSON)
 		},
@@ -66,54 +61,18 @@ func cmdFleet() *cobra.Command {
 	gcCmd.Flags().IntVar(&keep, "keep", 15, "最少保留最近多少条")
 	gcCmd.Flags().BoolVar(&sidebar, "sidebar", false, "同时清理 Gemini.app 侧边栏超龄受管会话")
 
-	var recipe string
-	nightshiftCmd := &cobra.Command{
-		Use:   "nightshift [recipe]",
-		Short: "查看原生 Nightshift 配方，或运行指定配方",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
-			targetRecipe := strings.TrimSpace(recipe)
-			if targetRecipe == "" && len(args) > 0 {
-				targetRecipe = strings.TrimSpace(args[0])
-			}
-			if targetRecipe == "" || strings.EqualFold(targetRecipe, "recipes") {
-				if asJSON {
-					printJSON(map[string]any{"ok": true, "recipes": dock.NightshiftRecipes})
-				} else {
-					for _, r := range dock.NightshiftRecipes {
-						fmt.Printf("- %-18s %-28s %s\n", r.Name, r.Title, r.Description)
-					}
-				}
-				return nil
-			}
-			mgr := newDockManagerFromConfig(loadCfg())
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-			defer cancel()
-			res, err := mgr.RunNightshift(ctx, dock.NightshiftOptions{Recipe: targetRecipe, DryRun: dryRun})
-			if asJSON {
-				printJSON(map[string]any{"ok": err == nil, "result": res, "error": errString(err)})
-			} else if err == nil {
-				fmt.Printf("[%s] %s · %s\n", res.Recipe, res.Status, firstStr(res.ReportPath, res.Output))
-			}
-			return err
-		},
-	}
-	nightshiftCmd.Flags().StringVar(&recipe, "recipe", "", "要运行的 Nightshift 配方名（留空则列出配方）")
-
-	root.AddCommand(statusCmd, guardianCmd, gcCmd, nightshiftCmd)
+	root.AddCommand(statusCmd, guardianCmd, gcCmd)
 	return root
 }
 
 func runFleetStatus(asJSON bool) error {
 	mgr := newDockManagerFromConfig(loadCfg())
-	native := dock.NativeSnapshotToFleet(mgr.Snapshot(context.Background(), false), time.Now())
-	legacy := newFleetCollectorFn().Collect(true, 15)
-	snap := dock.MergeFleetSnapshots(native, legacy)
+	snap := dock.NativeSnapshotToFleet(mgr.Snapshot(context.Background(), false), time.Now())
 	if asJSON {
 		printJSON(snap)
 		return nil
 	}
-	fmt.Printf("AgyMate Dock Fleet · native=%s · legacy=%s (available=%v)\n", firstStr(snap.NativeStateDir, "-"), firstStr(snap.LegacyStateDir, "-"), snap.Available)
+	fmt.Printf("AgyMate Dock Fleet · state=%s (available=%v)\n", firstStr(snap.StateDir, "-"), snap.Available)
 	fmt.Printf("  活跃任务: %d | 24h 运行: %d (成功率 %.1f%% · 平均耗时 %.1fs · 回退 %d) | 7d 运行: %d\n",
 		snap.ActiveCount, snap.TotalRuns24h, snap.SuccessRate, snap.AvgLatencySec, snap.FallbackCount, snap.TotalRuns7d)
 	fmt.Printf("  模型分布 (24h): Helium=%d Neon=%d Carbon=%d\n",

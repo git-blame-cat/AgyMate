@@ -1,17 +1,14 @@
 package dock
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +17,7 @@ var (
 	globalGatePollInterval = DefaultGlobalGatePollInterval
 	// taskLimitRetryDelay is the lock-free backoff delay when Gemini.app reports its 15-task limit (5-10s).
 	taskLimitRetryDelay = 6 * time.Second
+	taskIDSeq           atomic.Uint64
 )
 
 // Engine is the Pure Go background subagent orchestration runtime for Gemini.app.
@@ -28,752 +26,38 @@ type Engine struct {
 	stateDir string
 }
 
-// NewEngine creates a new Engine with resolved state directory and defaults.
-func NewEngine(cfg EngineConfig) *Engine {
-	return &Engine{
-		cfg:      cfg,
-		stateDir: DefaultStateDir(cfg.StateDir),
+const (
+	defaultEarlyLostSec     = 60.0
+	minEarlyLostConsecutive = 2
+)
+
+func earlyLostThresholdSec() float64 {
+	if raw := strings.TrimSpace(os.Getenv("AGYMATE_DOCK_EARLY_LOST_SEC")); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return v
+		}
 	}
+	return defaultEarlyLostSec
 }
 
-// StateDir returns the active persistent state directory.
-func (e *Engine) StateDir() string {
-	return e.stateDir
-}
-
-func (e *Engine) ensureStateDirs() error {
-	return os.MkdirAll(e.tasksDirPath(), 0o700)
-}
-
-func (e *Engine) logf(format string, args ...any) {
-	if e.cfg.LogFunc != nil {
-		e.cfg.LogFunc(format, args...)
-		return
-	}
-	fmt.Fprintf(os.Stderr, "[agymate-dock] "+format+"\n", args...)
-}
-
-func (e *Engine) emit(ev Event) {
-	if e.cfg.OnEvent != nil {
-		e.cfg.OnEvent(ev)
-	}
-}
-
-func (e *Engine) helperCallTimeout() time.Duration {
-	if e.cfg.HelperTimeoutSec > 0 {
-		sec := math.Max(MinHelperCallTimeoutSec, e.cfg.HelperTimeoutSec)
-		return time.Duration(sec * float64(time.Second))
-	}
-	return time.Duration(envFloat("GEMINI_APP_RUN_HELPER_TIMEOUT_SEC", HelperCallTimeoutSec, MinHelperCallTimeoutSec) * float64(time.Second))
-}
-
-func (e *Engine) helperConvStatusTimeout() time.Duration {
-	if e.cfg.ConvStatusTimeoutSec > 0 {
-		sec := math.Max(MinHelperCallTimeoutSec, e.cfg.ConvStatusTimeoutSec)
-		return time.Duration(sec * float64(time.Second))
-	}
-	return time.Duration(envFloat("GEMINI_APP_RUN_CONV_STATUS_TIMEOUT_SEC", HelperConvStatusTimeoutSec, MinHelperCallTimeoutSec) * float64(time.Second))
-}
-
-func (e *Engine) dispatchTimeout() time.Duration {
-	if e.cfg.DispatchTimeoutSec > 0 {
-		sec := math.Max(MinDispatchTimeoutSec, e.cfg.DispatchTimeoutSec)
-		return time.Duration(sec * float64(time.Second))
-	}
-	return time.Duration(envFloat("GEMINI_APP_RUN_DISPATCH_TIMEOUT_SEC", DispatchTimeoutSec, MinDispatchTimeoutSec) * float64(time.Second))
-}
-
-// RunHelperJSON invokes gemini-ax-helper with args, parses the last JSON line from stdout,
-// and records conv-status / dispatch latency metrics.
-func (e *Engine) RunHelperJSON(ctx context.Context, args []string, timeout time.Duration) (int, HelperResponse) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	helper, err := e.EnsureHelperBinary()
-	if err != nil {
-		return ExitHelperError, HelperResponse{
-			OK:    false,
-			Code:  ExitHelperError,
-			Error: err.Error(),
-		}
-	}
-
-	subcmd := "helper"
-	if len(args) > 0 {
-		subcmd = args[0]
-	}
-	if timeout <= 0 {
-		if subcmd == "conv-status" || subcmd == "conv-status-batch" {
-			timeout = e.helperConvStatusTimeout()
-		} else {
-			timeout = e.helperCallTimeout()
-		}
-	}
-	minTimeout := time.Duration(MinHelperCallTimeoutSec * float64(time.Second))
-	if timeout < minTimeout {
-		timeout = minTimeout
-	}
-
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	t0 := time.Now()
-	cmd := exec.CommandContext(rctx, helper, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	runErr := cmd.Run()
-	elapsed := time.Since(t0).Seconds()
-
-	if errors.Is(rctx.Err(), context.DeadlineExceeded) {
-		e.RecordHelperMetric(subcmd, elapsed, false, true, ExitMountOrPoolFailed)
-		return ExitMountOrPoolFailed, HelperResponse{
-			OK:      false,
-			Code:    ExitMountOrPoolFailed,
-			Timeout: true,
-			Error:   fmt.Sprintf("gemini-ax-helper %s 超时（超过 %.1fs）", subcmd, timeout.Seconds()),
-		}
-	}
-
-	exitCode := 0
-	if runErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(runErr, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		} else {
-			e.RecordHelperMetric(subcmd, elapsed, false, false, ExitHelperError)
-			return ExitHelperError, HelperResponse{
-				OK:    false,
-				Code:  ExitHelperError,
-				Error: fmt.Sprintf("执行 gemini-ax-helper 失败：%v", runErr),
-			}
-		}
-	}
-
-	var resp HelperResponse
-	parsed := false
-	rawOut := strings.TrimSpace(stdout.String())
-	if rawOut != "" {
-		lines := strings.Split(rawOut, "\n")
-		for i := len(lines) - 1; i >= 0; i-- {
-			ln := strings.TrimSpace(lines[i])
-			if strings.HasPrefix(ln, "{") && strings.HasSuffix(ln, "}") {
-				if json.Unmarshal([]byte(ln), &resp) == nil {
-					parsed = true
-					break
-				}
-			}
-		}
-	}
-	if !parsed {
-		errMsg := strings.TrimSpace(stderr.String())
-		if errMsg == "" {
-			errMsg = rawOut
-		}
-		if errMsg == "" {
-			errMsg = fmt.Sprintf("gemini-ax-helper 异常退出（退出码 %d）", exitCode)
-		}
-		resp = HelperResponse{
-			OK:    exitCode == 0,
-			Code:  exitCode,
-			Error: errMsg,
-		}
-	}
-	e.RecordHelperMetric(subcmd, elapsed, exitCode == 0 && resp.OK, resp.Timeout, exitCode)
-	return exitCode, resp
-}
-
-// Check runs helper environment & TCC accessibility diagnostics.
-func (e *Engine) Check(ctx context.Context) (int, HelperResponse) {
-	return e.RunHelperJSON(ctx, []string{"check"}, 15*time.Second)
-}
-
-// Dump returns raw stdout/stderr from `gemini-ax-helper dump`.
-func (e *Engine) Dump(ctx context.Context) (int, string, error) {
-	helper, err := e.EnsureHelperBinary()
-	if err != nil {
-		return ExitHelperError, "", err
-	}
-	rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(rctx, helper, "dump")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return exitErr.ExitCode(), string(out), nil
-		}
-		return ExitHelperError, string(out), err
-	}
-	return 0, string(out), nil
-}
-
-// ResolveMount resolves the deepest connected parent folder for targetDir without touching Gemini UI.
-func (e *Engine) ResolveMount(ctx context.Context, targetDir string) (int, HelperResponse) {
-	if strings.TrimSpace(targetDir) == "" {
-		return ExitBadArgs, HelperResponse{OK: false, Code: ExitBadArgs, Error: "resolve-mount 必须指定目标目录"}
-	}
-	canon := CanonicalPath(targetDir)
-	return e.RunHelperJSON(ctx, []string{"resolve-mount", "--dir", canon}, 15*time.Second)
-}
-
-// ConnectFolder connects a parent folder in Gemini.app under dispatch.lock.
-func (e *Engine) ConnectFolder(ctx context.Context, dir string) (int, HelperResponse) {
-	canon := CanonicalPath(dir)
-	st, err := os.Stat(canon)
-	if err != nil || !st.IsDir() {
-		return ExitBadArgs, HelperResponse{OK: false, Code: ExitBadArgs, Error: fmt.Sprintf("目录不存在或不是文件夹：%s", canon)}
-	}
-	_ = e.ensureStateDirs()
-	lease, ok, lerr := AcquireFairLock(ctx, e.stateDir, "connect-folder", LockPriorityLow, 60*time.Second)
-	if lerr != nil || !ok {
-		return ExitMountOrPoolFailed, HelperResponse{OK: false, Code: ExitMountOrPoolFailed, Error: "等待派发锁超时"}
-	}
-	defer lease.Release()
-	return e.RunHelperJSON(ctx, []string{"connect-folder", "--dir", canon}, e.helperCallTimeout())
-}
-
-// SetupRoots pre-connects a list of parent directories (defaults to ~/work, ~/Projects).
-func (e *Engine) SetupRoots(ctx context.Context, roots []string) (int, []HelperResponse) {
-	if len(roots) == 0 {
-		roots = DefaultParentRoots(e.cfg.ParentRoots)
-	}
-	var results []HelperResponse
-	failed := 0
-	for _, raw := range roots {
-		canon := CanonicalPath(raw)
-		st, err := os.Stat(canon)
-		if err != nil || !st.IsDir() {
-			e.logf("跳过不存在的目录：%s", canon)
-			continue
-		}
-		code, resp := e.ConnectFolder(ctx, canon)
-		results = append(results, resp)
-		if code != 0 || !resp.OK {
-			failed++
-		}
-	}
-	if failed > 0 {
-		return ExitMountOrPoolFailed, results
-	}
-	return ExitOK, results
-}
-
-// PoolFree inspects idle reusable slot availability for targetDir without touching Gemini UI.
-func (e *Engine) PoolFree(ctx context.Context, targetDir string) (int, PoolFreeReport) {
-	canon := CanonicalPath(targetDir)
-	code, rm := e.ResolveMount(ctx, canon)
-	mountMode := "unconnected"
-	mountDir := ""
-	if code == 0 && rm.OK {
-		if rm.FolderMode != "" {
-			mountMode = rm.FolderMode
-		}
-		if mountMode == "exact" || mountMode == "parent" {
-			mountDir = CanonicalPath(rm.MountDir)
-		}
-	}
-	if mountDir == "" {
-		return 1, PoolFreeReport{
-			OK:          false,
-			FolderMode:  mountMode,
-			TargetDir:   canon,
-			FreeConvIDs: []string{},
-		}
-	}
-
-	pool := e.LoadPool()
-	preferred, _ := e.PoolCandidatesForMount(pool, mountDir, time.Now())
-	busyCount := 0
-	for _, entry := range pool.Conversations {
-		if entry == nil {
-			continue
-		}
-		if CanonicalPath(entry.MountDir) != mountDir {
-			continue
-		}
-		if entry.Status == "busy" && PIDAlive(entry.BusyPID) {
-			busyCount++
-		}
-	}
-	freeCount := len(preferred)
-	rep := PoolFreeReport{
-		OK:            freeCount > 0,
-		FreeCount:     freeCount,
-		BusyCount:     busyCount,
-		TotalForMount: freeCount + busyCount,
-		FolderMode:    mountMode,
-		MountDir:      mountDir,
-		TargetDir:     canon,
-		FreeConvIDs:   preferred,
-	}
-	if freeCount > 0 {
-		return 0, rep
-	}
-	return 1, rep
-}
-
-func (e *Engine) waitPreparedSlotIdle(ctx context.Context, cid string, maxWait time.Duration) bool {
-	if strings.TrimSpace(cid) == "" || maxWait <= 0 {
-		return true
-	}
-	deadline := time.Now().Add(maxWait)
-	for time.Now().Before(deadline) {
-		code, resp := e.RunHelperJSON(ctx, []string{"conv-status", "--conv-id", cid}, 10*time.Second)
-		if code == 0 && resp.OK && resp.ConvFound {
-			if !resp.InProgress && !resp.NeedsAttention {
-				return true
-			}
-		} else {
-			return true
-		}
-		if !sleepCtx(ctx, 500*time.Millisecond) {
-			return false
-		}
-	}
-	return false
-}
-
-// PreparePoolResult summarizes one pre-created pool slot.
-type PreparePoolResult struct {
-	ConvID        string `json:"convId"`
-	MountDir      string `json:"mountDir"`
-	SlotIdleReady bool   `json:"slotIdleReady"`
-}
-
-// PreparePool creates count reusable mounted slots under dir.
-func (e *Engine) PreparePool(ctx context.Context, dir string, count int) (int, []PreparePoolResult, error) {
-	canon := CanonicalPath(dir)
-	st, err := os.Stat(canon)
-	if err != nil || !st.IsDir() {
-		return ExitBadArgs, nil, fmt.Errorf("目录不存在或不是文件夹：%s", canon)
-	}
-	if count < 1 {
-		count = 1
-	}
-	_ = e.ensureStateDirs()
-
-	var created []PreparePoolResult
-	for i := 0; i < count; i++ {
-		lease, ok, lerr := AcquireFairLock(ctx, e.stateDir, "prepare-pool", LockPriorityLow, e.dispatchTimeout())
-		if lerr != nil {
-			return ExitInterrupted, created, lerr
-		}
-		if !ok {
-			return ExitMountOrPoolFailed, created, errors.New("等待派发锁超时")
-		}
-		code, resp := e.RunHelperJSON(ctx, []string{"prepare-pool-slot", "--dir", canon}, e.helperCallTimeout())
-		if code == 0 && resp.OK {
-			cid := strings.TrimSpace(resp.ConvID)
-			mountDir := CanonicalPath(firstNonEmptyStr(resp.MountDir, canon))
-			idleReady := true
-			if resp.SlotIdleReady != nil && !*resp.SlotIdleReady {
-				idleReady = e.waitPreparedSlotIdle(ctx, cid, time.Duration(DefaultPrepareIdleWaitSec*float64(time.Second)))
-			}
-			if cid != "" {
-				pool := e.LoadPool()
-				ReapDeadPoolLeases(pool)
-				pool.Conversations[cid] = &PoolEntry{
-					MountDir:   mountDir,
-					Status:     "idle",
-					BusyPID:    0,
-					TaskID:     "",
-					Turns:      0,
-					LastUsedTS: float64(time.Now().UnixNano()) / 1e9,
-				}
-				_ = e.SavePool(pool)
-				nowISO := time.Now().Format("2006-01-02T15:04:05")
-				_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
-					ConvID:     cid,
-					Dir:        mountDir,
-					Mode:       "pool",
-					CreatedAt:  nowISO,
-					FinishedAt: nowISO,
-					Status:     "done",
-				})
-			}
-			lease.Release()
-			created = append(created, PreparePoolResult{
-				ConvID:        cid,
-				MountDir:      mountDir,
-				SlotIdleReady: idleReady,
-			})
-			e.emit(Event{
-				Kind:      EventPoolUpdated,
-				Timestamp: time.Now(),
-				ConvID:    cid,
-				Dir:       mountDir,
-			})
-		} else {
-			lease.Release()
-			rc := code
-			if rc == 0 {
-				rc = ExitMountOrPoolFailed
-			}
-			return rc, created, fmt.Errorf("%s", firstNonEmptyStr(resp.Error, fmt.Sprintf("预建槽位失败（退出码 %d）", rc)))
-		}
-	}
-	return ExitOK, created, nil
-}
-
-// DismissBackupPrompt clicks "继续" on Gemini's backup-limit prompt under low-priority lock.
-func (e *Engine) DismissBackupPrompt(ctx context.Context, nonBlocking bool) (bool, HelperResponse) {
-	_ = e.ensureStateDirs()
-	wait := 15 * time.Second
-	if nonBlocking {
-		wait = 0
-	}
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "dismiss-backup", LockPriorityLow, wait)
-	if err != nil || !ok {
-		return false, HelperResponse{OK: true, LockBusy: true}
-	}
-	defer lease.Release()
-	code, resp := e.RunHelperJSON(ctx, []string{"dismiss-backup-prompt"}, e.helperCallTimeout())
-	return code == 0 && resp.BackupSkipped, resp
-}
-
-// TryCheckConvStatus performs a low-priority locked conv-status check.
-func (e *Engine) TryCheckConvStatus(ctx context.Context, convID string, allowTool bool) (bool, HelperResponse) {
-	_ = e.ensureStateDirs()
-	waitSec := envFloat("GEMINI_APP_STATUS_LOCK_WAIT_SEC", StatusLockWaitSec, MinLockWaitTestSec)
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "conv-status", LockPriorityLow, time.Duration(waitSec*float64(time.Second)))
-	if err != nil || !ok {
-		return false, HelperResponse{OK: true, LockBusy: true}
-	}
-	defer lease.Release()
-	argv := []string{"conv-status", "--conv-id", convID, "--state-dir", e.StateDir()}
-	if allowTool {
-		polState := ResolveEffectiveGuardianPolicy(GuardianPolicyPath())
-		if !polState.FailClosed && polState.AllowAutoApprove {
-			argv = append(argv, "--allow-tool-confirmation", "--policy", polState.Path)
-		}
-	}
-	code, resp := e.RunHelperJSON(ctx, argv, e.helperConvStatusTimeout())
-	return code == 0 && resp.OK, resp
-}
-
-// StopActiveConversation attempts to stop a running conversation via click-stop / stop-conv.
-func (e *Engine) StopActiveConversation(ctx context.Context, convID string) bool {
-	convID = strings.TrimSpace(convID)
-	if convID == "" {
+// shouldFastFailEarlyLost determines whether a conversation that vanished from the sidebar
+// shortly after dispatch with zero task-directory output should converge immediately
+// instead of waiting for the full 10-minute tolerant lost threshold.
+func shouldFastFailEarlyLost(sinceDispatchSec, sinceLastArtifactChangeSec float64, consecutiveLost int, resultExists bool) bool {
+	if resultExists {
 		return false
 	}
-	_ = e.ensureStateDirs()
-	waitSec := envFloat("GEMINI_APP_STOP_LOCK_WAIT_SEC", StopLockWaitSec, MinLockWaitTestSec)
-	// Use a detached context with bounded timeout so cancellation signals still verify stop.
-	stopCtx, cancel := context.WithTimeout(context.Background(), time.Duration((waitSec+StopHelperTimeoutSec*2)*float64(time.Second)))
-	defer cancel()
-	lease, ok, err := AcquireFairLock(stopCtx, e.stateDir, "stop-conv", LockPriorityHigh, time.Duration(waitSec*float64(time.Second)))
-	if err != nil || !ok {
-		e.logf("暂不能核实会话 %s 已停：派发锁忙", convID)
+	if consecutiveLost < minEarlyLostConsecutive {
 		return false
 	}
-	defer lease.Release()
-	helperTimeout := time.Duration(StopHelperTimeoutSec * float64(time.Second))
-	code, resp := e.RunHelperJSON(stopCtx, []string{"click-stop", "--conv-id", convID}, helperTimeout)
-	if code == ExitBadArgs || (code != 0 && !resp.Stopped && strings.Contains(strings.ToLower(resp.Error), "click-stop")) {
-		code, resp = e.RunHelperJSON(stopCtx, []string{"stop-conv", "--conv-id", convID}, helperTimeout)
+	threshold := earlyLostThresholdSec()
+	if sinceDispatchSec < threshold {
+		return false
 	}
-	stopped := code == 0 && resp.Stopped
-	if !stopped {
-		e.logf("未核实会话 %s 已停：%s", convID, firstNonEmptyStr(resp.Error, fmt.Sprintf("exit %d", code)))
+	if sinceLastArtifactChangeSec >= 0 && (sinceLastArtifactChangeSec < threshold || sinceLastArtifactChangeSec+1e-6 < sinceDispatchSec) {
+		return false
 	}
-	return stopped
-}
-
-// CheckConvHealthLocked verifies that convID is idle and healthy for followup while holding lock.
-func (e *Engine) CheckConvHealthLocked(ctx context.Context, convID string, pool *PoolState) (bool, int, string, HelperResponse) {
-	if pool != nil {
-		if entry := pool.Conversations[convID]; entry != nil && entry.Status == "busy" && PIDAlive(entry.BusyPID) {
-			return false, ExitConvUnhealthy, fmt.Sprintf("原会话 %s 仍在运行中（PID %d），无法追问，请改用新派", convID, entry.BusyPID), HelperResponse{ConvID: convID, InProgress: true}
-		}
-	}
-	code, resp := e.RunHelperJSON(ctx, []string{"conv-status", "--conv-id", convID}, e.helperConvStatusTimeout())
-	if code != 0 || !resp.OK || !resp.ConvFound {
-		return false, ExitConvUnhealthy, fmt.Sprintf("原会话 %s 未找到或不可用，无法追问，请改用新派", convID), resp
-	}
-	if resp.NeedsAttention {
-		return false, ExitNeedsAttention, fmt.Sprintf("原会话 %s 处于「需要注意」(等人确认)，无法追问，请改用新派", convID), resp
-	}
-	if resp.InProgress {
-		return false, ExitConvUnhealthy, fmt.Sprintf("原会话 %s 仍在运行中，无法追问，请改用新派", convID), resp
-	}
-	return true, 0, "ok", resp
-}
-
-// ConvHealth acquires dispatch.lock and checks whether convID is healthy for followup.
-func (e *Engine) ConvHealth(ctx context.Context, convID string) (bool, int, string, HelperResponse) {
-	if strings.TrimSpace(convID) == "" {
-		return false, ExitBadArgs, "conv-health 需要 --conv-id <会话ID>", HelperResponse{}
-	}
-	_ = e.ensureStateDirs()
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "conv-health", LockPriorityLow, 60*time.Second)
-	if err != nil || !ok {
-		return false, ExitMountOrPoolFailed, "等待派发锁超时", HelperResponse{}
-	}
-	defer lease.Release()
-	pool := e.LoadPool()
-	if ReapDeadPoolLeases(pool) {
-		_ = e.SavePool(pool)
-	}
-	return e.CheckConvHealthLocked(ctx, convID, pool)
-}
-
-// SteerConvLocked interrupts a running conversation if needed and sends a redirected prompt.
-func (e *Engine) SteerConvLocked(ctx context.Context, convID, mountDir, prompt string) (bool, string, HelperResponse) {
-	_ = e.ensureStateDirs()
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "steer-conv", LockPriorityHigh, 60*time.Second)
-	if err != nil || !ok {
-		return false, "等待派发锁超时", HelperResponse{}
-	}
-	defer lease.Release()
-
-	stCode, stResp := e.RunHelperJSON(ctx, []string{"conv-status", "--conv-id", convID}, e.helperConvStatusTimeout())
-	if stCode != 0 || !stResp.OK || !stResp.ConvFound {
-		return false, firstNonEmptyStr(stResp.Error, fmt.Sprintf("侧边栏未找到会话 %s", convID)), stResp
-	}
-	if stResp.InProgress {
-		stopCode, stopResp := e.RunHelperJSON(ctx, []string{"stop-conv", "--conv-id", convID}, e.helperCallTimeout())
-		if stopCode != 0 || !stopResp.OK || !stopResp.Stopped {
-			return false, firstNonEmptyStr(stopResp.Error, fmt.Sprintf("停止会话 %s 失败", convID)), stopResp
-		}
-	}
-	cCode, cResp := e.RunHelperJSON(ctx, []string{
-		"continue-conv",
-		"--conv-id", convID,
-		"--mount-dir", mountDir,
-		"--prompt", prompt,
-	}, e.helperCallTimeout())
-	if cCode == 0 && cResp.OK && cResp.Continued {
-		return true, "ok", cResp
-	}
-	return false, firstNonEmptyStr(cResp.Error, cResp.Message, "发送中途插话指令失败"), cResp
-}
-
-// ContinueConvLocked sends a continuation prompt to an already-leased conversation.
-func (e *Engine) ContinueConvLocked(ctx context.Context, convID, mountDir, prompt string) (int, HelperResponse) {
-	_ = e.ensureStateDirs()
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "continue-conv", LockPriorityHigh, 60*time.Second)
-	if err != nil || !ok {
-		return ExitMountOrPoolFailed, HelperResponse{OK: false, Code: ExitMountOrPoolFailed, Error: "等待派发锁超时"}
-	}
-	defer lease.Release()
-	return e.RunHelperJSON(ctx, []string{
-		"continue-conv",
-		"--conv-id", convID,
-		"--mount-dir", mountDir,
-		"--prompt", prompt,
-	}, e.helperCallTimeout())
-}
-
-// RenameConv renames a sidebar conversation title (best-effort, <=28 runes).
-func (e *Engine) RenameConv(ctx context.Context, convID, title string) (int, HelperResponse) {
-	convID = strings.TrimSpace(convID)
-	title = truncateRunes(title, MaxConvTitleChars)
-	if convID == "" || title == "" {
-		return ExitBadArgs, HelperResponse{OK: false, Code: ExitBadArgs, Error: "rename-conv 需要 --conv-id 和 --title"}
-	}
-	_ = e.ensureStateDirs()
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "rename-conv", LockPriorityLow, 30*time.Second)
-	if err != nil || !ok {
-		return ExitMountOrPoolFailed, HelperResponse{OK: false, Code: ExitMountOrPoolFailed, Error: "等待派发锁超时"}
-	}
-	defer lease.Release()
-	return e.RunHelperJSON(ctx, []string{"rename-conv", "--conv-id", convID, "--title", title}, time.Duration(RenameHelperTimeoutSec*float64(time.Second)))
-}
-
-func (e *Engine) renameConversationBestEffort(ctx context.Context, convID, title string) (bool, string) {
-	// 派发流程默认跳过自动重命名，避免侧栏 AXSheet 弹窗把 Gemini.app 拉到前台打断工作；
-	// 如确需派发自动改名，可显式设置环境变量 GEMINI_APP_ENABLE_RENAME=1，或单独执行 grun rename-conv。
-	if strings.TrimSpace(os.Getenv("GEMINI_APP_ENABLE_RENAME")) != "1" {
-		return false, ""
-	}
-	cid := strings.TrimSpace(convID)
-	title = truncateRunes(title, MaxConvTitleChars)
-	if cid == "" || title == "" {
-		return false, ""
-	}
-	code, resp := e.RunHelperJSON(ctx, []string{"rename-conv", "--conv-id", cid, "--title", title}, time.Duration(RenameHelperTimeoutSec*float64(time.Second)))
-	if code == 0 && resp.OK {
-		return true, ""
-	}
-	errStr := firstNonEmptyStr(resp.Error, resp.Message, fmt.Sprintf("exit %d", code))
-	if code == ExitSendFailed && strings.Contains(errStr, "跳过重命名") {
-		return false, errStr
-	}
-	e.logf("警告：重命名会话 %s 为「%s」失败（code=%d：%s），不影响任务继续。", cid, title, code, errStr)
-	return false, errStr
-}
-
-// ProbeModelTier reads Gemini.app's active model tier via AX without guessing.
-func (e *Engine) ProbeModelTier(ctx context.Context) (bool, string, string) {
-	t := 5 * time.Second
-	if ht := e.helperCallTimeout(); ht < t {
-		t = ht
-	}
-	code, resp := e.RunHelperJSON(ctx, []string{"read-model"}, t)
-	if code == 0 && resp.OK {
-		return resp.ModelReadable, resp.ModelTier, resp.Message
-	}
-	return false, "", firstNonEmptyStr(resp.Error, fmt.Sprintf("read-model 不可读（退出码 %d）", code))
-}
-
-func createTaskDir(projectDir string) (string, string, error) {
-	base := time.Now().Format("20060102-150405")
-	root := filepath.Join(projectDir, ".gemini-task")
-	if err := os.MkdirAll(root, 0o700); err != nil {
-		return "", "", err
-	}
-	candidate := base
-	for idx := 1; ; idx++ {
-		dir := filepath.Join(root, candidate)
-		err := os.Mkdir(dir, 0o700)
-		if err == nil {
-			return candidate, dir, nil
-		}
-		if !os.IsExist(err) {
-			return "", "", err
-		}
-		candidate = fmt.Sprintf("%s-%02d", base, idx)
-	}
-}
-
-func touchAliveFile(taskDir string, ts time.Time) {
-	p := filepath.Join(taskDir, AliveFilename)
-	_ = os.WriteFile(p, []byte(fmt.Sprintf("%.3f\n", float64(ts.UnixNano())/1e9)), 0o600)
-}
-
-func latestTaskDirMtime(taskDir string) float64 {
-	var latest float64
-	if st, err := os.Stat(taskDir); err == nil {
-		latest = float64(st.ModTime().UnixNano()) / 1e9
-	}
-	_ = filepath.WalkDir(taskDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.Name() == AliveFilename {
-			return nil
-		}
-		if info, ierr := d.Info(); ierr == nil {
-			mt := float64(info.ModTime().UnixNano()) / 1e9
-			if mt > latest {
-				latest = mt
-			}
-		}
-		return nil
-	})
-	return latest
-}
-
-func saveTaskState(stateFile string, st *TaskState) {
-	_ = WriteJSONAtomic(stateFile, st, 0o600)
-}
-
-func appendRunHelperOptions(args []string, opts RunOptions) []string {
-	if v := strings.TrimSpace(opts.Model); v != "" {
-		args = append(args, "--model", v)
-	}
-	if v := strings.TrimSpace(opts.Mode); v != "" {
-		args = append(args, "--mode", v)
-	}
-	if v := strings.TrimSpace(opts.Tool); v != "" {
-		args = append(args, "--tool", v)
-	}
-	if v := strings.TrimSpace(opts.Notebook); v != "" {
-		args = append(args, "--notebook", v)
-	}
-	if v := strings.TrimSpace(opts.Gem); v != "" {
-		args = append(args, "--gem", v)
-	}
-	for _, ap := range opts.Attachments {
-		if v := strings.TrimSpace(ap); v != "" {
-			args = append(args, "--attach", v)
-		}
-	}
-	if opts.NewConv {
-		args = append(args, "--new-conv")
-	}
-	return args
-}
-
-func (e *Engine) dispatchNewConversationLocked(
-	ctx context.Context,
-	projectDir, mountDir, prompt, taskID string,
-	myPID int,
-	extraExcluded map[string]struct{},
-	allowOpenPanel bool,
-	convTitle, appTag string,
-	opts RunOptions,
-) (int, HelperResponse, string) {
-	_ = e.ensureStateDirs()
-	lease, ok, err := AcquireFairLock(ctx, e.stateDir, "dispatch-new", LockPriorityHigh, e.dispatchTimeout())
-	if err != nil || !ok {
-		return ExitMountOrPoolFailed, HelperResponse{OK: false, Code: ExitMountOrPoolFailed, Error: "等待派发锁超时"}, ""
-	}
-	defer lease.Release()
-
-	pool := e.LoadPool()
-	if ReapDeadPoolLeases(pool) {
-		_ = e.SavePool(pool)
-	}
-	exclSet := map[string]struct{}{}
-	for cid := range pool.Conversations {
-		exclSet[cid] = struct{}{}
-	}
-	for cid := range extraExcluded {
-		exclSet[cid] = struct{}{}
-	}
-	allExcluded := make([]string, 0, len(exclSet))
-	for cid := range exclSet {
-		allExcluded = append(allExcluded, cid)
-	}
-	sort.Strings(allExcluded)
-
-	helperArgs := []string{"dispatch", "--dir", projectDir, "--prompt", prompt, "--skip-post-wait"}
-	if mountDir != "" {
-		helperArgs = append(helperArgs, "--mount-dir", mountDir)
-	}
-	helperArgs = appendRunHelperOptions(helperArgs, opts)
-	for _, cid := range allExcluded {
-		helperArgs = append(helperArgs, "--exclude-conv", cid)
-	}
-	helperArgs = append(helperArgs, "--allow-folder-menu")
-	if allowOpenPanel {
-		helperArgs = append(helperArgs, "--allow-open-panel")
-	}
-
-	code, resp := e.RunHelperJSON(ctx, helperArgs, e.helperCallTimeout())
-	newCID := ""
-	if code == 0 && resp.OK {
-		newCID = strings.TrimSpace(resp.ConvID)
-		actualMount := CanonicalPath(firstNonEmptyStr(resp.MountDir, mountDir, projectDir))
-		if newCID != "" {
-			prevTurns := 0
-			if prev := pool.Conversations[newCID]; prev != nil {
-				prevTurns = prev.Turns
-			}
-			falseVal := false
-			pool.Conversations[newCID] = &PoolEntry{
-				MountDir:    actualMount,
-				Status:      "busy",
-				BusyPID:     myPID,
-				TaskID:      taskID,
-				Turns:       prevTurns + 1,
-				LastUsedTS:  float64(time.Now().UnixNano()) / 1e9,
-				LastDone:    &falseVal,
-				LastOutcome: "running",
-				ConvTitle:   convTitle,
-				AppTag:      appTag,
-			}
-			_ = e.SavePool(pool)
-			if convTitle != "" {
-				e.renameConversationBestEffort(ctx, newCID, convTitle)
-			}
-		}
-	}
-	return code, resp, newCID
+	return true
 }
 
 // Run executes the complete zero-popup dispatch, monitoring, auto-continuation, quality-gating,
@@ -782,11 +66,27 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !opts.NewConv && legacyPythonTasksActive() {
-		opts.NewConv = true
-	}
 	if err := e.ensureStateDirs(); err != nil {
 		return RunResult{ExitCode: ExitBadArgs, Status: "failed", Error: fmt.Sprintf("初始化状态目录失败：%v", err)}
+	}
+
+	// Cross-platform backend dispatch: explicit non-desktop backend or automatic headless fallback
+	// (keep explicit HelperBin overrides on the native desktop path for unit tests).
+	reqBackend := strings.TrimSpace(opts.Backend)
+	if reqBackend != "" || strings.TrimSpace(e.cfg.HelperBin) == "" {
+		resolvedName, backend, berr := ResolveBackend(reqBackend, e)
+		if berr != nil {
+			// Only surface resolution errors directly when caller explicitly asked for a backend
+			// or the host platform has no desktop driver support.
+			if reqBackend != "" && !strings.EqualFold(reqBackend, BackendAuto) {
+				return RunResult{ExitCode: ExitBadArgs, Status: "failed", AppState: "failed", Error: berr.Error()}
+			}
+			if !ProbePlatform(e.cfg.HelperBin).Supported {
+				return RunResult{ExitCode: ExitHelperError, Status: "failed", AppState: "failed", Error: berr.Error()}
+			}
+		} else if backend != nil && !IsDesktopBackend(resolvedName) {
+			return backend.Run(ctx, e, opts)
+		}
 	}
 
 	// Circuit-breaker check
@@ -1064,7 +364,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			dispatchEnterTime = time.Now()
 			pool := e.LoadPool()
 			if ReapDeadPoolLeases(pool) {
-				_ = e.SavePool(pool)
+				e.savePoolWarn(pool, "followup-reap-leases")
 			}
 			// Re-verify global running count atomically under lock before dispatching.
 			if maxR := GlobalMaxRunningTasks(); e.CountGlobalRunningTasks(pool) >= maxR {
@@ -1089,7 +389,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			if restarted, _ := e.MaybeAutoRestartLocked(ctx, pool, "dispatch"); restarted {
 				pool = e.LoadPool()
 				if ReapDeadPoolLeases(pool) {
-					_ = e.SavePool(pool)
+					e.savePoolWarn(pool, "followup-post-restart-reap")
 				}
 			}
 			healthy, hCode, hErr, _ := e.CheckConvHealthLocked(ctx, targetConvID, pool)
@@ -1149,7 +449,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 							ConvTitle:   effTitle,
 							AppTag:      effTag,
 						}
-						_ = e.SavePool(pool)
+						e.savePoolWarn(pool, "followup-lease-slot")
 						leasedConvID = targetConvID
 						if convTitle != "" {
 							renameOK, renameErr = e.renameConversationBestEffort(ctx, targetConvID, convTitle)
@@ -1245,13 +545,13 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			}
 			pool1 := e.LoadPool()
 			if ReapDeadPoolLeases(pool1) {
-				_ = e.SavePool(pool1)
+				e.savePoolWarn(pool1, "dispatch-phase1-reap")
 			}
 			checkedRestartThisIter = true
 			if restarted, _ := e.MaybeAutoRestartLocked(ctx, pool1, "dispatch"); restarted {
 				pool1 = e.LoadPool()
 				if ReapDeadPoolLeases(pool1) {
-					_ = e.SavePool(pool1)
+					e.savePoolWarn(pool1, "dispatch-phase1-post-restart-reap")
 				}
 			}
 			prefCandidates, exclCandidates = e.PoolCandidatesForMount(pool1, firstNonEmptyStr(mountDir, projectDir), time.Now())
@@ -1303,7 +603,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			}
 			pool3 := e.LoadPool()
 			if ReapDeadPoolLeases(pool3) {
-				_ = e.SavePool(pool3)
+				e.savePoolWarn(pool3, "dispatch-phase3-reap")
 			}
 			if maxR := GlobalMaxRunningTasks(); e.CountGlobalRunningTasks(pool3) >= maxR {
 				runningUnderLock := e.CountGlobalRunningTasks(pool3)
@@ -1328,7 +628,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				if restarted, _ := e.MaybeAutoRestartLocked(ctx, pool3, "dispatch"); restarted {
 					pool3 = e.LoadPool()
 					if ReapDeadPoolLeases(pool3) {
-						_ = e.SavePool(pool3)
+						e.savePoolWarn(pool3, "dispatch-phase3-post-restart-reap")
 					}
 				}
 			}
@@ -1418,7 +718,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 							ConvTitle:   convTitle,
 							AppTag:      appTag,
 						}
-						_ = e.SavePool(pool3)
+						e.savePoolWarn(pool3, "dispatch-lease-slot")
 						leasedConvID = cid
 						if convTitle != "" {
 							renameOK, renameErr = e.renameConversationBestEffort(ctx, cid, convTitle)
@@ -1434,7 +734,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 							fVal := false
 							entry.LastDone = &fVal
 							entry.LastOutcome = "failed"
-							_ = e.SavePool(pool3)
+							e.savePoolWarn(pool3, "dispatch-reuse-failed")
 						}
 					}
 				}
@@ -1568,7 +868,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	touchAliveFile(taskDir, startedTime)
 	saveTaskState(stateFile, state)
 	ledgerStartedAt := state.StartedAt
-	_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+	e.appendConvLedgerWarn(ConvLedgerEntry{
 		ConvID:    activeConvID,
 		TaskID:    taskID,
 		Dir:       projectDir,
@@ -1576,14 +876,14 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 		CreatedAt: ledgerStartedAt,
 		Status:    "running",
 		Model:     firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
-	})
+	}, "task-start")
 	defer func() {
 		if activeConvID != "" && isTerminalTaskStatus(state.Status) {
 			fin := state.FinishedAt
 			if fin == "" {
 				fin = time.Now().Format("2006-01-02T15:04:05")
 			}
-			_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+			e.appendConvLedgerWarn(ConvLedgerEntry{
 				ConvID:     activeConvID,
 				TaskID:     taskID,
 				Dir:        projectDir,
@@ -1592,7 +892,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				FinishedAt: fin,
 				Status:     state.Status,
 				Model:      firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
-			})
+			}, "task-finish")
 		}
 	}()
 
@@ -1638,7 +938,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 
 	lastGuardianCheck := startedTS
 	lastContinueCheck := startedTS
+	activeDispatchTS := startedTS
 	var convNotFoundSince float64
+	consecutiveLost := 0
 	var needsAttentionSince float64
 	var lockBusySince float64
 	lockBusyAlerted := false
@@ -2009,7 +1311,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				if rLease, rLocked, rErr := AcquireFairLock(ctx, e.stateDir, "app-restart", LockPriorityLow, time.Duration(waitSec*float64(time.Second))); rErr == nil && rLocked {
 					poolNow := e.LoadPool()
 					if ReapDeadPoolLeases(poolNow) {
-						_ = e.SavePool(poolNow)
+						e.savePoolWarn(poolNow, "poll-reap-leases")
 					}
 					e.MaybeAutoRestartLocked(ctx, poolNow, "poll")
 					rLease.Release()
@@ -2074,6 +1376,124 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				if convNotFoundSince == 0 {
 					convNotFoundSince = nowTS
 				}
+				consecutiveLost++
+				sinceDispatchSec := math.Max(0, nowTS-activeDispatchTS)
+				sinceLastArtifactChangeSec := sinceDispatchSec
+				if latestFileActivity > initialTaskDirMtime {
+					sinceLastArtifactChangeSec = math.Max(0, nowTS-latestFileActivity)
+				}
+				if lastResultGrowTS > activeDispatchTS {
+					sinceLastArtifactChangeSec = math.Min(sinceLastArtifactChangeSec, math.Max(0, nowTS-lastResultGrowTS))
+				}
+				resultStat, resultStatErr := os.Stat(resultPath)
+				resultExists := resultStatErr == nil && !resultStat.IsDir()
+
+				if shouldFastFailEarlyLost(sinceDispatchSec, sinceLastArtifactChangeSec, consecutiveLost, resultExists) {
+					if redispatchCount < MaxRedispatchNewConv {
+						oldCID := activeConvID
+						redispatchCount++
+						localExcluded[oldCID] = struct{}{}
+						e.logf("警告：任务 %s 会话 %s 派发后 %s 内连续 %d 次失联且任务目录无任何产出，触发早期失联快检，改开新对话（--new-conv）自动重派（第 %d/%d 次）。",
+							taskID, oldCID, FormatDuration(sinceDispatchSec), consecutiveLost, redispatchCount, MaxRedispatchNewConv)
+						fVal := false
+						e.ReleasePoolLease(context.Background(), leasedConvID, myPID, taskID, &fVal, "lost")
+						leasedConvID = ""
+						redispatchOpts := opts
+						redispatchOpts.NewConv = true
+						rCode, rResp, newCID := e.dispatchNewConversationLocked(
+							ctx, projectDir, mountDir, prompt, taskID, myPID,
+							localExcluded, allowOpenPanel, convTitle, appTag, redispatchOpts,
+						)
+						if rCode == 0 && rResp.OK {
+							leasedConvID = newCID
+							activeConvID = firstNonEmptyStr(newCID, rResp.ConvID)
+							actualMount = firstNonEmptyStr(rResp.MountDir, actualMount)
+							continueSendFailCount = 0
+							continueCount = 0
+							noProgressContinueCount = 0
+							needsAttentionSince = 0
+							convNotFoundSince = 0
+							consecutiveLost = 0
+							nowRedispatch := time.Now()
+							activeDispatchTS = float64(nowRedispatch.UnixNano()) / 1e9
+							touchAliveFile(taskDir, nowRedispatch)
+							initialTaskDirMtime = latestTaskDirMtime(taskDir)
+							lastCheckedFileActivity = initialTaskDirMtime
+							lastContinueCheck = activeDispatchTS
+							state.NeedsAttentionSince = ""
+							state.ConvID = activeConvID
+							state.DispatchMode = firstNonEmptyStr(rResp.DispatchMode, "new_menu")
+							state.RedispatchCount = redispatchCount
+							state.AppState = "working"
+							nowRedispatchISO := nowRedispatch.Format("2006-01-02T15:04:05")
+							state.AppCheckedAt = nowRedispatchISO
+							saveTaskState(stateFile, state)
+							e.appendConvLedgerWarn(ConvLedgerEntry{
+								ConvID:     oldCID,
+								TaskID:     taskID,
+								Dir:        projectDir,
+								Mode:       firstNonEmptyStr(opts.Mode, "task"),
+								CreatedAt:  ledgerStartedAt,
+								FinishedAt: nowRedispatchISO,
+								Status:     "failed",
+								Model:      firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
+							}, "fast-lost-redispatch-old")
+							ledgerStartedAt = nowRedispatchISO
+							e.appendConvLedgerWarn(ConvLedgerEntry{
+								ConvID:    activeConvID,
+								TaskID:    taskID,
+								Dir:       projectDir,
+								Mode:      firstNonEmptyStr(opts.Mode, "task"),
+								CreatedAt: ledgerStartedAt,
+								Status:    "running",
+								Model:     firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
+							}, "fast-lost-redispatch-new")
+							e.logf("任务 %s 早期失联快检已成功切换至新对话 %s 继续执行。", taskID, activeConvID)
+							continue
+						}
+						fVal2 := false
+						leaseLastDone = &fVal2
+						leaseLastOutcome = "lost"
+						rc := ExitConvLost
+						el := round2(time.Since(startedTime).Seconds())
+						msg := fmt.Sprintf("会话 %s 早期失联（派发后 %s 连续 %d 次失联且无产出），改开新对话重派失败：%s",
+							oldCID, FormatDuration(sinceDispatchSec), consecutiveLost, firstNonEmptyStr(rResp.Error, fmt.Sprintf("退出码 %d", rCode)))
+						state.AppState = "lost"
+						state.AppStateLostAt = checkedISO
+						state.Status = "failed"
+						state.FinishedAt = checkedISO
+						state.Error = msg
+						state.ExitCode = &rc
+						state.RedispatchCount = redispatchCount
+						state.ElapsedSec = &el
+						saveTaskState(stateFile, state)
+						e.RegisterOutcome(taskID, "lost")
+						e.emit(Event{Kind: EventTaskFailed, Timestamp: checkedTime, TaskID: taskID, ConvID: oldCID, Dir: projectDir, Message: msg, ExitCode: rc, ElapsedSec: el})
+						return RunResult{ExitCode: rc, TaskID: taskID, ConvID: oldCID, ResultPath: resultPath, Status: "failed", AppState: "lost", MountDir: actualMount, ElapsedSec: el, Error: msg, StateFile: stateFile}
+					}
+
+					fVal := false
+					leaseLastDone = &fVal
+					leaseLastOutcome = "lost"
+					rc := ExitConvLost
+					el := round2(nowTS - startedTS)
+					msg := fmt.Sprintf("会话 %s 派发后 %s 内连续 %d 次未在侧边栏找到且任务目录无新产出（已重派 %d/%d 次），触发早期失联快检退出",
+						activeConvID, FormatDuration(sinceDispatchSec), consecutiveLost, redispatchCount, MaxRedispatchNewConv)
+					e.logf("警告：任务 %s %s", taskID, msg)
+					state.AppState = "lost"
+					state.AppStateLostAt = checkedISO
+					state.Status = "failed"
+					state.FinishedAt = checkedISO
+					state.Error = msg
+					state.ExitCode = &rc
+					state.RedispatchCount = redispatchCount
+					state.ElapsedSec = &el
+					saveTaskState(stateFile, state)
+					e.RegisterOutcome(taskID, "lost")
+					e.emit(Event{Kind: EventTaskFailed, Timestamp: checkedTime, TaskID: taskID, ConvID: activeConvID, Dir: projectDir, Message: msg, ExitCode: rc, ElapsedSec: el})
+					return RunResult{ExitCode: rc, TaskID: taskID, ConvID: activeConvID, ResultPath: resultPath, Status: "failed", AppState: "lost", MountDir: actualMount, ElapsedSec: el, Error: msg, StateFile: stateFile}
+				}
+
 				noFoundSec := nowTS - convNotFoundSince
 				idleDirSec := nowTS - latestFileActivity
 				if noFoundSec >= convLostThresholdSec && idleDirSec >= convLostThresholdSec {
@@ -2089,6 +1509,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 					state.FinishedAt = checkedISO
 					state.Error = msg
 					state.ExitCode = &rc
+					state.RedispatchCount = redispatchCount
 					state.ElapsedSec = &el
 					saveTaskState(stateFile, state)
 					e.RegisterOutcome(taskID, "lost")
@@ -2098,6 +1519,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 				saveTaskState(stateFile, state)
 			} else if chkOK && chkData.ConvFound {
 				convNotFoundSince = 0
+				consecutiveLost = 0
 				state.AppCheckedAt = checkedISO
 				if filesMoved || latestFileActivity > lastProgressFileActivity || lastResultSize > lastProgressResultSize {
 					lastProgressFileActivity = math.Max(lastProgressFileActivity, latestFileActivity)
@@ -2273,6 +1695,8 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 										noProgressContinueCount = 0
 										needsAttentionSince = 0
 										convNotFoundSince = 0
+										consecutiveLost = 0
+										activeDispatchTS = float64(time.Now().UnixNano()) / 1e9
 										state.NeedsAttentionSince = ""
 										touchAliveFile(taskDir, time.Now())
 										state.ConvID = activeConvID
@@ -2282,7 +1706,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 										state.AppCheckedAt = time.Now().Format("2006-01-02T15:04:05")
 										saveTaskState(stateFile, state)
 										nowRedispatchISO := time.Now().Format("2006-01-02T15:04:05")
-										_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+										e.appendConvLedgerWarn(ConvLedgerEntry{
 											ConvID:     oldCID,
 											TaskID:     taskID,
 											Dir:        projectDir,
@@ -2291,9 +1715,9 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 											FinishedAt: nowRedispatchISO,
 											Status:     "failed",
 											Model:      firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
-										})
+										}, "stall-redispatch-old")
 										ledgerStartedAt = nowRedispatchISO
-										_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+										e.appendConvLedgerWarn(ConvLedgerEntry{
 											ConvID:    activeConvID,
 											TaskID:    taskID,
 											Dir:       projectDir,
@@ -2301,7 +1725,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 											CreatedAt: ledgerStartedAt,
 											Status:    "running",
 											Model:     firstNonEmptyStr(state.ActualModel, opts.Model, state.ModelTier),
-										})
+										}, "stall-redispatch-new")
 										lastContinueCheck = float64(time.Now().UnixNano()) / 1e9
 										e.logf("任务 %s 在会话 %s 连续 %d 次续跑失败，已改开新对话 %s 重派。", taskID, oldCID, MaxContinueSendFails, activeConvID)
 									} else {
@@ -2410,234 +1834,4 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			continue
 		}
 	}
-}
-
-func backupProbeSchedule(windowSec float64) []float64 {
-	if windowSec <= 0 {
-		return nil
-	}
-	if math.Abs(windowSec-BackupCheckWindowSec) < 1e-6 {
-		return []float64{5.0, 18.0, 40.0}
-	}
-	ratios := []float64{5.0 / BackupCheckWindowSec, 18.0 / BackupCheckWindowSec, 40.0 / BackupCheckWindowSec}
-	out := make([]float64, 0, len(ratios))
-	for _, r := range ratios {
-		out = append(out, windowSec*r)
-	}
-	return out
-}
-
-func shouldSkipConvStatusForLocalActivity(nowTS, lastLocalActivityTS, activeWindowSec float64, appState string) bool {
-	if appState == "needs_attention" || lastLocalActivityTS <= 0 || activeWindowSec <= 0 {
-		return false
-	}
-	return (nowTS - lastLocalActivityTS) <= activeWindowSec
-}
-
-func (e *Engine) precheckCandidates(ctx context.Context, prefCandidates []string, dispatchDeadline time.Time) (map[string]struct{}, error) {
-	bad, _, err := e.precheckCandidatesWithMeta(ctx, prefCandidates, dispatchDeadline)
-	return bad, err
-}
-
-func (e *Engine) precheckCandidatesWithMeta(ctx context.Context, prefCandidates []string, dispatchDeadline time.Time) (map[string]struct{}, bool, error) {
-	precheckedBad := map[string]struct{}{}
-	if len(prefCandidates) == 0 {
-		return precheckedBad, false, nil
-	}
-	checkList := prefCandidates
-	if len(checkList) > MaxLiveConvChecks {
-		checkList = checkList[:MaxLiveConvChecks]
-	}
-
-	// Fast path: when >1 candidate, query all up to MaxLiveConvChecks in ONE conv-status-batch call under ONE short lock.
-	if len(checkList) > 1 {
-		rem := time.Until(dispatchDeadline)
-		if rem <= 0 {
-			return precheckedBad, false, nil
-		}
-		chkTimeout := e.helperConvStatusTimeout()
-		if rem < chkTimeout {
-			chkTimeout = rem
-		}
-		leaseBatch, lockedBatch, lerrBatch := AcquireFairLock(ctx, e.stateDir, "precheck-conv-status", LockPriorityLow, rem)
-		if lerrBatch != nil {
-			return nil, false, lerrBatch
-		}
-		if !lockedBatch {
-			return precheckedBad, false, nil
-		}
-		batchCode, batchResp := e.RunHelperJSON(ctx, []string{"conv-status-batch", "--conv-id", strings.Join(checkList, ",")}, chkTimeout)
-		if !batchResp.Timeout && batchCode == 0 && batchResp.OK && len(batchResp.Conversations) > 0 {
-			needsAttnIDs := make([]string, 0)
-			for _, cid := range checkList {
-				st, exists := batchResp.Conversations[cid]
-				switch {
-				case !exists || !st.ConvFound:
-					precheckedBad[cid] = struct{}{}
-					e.logf("跳过候选复用会话 %s：侧边栏未找到该会话（batch）。", cid)
-				case st.NeedsAttention:
-					precheckedBad[cid] = struct{}{}
-					needsAttnIDs = append(needsAttnIDs, cid)
-					e.logf("跳过候选复用会话 %s：实时状态为「需要注意」(等人确认)。", cid)
-				case st.InProgress:
-					precheckedBad[cid] = struct{}{}
-					e.logf("跳过候选复用会话 %s：实时状态仍为「进行中」。", cid)
-				}
-			}
-			if len(needsAttnIDs) > 0 {
-				pNow := e.LoadPool()
-				changed := false
-				fVal := false
-				for _, cid := range needsAttnIDs {
-					if entry := pNow.Conversations[cid]; entry != nil {
-						entry.LastDone = &fVal
-						entry.LastOutcome = "needs_attention"
-						changed = true
-					}
-				}
-				if changed {
-					_ = e.SavePool(pNow)
-				}
-			}
-			leaseBatch.Release()
-			return precheckedBad, true, nil
-		}
-		leaseBatch.Release()
-		e.logf("批量 precheck conv-status-batch 失败（code=%d：%s），回退逐条 conv-status 检查。",
-			batchCode, firstNonEmptyStr(batchResp.Error, "empty conversations"))
-	}
-
-	// Single-candidate path or fallback when batch fails.
-	foundHealthy := false
-	for _, cid := range checkList {
-		if foundHealthy {
-			break
-		}
-		rem := time.Until(dispatchDeadline)
-		if rem <= 0 {
-			break
-		}
-		chkTimeout := e.helperConvStatusTimeout()
-		if rem < chkTimeout {
-			chkTimeout = rem
-		}
-		leaseChk, lockedChk, lerrChk := AcquireFairLock(ctx, e.stateDir, "precheck-conv-status", LockPriorityLow, rem)
-		if lerrChk != nil {
-			return nil, false, lerrChk
-		}
-		if !lockedChk {
-			break
-		}
-		chkCode, chkData := e.RunHelperJSON(ctx, []string{"conv-status", "--conv-id", cid}, chkTimeout)
-		switch {
-		case chkData.Timeout:
-			precheckedBad[cid] = struct{}{}
-			e.logf("跳过候选复用会话 %s：实时 conv-status 查询超时。", cid)
-		case chkCode == 0 && chkData.OK && chkData.ConvFound:
-			if chkData.NeedsAttention {
-				precheckedBad[cid] = struct{}{}
-				pNow := e.LoadPool()
-				if entry := pNow.Conversations[cid]; entry != nil {
-					fVal := false
-					entry.LastDone = &fVal
-					entry.LastOutcome = "needs_attention"
-					_ = e.SavePool(pNow)
-				}
-				e.logf("跳过候选复用会话 %s：实时状态为「需要注意」(等人确认)。", cid)
-			} else if chkData.InProgress {
-				precheckedBad[cid] = struct{}{}
-				e.logf("跳过候选复用会话 %s：实时状态仍为「进行中」。", cid)
-			} else {
-				foundHealthy = true
-			}
-		case chkCode == 0 && chkData.OK && !chkData.ConvFound:
-			precheckedBad[cid] = struct{}{}
-			e.logf("跳过候选复用会话 %s：侧边栏未找到该会话。", cid)
-		default:
-			precheckedBad[cid] = struct{}{}
-			e.logf("跳过候选复用会话 %s：实时 conv-status 失败（code=%d：%s）。", cid, chkCode, firstNonEmptyStr(chkData.Error, "helper error"))
-		}
-		leaseChk.Release()
-	}
-	return precheckedBad, false, nil
-}
-
-func (e *Engine) handlePreStartCancel(stateFile string, state *TaskState, queuedTime time.Time, err error) RunResult {
-	rc := ExitMountOrPoolFailed
-	el := round2(time.Since(queuedTime).Seconds())
-	state.Status = "failed"
-	state.AppState = "failed"
-	state.AppCheckedAt = time.Now().Format("2006-01-02T15:04:05")
-	state.FinishedAt = state.AppCheckedAt
-	state.ExitCode = &rc
-	state.Error = fmt.Sprintf("派发未开工前中断（%v），退出 13 供上层重试或回落", err)
-	state.ElapsedSec = &el
-	saveTaskState(stateFile, state)
-	e.emit(Event{Kind: EventTaskCancelled, Timestamp: time.Now(), TaskID: state.TaskID, Dir: state.Dir, Message: state.Error, ExitCode: rc})
-	return RunResult{ExitCode: rc, TaskID: state.TaskID, ResultPath: state.ResultPath, Status: "failed", AppState: "failed", Error: state.Error, ElapsedSec: el, StateFile: stateFile}
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
-}
-
-func fileSizeBytes(p string) int64 {
-	st, err := os.Stat(p)
-	if err != nil || st.IsDir() {
-		return 0
-	}
-	return st.Size()
-}
-
-func fileMtimeSec(p string) float64 {
-	st, err := os.Stat(p)
-	if err != nil || st.IsDir() {
-		return 0
-	}
-	return float64(st.ModTime().UnixNano()) / 1e9
-}
-
-func readActivityFileAt(p string) float64 {
-	if p == "" {
-		return 0
-	}
-	var doc struct {
-		At float64 `json:"at"`
-	}
-	if ReadJSONFile(p, &doc) {
-		return doc.At
-	}
-	return 0
-}
-
-func sortedKeys(m map[string]struct{}) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func round2(v float64) float64 {
-	return math.Round(v*100) / 100
-}
-
-func firstNonEmptyStr(vals ...string) string {
-	for _, v := range vals {
-		if s := strings.TrimSpace(v); s != "" {
-			return s
-		}
-	}
-	return ""
 }

@@ -6,14 +6,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	_ "embed"
+	"embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,8 +23,40 @@ import (
 	"time"
 )
 
-//go:embed ax_helper.swift
-var embeddedAXHelperSwift []byte
+//go:embed axhelper/*.swift
+var embeddedAXHelperFS embed.FS
+
+type embeddedSwiftSource struct {
+	name string
+	data []byte
+}
+
+func readEmbeddedAXHelperSources() ([]embeddedSwiftSource, error) {
+	entries, err := fs.ReadDir(embeddedAXHelperFS, "axhelper")
+	if err != nil {
+		return nil, fmt.Errorf("读取内置 axhelper 源码目录失败：%w", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".swift") {
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return nil, errors.New("内置 axhelper 源码目录为空")
+	}
+	sources := make([]embeddedSwiftSource, 0, len(names))
+	for _, name := range names {
+		data, err := fs.ReadFile(embeddedAXHelperFS, "axhelper/"+name)
+		if err != nil {
+			return nil, fmt.Errorf("读取内置 Swift 源码 %s 失败：%w", name, err)
+		}
+		sources = append(sources, embeddedSwiftSource{name: name, data: data})
+	}
+	return sources, nil
+}
 
 type verifiedHelperCache struct {
 	path    string
@@ -90,8 +124,18 @@ func invalidateGeminiPIDCache() {
 }
 
 func init() {
-	sum := sha256.Sum256(embeddedAXHelperSwift)
-	embeddedHelperSum = hex.EncodeToString(sum[:])
+	sources, err := readEmbeddedAXHelperSources()
+	if err != nil {
+		panic(err)
+	}
+	h := sha256.New()
+	for _, src := range sources {
+		h.Write([]byte(src.name))
+		h.Write([]byte{0})
+		h.Write(src.data)
+		h.Write([]byte{0})
+	}
+	embeddedHelperSum = hex.EncodeToString(h.Sum(nil))
 }
 
 // ProbePlatform reports macOS 15+ Apple Silicon compatibility, Gemini.app install/run state,
@@ -278,7 +322,7 @@ func helperIsQuarantined(binPath string) bool {
 }
 
 // EnsureHelperBinary guarantees a fresh, architecture-matched, non-quarantined native Swift
-// accessibility helper compiled directly from the embedded ax_helper.swift source.
+// accessibility helper compiled directly from the embedded axhelper/*.swift sources.
 func (e *Engine) EnsureHelperBinary() (string, error) {
 	if override := strings.TrimSpace(e.cfg.HelperBin); override != "" {
 		return override, nil
@@ -338,18 +382,23 @@ func (e *Engine) EnsureHelperBinary() (string, error) {
 	cleanupStaleHelperTempFiles(dir)
 
 	e.logf("正在为 %s 编译内置 macOS 辅助功能助手 gemini-ax-helper ...", runtime.GOARCH)
-	tmpSrc, err := os.CreateTemp(dir, ".ax_helper.*.swift")
+	sources, err := readEmbeddedAXHelperSources()
 	if err != nil {
-		return "", fmt.Errorf("创建临时 Swift 源码文件失败：%w", err)
-	}
-	tmpSrcPath := tmpSrc.Name()
-	defer os.Remove(tmpSrcPath)
-	if _, err := tmpSrc.Write(embeddedAXHelperSwift); err != nil {
-		_ = tmpSrc.Close()
-		return "", fmt.Errorf("写入临时 Swift 源码失败：%w", err)
-	}
-	if err := tmpSrc.Close(); err != nil {
 		return "", err
+	}
+	tmpSrcDir, err := os.MkdirTemp(dir, ".ax_helper_src.*")
+	if err != nil {
+		return "", fmt.Errorf("创建临时 Swift 源码目录失败：%w", err)
+	}
+	defer os.RemoveAll(tmpSrcDir)
+
+	srcPaths := make([]string, 0, len(sources))
+	for _, src := range sources {
+		dstPath := filepath.Join(tmpSrcDir, src.name)
+		if err := os.WriteFile(dstPath, src.data, 0o600); err != nil {
+			return "", fmt.Errorf("写入临时 Swift 源码 %s 失败：%w", src.name, err)
+		}
+		srcPaths = append(srcPaths, dstPath)
 	}
 
 	tmpBinPath := filepath.Join(dir, fmt.Sprintf(".gemini-ax-helper.tmp.%d.%d", os.Getpid(), time.Now().UnixNano()))
@@ -357,19 +406,38 @@ func (e *Engine) EnsureHelperBinary() (string, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(
-		ctx,
-		swiftc,
-		"-O",
-		"-framework", "Cocoa",
-		"-framework", "ApplicationServices",
-		tmpSrcPath,
-		"-o", tmpBinPath,
-	)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("编译内置 gemini-ax-helper 失败：%v (%s)", err, strings.TrimSpace(stderr.String()))
+	runSwiftc := func(sdkPath string) (string, error) {
+		args := make([]string, 0, 9+len(srcPaths))
+		args = append(args, "-O")
+		if sdkPath != "" {
+			args = append(args, "-sdk", sdkPath)
+		}
+		args = append(args, "-framework", "Cocoa", "-framework", "ApplicationServices")
+		args = append(args, srcPaths...)
+		args = append(args, "-o", tmpBinPath)
+		cmd := exec.CommandContext(ctx, swiftc, args...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		return strings.TrimSpace(stderr.String()), err
+	}
+	errOut, err := runSwiftc("")
+	// 当默认 macOS SDK 版本与当前 swiftc 不兼容（如 CLT/Xcode 混装升级后）时，自动遍历本机已安装的 MacOSX*.sdk 回退编译
+	if err != nil && isSwiftcSDKMismatch(errOut) {
+		for _, sdk := range candidateMacOSSDKs() {
+			e.logf("默认 SDK 编译失败，自动回退兼容 SDK 重试：%s", sdk)
+			if retryOut, retryErr := runSwiftc(sdk); retryErr == nil {
+				err = nil
+				errOut = ""
+				break
+			} else {
+				err = retryErr
+				errOut = retryOut
+			}
+		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("编译内置 gemini-ax-helper 失败：%v (%s)", err, errOut)
 	}
 	if err := os.Chmod(tmpBinPath, 0o755); err != nil {
 		return "", err
@@ -421,14 +489,21 @@ func cleanupStaleHelperTempFiles(dir string) {
 	cutoff := time.Now().Add(-5 * time.Minute)
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, ".ax_helper.") && !strings.HasPrefix(name, ".gemini-ax-helper.tmp.") {
+		isSrcDir := strings.HasPrefix(name, ".ax_helper_src.")
+		isTmpFile := strings.HasPrefix(name, ".ax_helper.") || strings.HasPrefix(name, ".gemini-ax-helper.tmp.")
+		if !isSrcDir && !isTmpFile {
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil || info.IsDir() {
+		if err != nil {
 			continue
 		}
-		if info.ModTime().Before(cutoff) {
+		if !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if isSrcDir && info.IsDir() {
+			_ = os.RemoveAll(filepath.Join(dir, name))
+		} else if isTmpFile && !info.IsDir() {
 			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}
@@ -517,4 +592,46 @@ func (e *Engine) RestartGeminiAppProcess(ctx context.Context, probeConvID string
 		return false, fmt.Sprintf("主窗口未就绪(重启耗时 %.1fs)", elapsed), elapsed
 	}
 	return true, fmt.Sprintf("重启后 %s %.1fs（总重启耗时 %.1fs）", probeName, probeSec, elapsed), elapsed
+}
+
+func isSwiftcSDKMismatch(stderr string) bool {
+	low := strings.ToLower(stderr)
+	return strings.Contains(low, "sdk is not supported by the compiler") ||
+		strings.Contains(low, "not supported by the compiler") ||
+		strings.Contains(low, "module compiled with swift")
+}
+
+// candidateMacOSSDKs scans local CLT & Xcode SDK directories and returns deduplicated
+// concrete MacOSX*.sdk paths sorted in descending order for swiftc fallback retries.
+func candidateMacOSSDKs() []string {
+	roots := []string{
+		"/Library/Developer/CommandLineTools/SDKs",
+		"/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs",
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, root := range roots {
+		matches, err := filepath.Glob(filepath.Join(root, "MacOSX*.sdk"))
+		if err != nil {
+			continue
+		}
+		for _, m := range matches {
+			base := filepath.Base(m)
+			// 跳过泛化软链 MacOSX.sdk，优先尝试带明确版本号的实体 SDK
+			if base == "MacOSX.sdk" {
+				continue
+			}
+			resolved, rerr := filepath.EvalSymlinks(m)
+			if rerr != nil {
+				resolved = m
+			}
+			if seen[resolved] {
+				continue
+			}
+			seen[resolved] = true
+			out = append(out, resolved)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(out)))
+	return out
 }

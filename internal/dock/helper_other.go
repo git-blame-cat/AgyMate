@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package dock
 
@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// ProbePlatform reports that native Gemini.app automation requires macOS 15+ Apple Silicon.
+// ProbePlatform reports that native Gemini desktop automation requires macOS 15+ (Apple Silicon) or Windows 10/11.
 func ProbePlatform(helperBinOverride string) PlatformInfo {
 	hp := strings.TrimSpace(helperBinOverride)
 	if hp == "" {
@@ -21,18 +21,18 @@ func ProbePlatform(helperBinOverride string) PlatformInfo {
 		GOOS:           runtime.GOOS,
 		GOARCH:         runtime.GOARCH,
 		Supported:      false,
-		UnsupportedMsg: fmt.Sprintf("Gemini.app 原生任务模式仅支持 Apple Silicon macOS 15+（当前平台：%s/%s）", runtime.GOOS, runtime.GOARCH),
+		UnsupportedMsg: fmt.Sprintf("原生 Gemini 桌面 App 任务模式仅支持 Apple Silicon macOS 15+ 与 Windows 10/11（当前平台：%s/%s）；Linux 及无头环境请使用 --backend gemini-cli|claude|codex|api 无头后端", runtime.GOOS, runtime.GOARCH),
 		AppPath:        defaultGeminiAppPath,
 		HelperPath:     hp,
 	}
 }
 
-// GetGeminiAppUptimeSec always reports false on non-macOS platforms.
+// GetGeminiAppUptimeSec always reports false on unsupported platforms.
 func GetGeminiAppUptimeSec() (float64, bool) {
 	return 0, false
 }
 
-// EnsureHelperBinary returns an explicit override (for tests) or an unsupported error on non-macOS.
+// EnsureHelperBinary returns an explicit override (for tests) or an unsupported error on Linux/other platforms.
 func (e *Engine) EnsureHelperBinary() (string, error) {
 	if override := strings.TrimSpace(e.cfg.HelperBin); override != "" {
 		return override, nil
@@ -43,10 +43,10 @@ func (e *Engine) EnsureHelperBinary() (string, error) {
 	if env := strings.TrimSpace(os.Getenv("GEMINI_APP_RUN_HELPER_BIN")); env != "" {
 		return env, nil
 	}
-	return "", errors.New("内置 macOS 辅助功能助手 gemini-ax-helper 仅支持 Apple Silicon macOS 15+")
+	return "", errors.New("当前平台不支持原生桌面辅助功能助手；Linux 及无头环境请使用 --backend gemini-cli|claude|codex|api 无头后端")
 }
 
-// RestartGeminiAppProcess is unsupported on non-macOS hosts.
+// RestartGeminiAppProcess is unsupported on Linux/other hosts.
 func (e *Engine) RestartGeminiAppProcess(_ context.Context, _ string) (bool, string, float64) {
-	return false, "当前平台不支持重启 macOS Gemini.app", 0
+	return false, "当前平台不支持重启原生 Gemini 桌面 App（Linux 请使用 --backend gemini-cli|claude|codex|api 无头后端）", 0
 }

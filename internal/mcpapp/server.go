@@ -1,8 +1,6 @@
 package mcpapp
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +17,9 @@ import (
 	"github.com/realchendahuang/AgyMate/internal/dock"
 	"github.com/realchendahuang/AgyMate/internal/doctor"
 	"github.com/realchendahuang/AgyMate/internal/hub"
+	"github.com/realchendahuang/AgyMate/internal/hubclient"
 	"github.com/realchendahuang/AgyMate/internal/instances"
+	"github.com/realchendahuang/AgyMate/internal/mcpproto"
 	"github.com/realchendahuang/AgyMate/internal/rpc"
 	"github.com/realchendahuang/AgyMate/internal/telemetry"
 	"github.com/realchendahuang/AgyMate/internal/version"
@@ -31,25 +31,35 @@ const defaultProtocolVersion = "2025-06-18"
 type Server struct {
 	cfgMu     sync.RWMutex
 	cfg       config.Config
-	client    *http.Client
+	hubClient *hubclient.Client
 	store     *telemetry.Store
 	rpcClient *rpc.Client
+}
+
+func hubURLFromAddr(listenAddr string) string {
+	addr := strings.TrimSpace(listenAddr)
+	if addr == "" {
+		addr = hubclient.DefaultListenAddr
+	}
+	if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr
+	}
+	return hubclient.NormalizeBaseURL(addr)
+}
+
+func newHubClient(listenAddr string) *hubclient.Client {
+	return hubclient.NewWithOptions(hubclient.Options{
+		BaseURL: hubURLFromAddr(listenAddr),
+		Timeout: 2500 * time.Millisecond,
+	})
 }
 
 // NewServer constructs an AgyMate MCP server using cfg.
 func NewServer(cfg config.Config) *Server {
 	rpcCli := rpc.NewClient()
 	return &Server{
-		cfg: cfg,
-		client: &http.Client{
-			Timeout: 2500 * time.Millisecond,
-			Transport: &http.Transport{
-				Proxy:               nil, // loopback Hub requests must never traverse system HTTP_PROXY
-				MaxIdleConns:        8,
-				MaxIdleConnsPerHost: 8,
-				IdleConnTimeout:     30 * time.Second,
-			},
-		},
+		cfg:       cfg,
+		hubClient: newHubClient(cfg.ListenAddr),
 		store:     telemetry.NewStore(rpcCli.ModelLabel),
 		rpcClient: rpcCli,
 	}
@@ -64,26 +74,8 @@ func (s *Server) configCopy() config.Config {
 func (s *Server) setConfig(cfg config.Config) {
 	s.cfgMu.Lock()
 	s.cfg = cfg
+	s.hubClient = newHubClient(cfg.ListenAddr)
 	s.cfgMu.Unlock()
-}
-
-type rpcRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  any             `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
 }
 
 // ServeStdio reads newline-delimited JSON-RPC 2.0 messages from stdin and writes responses to stdout.
@@ -93,91 +85,17 @@ func (s *Server) ServeStdio(ctx context.Context) error {
 
 // ServeStream serves MCP JSON-RPC 2.0 over arbitrary reader/writer streams (used by tests and stdio).
 func (s *Server) ServeStream(ctx context.Context, r io.Reader, w io.Writer) error {
-	const maxLineBytes = 4 << 20 // 4 MiB cap prevents unbounded stdin allocation
-	reader := bufio.NewReaderSize(r, 64*1024)
-	var writeMu sync.Mutex
-
-	writeResp := func(resp rpcResponse) error {
-		b, err := json.Marshal(resp)
-		if err != nil {
-			return err
-		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		if _, err := w.Write(b); err != nil {
-			return err
-		}
-		_, err = w.Write([]byte("\n"))
-		return err
-	}
-
-	readBoundedLine := func() ([]byte, error) {
-		var buf []byte
-		for {
-			frag, isPrefix, err := reader.ReadLine()
-			if len(buf)+len(frag) > maxLineBytes {
-				for isPrefix && err == nil {
-					_, isPrefix, err = reader.ReadLine()
-				}
-				return nil, errors.New("JSON-RPC message exceeds maximum line size")
-			}
-			buf = append(buf, frag...)
-			if !isPrefix || err != nil {
-				return buf, err
-			}
-		}
-	}
-
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-		line, err := readBoundedLine()
-		if len(bytes.TrimSpace(line)) > 0 {
-			trimmed := bytes.TrimSpace(line)
-			// Skip HTTP-style headers if a host ever emits Content-Length framing, though stdio uses NDJSON.
-			if bytes.HasPrefix(trimmed, []byte("{")) {
-				var req rpcRequest
-				if jerr := json.Unmarshal(trimmed, &req); jerr != nil {
-					_ = writeResp(rpcResponse{
-						JSONRPC: "2.0",
-						ID:      json.RawMessage("null"),
-						Error:   &rpcError{Code: -32700, Message: "parse error: " + jerr.Error()},
-					})
-				} else if resp, hasResp := s.handleRequest(ctx, req); hasResp {
-					if werr := writeResp(resp); werr != nil {
-						return werr
-					}
-				}
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			if strings.Contains(err.Error(), "exceeds maximum line size") {
-				_ = writeResp(rpcResponse{
-					JSONRPC: "2.0",
-					ID:      json.RawMessage("null"),
-					Error:   &rpcError{Code: -32600, Message: err.Error()},
-				})
-				continue
-			}
-			return err
-		}
-	}
+	return (&mcpproto.StreamServer{
+		Handler:        mcpproto.HandlerFunc(s.handleRequest),
+		ShouldRunAsync: mcpproto.SyncOnly,
+	}).ServeStream(ctx, r, w)
 }
 
-func hasMessageID(id json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(id)
-	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
-}
-
-func (s *Server) handleRequest(ctx context.Context, req rpcRequest) (rpcResponse, bool) {
-	isCall := hasMessageID(req.ID)
+func (s *Server) handleRequest(ctx context.Context, req mcpproto.Request) (mcpproto.Response, bool) {
+	isCall := mcpproto.HasID(req.ID)
 	switch req.Method {
 	case "notifications/initialized", "notifications/cancelled":
-		return rpcResponse{}, false
+		return mcpproto.Response{}, false
 	case "initialize":
 		var params struct {
 			ProtocolVersion string `json:"protocolVersion"`
@@ -205,10 +123,10 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) (rpcResponse
 			},
 			"instructions": "AgyMate 本地遥测、配额监控、Token 账单、历史会话检索与隔离多开管理工具。支持内联卡片、右侧边栏与全页看板。",
 		}
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, isCall
+		return mcpproto.SuccessResponse(req.ID, res), isCall
 
 	case "ping":
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, isCall
+		return mcpproto.SuccessResponse(req.ID, map[string]any{}), isCall
 
 	case "resources/list":
 		res := map[string]any{
@@ -226,20 +144,20 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) (rpcResponse
 				},
 			},
 		}
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, isCall
+		return mcpproto.SuccessResponse(req.ID, res), isCall
 
 	case "resources/templates/list":
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"resourceTemplates": []any{}}}, isCall
+		return mcpproto.SuccessResponse(req.ID, map[string]any{"resourceTemplates": []any{}}), isCall
 
 	case "resources/read":
 		var params struct {
 			URI string `json:"uri"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return errResp(req.ID, -32602, "invalid params"), isCall
+			return mcpproto.ErrorResponse(req.ID, -32602, "invalid params"), isCall
 		}
 		if params.URI != AppResourceURI {
-			return errResp(req.ID, -32002, "resource not found: "+params.URI), isCall
+			return mcpproto.ErrorResponse(req.ID, -32002, "resource not found: "+params.URI), isCall
 		}
 		htmlDoc := LoadAppHTML()
 		res := map[string]any{
@@ -256,11 +174,11 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) (rpcResponse
 				},
 			},
 		}
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, isCall
+		return mcpproto.SuccessResponse(req.ID, res), isCall
 
 	case "tools/list":
 		res := map[string]any{"tools": toolDefinitions()}
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}, isCall
+		return mcpproto.SuccessResponse(req.ID, res), isCall
 
 	case "tools/call":
 		var params struct {
@@ -268,27 +186,16 @@ func (s *Server) handleRequest(ctx context.Context, req rpcRequest) (rpcResponse
 			Arguments map[string]any `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return errResp(req.ID, -32602, "invalid tools/call params"), isCall
+			return mcpproto.ErrorResponse(req.ID, -32602, "invalid tools/call params"), isCall
 		}
 		result := s.dispatchTool(ctx, params.Name, params.Arguments)
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result}, isCall
+		return mcpproto.SuccessResponse(req.ID, result), isCall
 
 	default:
 		if !isCall {
-			return rpcResponse{}, false
+			return mcpproto.Response{}, false
 		}
-		return errResp(req.ID, -32601, "method not found: "+req.Method), true
-	}
-}
-
-func errResp(id json.RawMessage, code int, msg string) rpcResponse {
-	if !hasMessageID(id) {
-		id = json.RawMessage("null")
-	}
-	return rpcResponse{
-		JSONRPC: "2.0",
-		ID:      id,
-		Error:   &rpcError{Code: code, Message: msg},
+		return mcpproto.ErrorResponse(req.ID, -32601, "method not found: "+req.Method), true
 	}
 }
 
@@ -304,7 +211,7 @@ func toolDefinitions() []map[string]any {
 					"tab": map[string]any{
 						"type":        "string",
 						"enum":        []string{"overview", "telemetry", "sessions", "profiles", "doctor"},
-						"description": "可选默认展示页签（overview / telemetry / sessions / profiles / doctor）；Dock / Colab / Perks 请在桌面端 Web 控制台查看",
+						"description": "可选默认展示页签（overview / telemetry / sessions / profiles / doctor）；Dock 请在桌面端 Web 控制台查看",
 					},
 				},
 			},
@@ -323,7 +230,7 @@ func toolDefinitions() []map[string]any {
 		{
 			"name":        "get_status",
 			"title":       "AgyMate 状态总览",
-			"description": "获取全部 Antigravity 账号与实例的实时配额余量、重置倒计时、上下文水位、今日等值账单与 Colab 算力概览（在对话中渲染内联卡片）。",
+			"description": "获取全部 Antigravity 账号与实例的实时配额余量、重置倒计时、上下文水位与今日等值账单（在对话中渲染内联卡片）。",
 			"inputSchema": map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -516,7 +423,7 @@ func toolDefinitions() []map[string]any {
 	}
 }
 
-func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) map[string]any {
+func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]any) mcpproto.ToolResult {
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -668,7 +575,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args map[string]
 	}
 }
 
-func (s *Server) handleAppQuery(ctx context.Context, args map[string]any) map[string]any {
+func (s *Server) handleAppQuery(ctx context.Context, args map[string]any) mcpproto.ToolResult {
 	section := strArg(args, "section")
 	if section == "" {
 		section = "overview"
@@ -764,7 +671,7 @@ func (s *Server) handleAppQuery(ctx context.Context, args map[string]any) map[st
 	}
 }
 
-func (s *Server) handleAppAction(ctx context.Context, args map[string]any) map[string]any {
+func (s *Server) handleAppAction(ctx context.Context, args map[string]any) mcpproto.ToolResult {
 	action := strArg(args, "action")
 	instID := strings.TrimSpace(strArg(args, "instance"))
 	cfg := s.configCopy()
@@ -917,60 +824,29 @@ func guardProfileLifecycle(id string) error {
 }
 
 func (s *Server) hubURL() string {
-	addr := strings.TrimSpace(s.configCopy().ListenAddr)
-	if addr == "" {
-		addr = "127.0.0.1:3778"
-	}
-	if strings.HasPrefix(addr, ":") {
-		addr = "127.0.0.1" + addr
-	}
-	return "http://" + addr
+	return hubURLFromAddr(s.configCopy().ListenAddr)
 }
 
 func (s *Server) hubDo(ctx context.Context, method, path string, body any, dst any) (int, error) {
-	var bodyReader io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return 0, err
-		}
-		bodyReader = bytes.NewReader(b)
+	s.cfgMu.RLock()
+	cli := s.hubClient
+	s.cfgMu.RUnlock()
+	if cli == nil {
+		cli = newHubClient(s.configCopy().ListenAddr)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, s.hubURL()+path, bodyReader)
-	if err != nil {
+	if err := cli.DoJSON(ctx, method, path, body, dst); err != nil {
+		if se, ok := hubclient.IsStatusError(err); ok {
+			var errObj struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal([]byte(se.Body), &errObj) == nil && errObj.Error != "" {
+				return se.StatusCode, errors.New(errObj.Error)
+			}
+			return se.StatusCode, fmt.Errorf("HTTP %d: %s", se.StatusCode, strings.TrimSpace(se.Body))
+		}
 		return 0, err
 	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if tok := config.LoadHubToken(); tok != "" {
-		req.Header.Set("X-AgyMate-Token", tok)
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-	if err != nil {
-		return resp.StatusCode, err
-	}
-	if resp.StatusCode >= 400 {
-		var errObj struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(raw, &errObj) == nil && errObj.Error != "" {
-			return resp.StatusCode, errors.New(errObj.Error)
-		}
-		return resp.StatusCode, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	if dst != nil {
-		if err := json.Unmarshal(raw, dst); err != nil {
-			return resp.StatusCode, err
-		}
-	}
-	return resp.StatusCode, nil
+	return http.StatusOK, nil
 }
 
 func (s *Server) fetchOverview(ctx context.Context) (hub.OverviewPayload, bool) {
@@ -1349,10 +1225,6 @@ func formatOverviewText(ov hub.OverviewPayload, online bool) string {
 		fmt.Fprintf(&b, "- %s [%s] | %s | 配额: %s | 上下文: %s | 今日: %s\n",
 			acct.DisplayName, strings.Join(slots, "+"), acct.PlanName, quotaTxt, ctxTxt, formatMoneyStr(acct.TodayUSD, ov.Pricing))
 	}
-	if ov.Colab.Enabled {
-		fmt.Fprintf(&b, "Colab 云算力池: %.2f CCU | 速率 %.2f CCU/小时 | 活跃 %d 台\n",
-			ov.Colab.CurrentBalance, ov.Colab.ConsumptionRateHourly, ov.Colab.AssignmentsCount)
-	}
 	if ov.GeminiDockFleet != nil && ov.GeminiDockFleet.Available {
 		fl := ov.GeminiDockFleet
 		fmt.Fprintf(&b, "GeminiDock 舰队: 活跃 %d | 24h %d 次 (成功率 %.1f%% · 均值 %.1fs) | Helium %d / Neon %d / Carbon %d\n",
@@ -1447,22 +1319,12 @@ func formatMoneyStr(usd float64, pricing config.PricingConfig) string {
 	return fmt.Sprintf("$%.2f", usd)
 }
 
-func toolOK(text string, structured map[string]any) map[string]any {
-	return map[string]any{
-		"content": []map[string]any{
-			{"type": "text", "text": text},
-		},
-		"structuredContent": structured,
-	}
+func toolOK(text string, structured map[string]any) mcpproto.ToolResult {
+	return mcpproto.ToolOK(text, structured)
 }
 
-func toolErr(msg string) map[string]any {
-	return map[string]any{
-		"isError": true,
-		"content": []map[string]any{
-			{"type": "text", "text": msg},
-		},
-	}
+func toolErr(msg string) mcpproto.ToolResult {
+	return mcpproto.ToolErr(msg)
 }
 
 func strArg(args map[string]any, key string) string {

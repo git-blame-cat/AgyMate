@@ -10,3 +10,6 @@ orbital/
 AGENTS.md
 # Tone UI alignment cache
 .tone/
+# Local Dock / Swarm runtime task artifacts
+.gemini-task/
+.gemini-swarm/

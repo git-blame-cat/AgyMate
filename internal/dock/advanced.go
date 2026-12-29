@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-func legacyPythonTasksActive() bool {
-	return NewFleetCollector("").Collect(true, 1).ActiveCount > 0
-}
-
 // ChatOptions configures a lightweight Gemini.app chat turn (no project task dir).
 type ChatOptions struct {
 	Dir         string
@@ -61,9 +57,6 @@ func (e *Engine) RunChat(ctx context.Context, opts ChatOptions) ChatResult {
 	if timeoutMin <= 0 {
 		timeoutMin = DefaultTimeoutMin
 	}
-	if !opts.NewConv && legacyPythonTasksActive() {
-		opts.NewConv = true
-	}
 	deadline := time.Now().Add(time.Duration(timeoutMin * float64(time.Minute)))
 	dir := ""
 	if strings.TrimSpace(opts.Dir) != "" {
@@ -101,20 +94,20 @@ func (e *Engine) RunChat(ctx context.Context, opts ChatOptions) ChatResult {
 		return ChatResult{ExitCode: ExitSendFailed, Error: "chat 派发未返回 conv_id"}
 	}
 	createdAt := time.Now().Format("2006-01-02T15:04:05")
-	_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+	e.appendConvLedgerWarn(ConvLedgerEntry{
 		ConvID:    convID,
 		Dir:       dir,
 		Mode:      "chat",
 		CreatedAt: createdAt,
 		Status:    "running",
 		Model:     opts.Model,
-	})
+	}, "chat-start")
 	recordChatTerminal := func(res ChatResult) ChatResult {
 		st := "failed"
 		if res.ExitCode == ExitOK {
 			st = "done"
 		}
-		_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+		e.appendConvLedgerWarn(ConvLedgerEntry{
 			ConvID:     convID,
 			Dir:        dir,
 			Mode:       "chat",
@@ -122,7 +115,7 @@ func (e *Engine) RunChat(ctx context.Context, opts ChatOptions) ChatResult {
 			FinishedAt: time.Now().Format("2006-01-02T15:04:05"),
 			Status:     st,
 			Model:      opts.Model,
-		})
+		}, "chat-finish")
 		if opts.Ephemeral && targetConv == "" && res.ExitCode == ExitOK && convID != "" {
 			delRes, delErr := e.DeleteConversations(ctx, []string{convID}, false)
 			if delErr == nil && (containsStr(delRes.Deleted, convID) || containsStr(delRes.Missing, convID)) {
@@ -230,9 +223,6 @@ func (e *Engine) RunMedia(ctx context.Context, opts MediaOptions) MediaResult {
 	if timeoutMin <= 0 {
 		timeoutMin = DefaultTimeoutMin
 	}
-	if !opts.NewConv && legacyPythonTasksActive() {
-		opts.NewConv = true
-	}
 	deadline := time.Now().Add(time.Duration(timeoutMin * float64(time.Minute)))
 
 	dir := ""
@@ -261,20 +251,20 @@ func (e *Engine) RunMedia(ctx context.Context, opts MediaOptions) MediaResult {
 		return MediaResult{ExitCode: ExitSendFailed, Error: "media 派发未返回 conv_id"}
 	}
 	createdAt := time.Now().Format("2006-01-02T15:04:05")
-	_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+	e.appendConvLedgerWarn(ConvLedgerEntry{
 		ConvID:    convID,
 		Dir:       firstNonEmptyStr(dir, outDir),
 		Mode:      "media",
 		CreatedAt: createdAt,
 		Status:    "running",
 		Model:     opts.Model,
-	})
+	}, "media-start")
 	recordMediaTerminal := func(res MediaResult) MediaResult {
 		st := "failed"
 		if res.ExitCode == ExitOK {
 			st = "done"
 		}
-		_ = AppendConvLedger(e.stateDir, ConvLedgerEntry{
+		e.appendConvLedgerWarn(ConvLedgerEntry{
 			ConvID:     convID,
 			Dir:        firstNonEmptyStr(dir, outDir),
 			Mode:       "media",
@@ -282,7 +272,7 @@ func (e *Engine) RunMedia(ctx context.Context, opts MediaOptions) MediaResult {
 			FinishedAt: time.Now().Format("2006-01-02T15:04:05"),
 			Status:     st,
 			Model:      opts.Model,
-		})
+		}, "media-finish")
 		if opts.Ephemeral && res.ExitCode == ExitOK && len(res.Files) > 0 && convID != "" {
 			delRes, delErr := e.DeleteConversations(ctx, []string{convID}, false)
 			if delErr == nil && (containsStr(delRes.Deleted, convID) || containsStr(delRes.Missing, convID)) {

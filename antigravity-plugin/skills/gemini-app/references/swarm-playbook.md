@@ -41,7 +41,7 @@
 ```bash
 grun batch --spec tasks.json --json
 grun watch --batch <batch_id> --json
-grun peek <task_id> --tail 15 --json
+grun peek <task_id> --json
 grun cancel <task_id>
 ```
 
@@ -89,15 +89,15 @@ gswarm run plan.json --max-concurrent 12 --json
 gswarm status latest
 gswarm board latest --tail 30
 
-# 仅续跑未完成/失败节点（可指定重跑特定节点及其下游）
+# 仅续跑未完成/失败节点
 gswarm resume latest --max-concurrent 12 --json
 
-# 无损冲突预检 -> 按 DAG 拓扑合并 + 验收命令（失败自动 git reset --hard 回滚）+ 自动清理
+# 无损冲突预检 -> 按 DAG 拓扑 squash 合并 + 验收命令（失败自动 git reset --hard 回滚）+ 自动清理
 gswarm merge latest --dry-run --json
-gswarm merge latest --strategy squash --verify-cmd "go test ./..." --cleanup --json
+gswarm merge latest --verify-cmd "go test ./..." --cleanup --json
 
-# 单独清理 worktree
-gswarm clean latest [--delete-branches]
+# 单独清理 worktree 与分支
+gswarm clean latest
 ```
 
 ---

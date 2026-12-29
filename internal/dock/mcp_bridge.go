@@ -21,6 +21,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/realchendahuang/AgyMate/internal/mcpproto"
 )
 
 const (
@@ -288,7 +290,7 @@ func newStdioMCPSession(ctx context.Context, name string, cfg antigravityMCPServ
 	initCtx, cancel := context.WithTimeout(ctx, mcpBridgeHandshakeTimeout)
 	defer cancel()
 	initRes, err := s.callLocked(initCtx, "initialize", map[string]any{
-		"protocolVersion": mcpDefaultProtocolVersion,
+		"protocolVersion": mcpproto.DefaultProtocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]any{
 			"name":    "agymate-mcp-bridge",
@@ -389,7 +391,7 @@ func (s *stdioMCPSession) callLocked(ctx context.Context, method string, params 
 				var env struct {
 					ID     json.RawMessage `json:"id"`
 					Result json.RawMessage `json:"result"`
-					Error  *mcpError       `json:"error"`
+					Error  *mcpproto.RPCError       `json:"error"`
 				}
 				if json.Unmarshal(trimmed, &env) == nil && mcpIDMatchesInt(env.ID, reqID) {
 					if env.Error != nil {
@@ -541,7 +543,7 @@ func (s *httpMCPSession) Close()              {}
 func (s *httpMCPSession) initializeLocked(ctx context.Context) error {
 	s.sessionID = ""
 	raw, _, err := s.postRPCLocked(ctx, "initialize", map[string]any{
-		"protocolVersion": mcpDefaultProtocolVersion,
+		"protocolVersion": mcpproto.DefaultProtocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]any{
 			"name":    "agymate-mcp-bridge",
@@ -619,7 +621,7 @@ func (s *httpMCPSession) postRPCLocked(ctx context.Context, method string, param
 	}
 	var env struct {
 		Result json.RawMessage `json:"result"`
-		Error  *mcpError       `json:"error"`
+		Error  *mcpproto.RPCError       `json:"error"`
 	}
 	if err := json.Unmarshal(respBody, &env); err != nil {
 		return nil, resp.StatusCode, fmt.Errorf("解析 JSON-RPC 响应失败：%w", err)
@@ -667,7 +669,7 @@ func extractSSEJSONRPCError(body []byte, wantID int64) error {
 		}
 		var env struct {
 			ID    json.RawMessage `json:"id"`
-			Error *mcpError       `json:"error"`
+			Error *mcpproto.RPCError       `json:"error"`
 		}
 		if json.Unmarshal([]byte(data), &env) == nil && env.Error != nil {
 			if mcpIDMatchesInt(env.ID, wantID) || len(env.ID) == 0 {

@@ -132,6 +132,7 @@ const (
 	MinLockWaitTestSec            = 0.05
 	MaxIdleConvsPerMount          = 3
 	MinIdleConvsPerMount          = 1
+	MaxReservedPerMount           = 8
 	HelperMetricsMaxLines         = 200
 	HelperMetricsKeepLines        = 100
 	SlowConvStatusWindow          = 5
@@ -519,6 +520,7 @@ type RunOptions struct {
 	AllowOpenPanel  bool
 	ManagedByHub    bool
 	BatchID         string
+	Backend         string
 	Profile         string
 	RequestedTier   string
 	Mode            string

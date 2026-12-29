@@ -109,7 +109,7 @@ Most users need **zero manual configuration** — `agymate setup` auto-detects A
 
 ```bash
 # Setup, configuration & service
-agymate setup [--dry-run | --minimal | --no-hooks | --no-sidecar | --no-plugin | --with-magpie]
+agymate setup [--dry-run | --minimal | --no-hooks | --no-sidecar | --no-plugin]
 agymate uninstall [--dry-run | --purge | --keep-app]
 agymate update-agy [--apply]
 agymate fleet [status|guardian|gc|nightshift]

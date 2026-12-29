@@ -3,9 +3,11 @@ package cdp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -71,6 +73,8 @@ func TestEmbeddedHUDScriptContract(t *testing.T) {
 		"hm-wrap",
 		"turn-item",
 		"控制台",
+		"hubToken",
+		"X-AgyMate-Token",
 	}
 	for _, token := range mustContain {
 		if !strings.Contains(hudScript, token) {
@@ -88,6 +92,26 @@ func TestEmbeddedHUDScriptContract(t *testing.T) {
 		if strings.Contains(hudScript, bad) {
 			t.Errorf("embedded hud.js still contains legacy token %q", bad)
 		}
+	}
+}
+
+func TestHUDDataHubTokenJSONAndOmitEmpty(t *testing.T) {
+	withTok := HUDData{InstanceID: "main", HubToken: "secret-hud-token"}
+	raw, err := json.Marshal(withTok)
+	if err != nil {
+		t.Fatalf("marshal HUDData with token: %v", err)
+	}
+	if !strings.Contains(string(raw), `"hubToken":"secret-hud-token"`) {
+		t.Fatalf("expected hubToken in JSON, got %s", string(raw))
+	}
+
+	withoutTok := HUDData{InstanceID: "main"}
+	rawEmpty, err := json.Marshal(withoutTok)
+	if err != nil {
+		t.Fatalf("marshal HUDData without token: %v", err)
+	}
+	if strings.Contains(string(rawEmpty), `"hubToken"`) {
+		t.Fatalf("expected empty hubToken to be omitted from JSON, got %s", string(rawEmpty))
 	}
 }
 
@@ -491,8 +515,6 @@ const sampleData = {
   lastTps: 64.5,
   lastTtftMs: 1200,
   lastPrefillTps: 28000,
-  colabLabel: '2台实例 · 1.96/小时 · 1800 CCU',
-  colabBurning: true,
   buckets: [
     { id: 'gemini-5h', group: 'Gemini', name: 'Gemini · 5小时限额', window: '5h', pct: 74.0, resetLeft: '1小时17分', trend: [100, 92, 85, 74] },
     { id: 'gemini-weekly', group: 'Gemini', name: 'Gemini · 周配额', window: 'weekly', pct: 93.4, resetLeft: '6天20小时', trend: [98, 95, 93.4] },
@@ -567,7 +589,7 @@ pop.dispatch('click', { target: turnsTab });
 assert(ovSr.getElementById('pop-body').innerHTML.includes('curve-svg'), 'renders growth curve SVG');
 assert(ovSr.getElementById('pop-body').innerHTML.includes('turn-item'), 'renders per-turn accordion');
 
-// Switch to 配额 tab -> renders clean circular quota rings, other accounts & Colab without clutter
+// Switch to 配额 tab -> renders clean circular quota rings & other accounts without clutter
 const quotaTab = ovSr.querySelectorAll('.tab[data-tab]').find((t) => t.getAttribute('data-tab') === 'quota');
 pop.dispatch('click', { target: quotaTab });
 const quotaHTML = ovSr.getElementById('pop-body').innerHTML;
@@ -576,7 +598,6 @@ assert(quotaHTML.includes('q-ring-arc'), 'renders SVG circular quota arcs');
 assert(quotaHTML.includes('Gemini 5h') && quotaHTML.includes('Claude 周'), 'renders concise Tatami ring labels');
 assert(!quotaHTML.includes('spark-svg'), 'omits noisy mini sparklines to match Web Console and MCP App');
 assert(quotaHTML.includes('其他账号') && quotaHTML.includes('mini-ring') && !quotaHTML.includes('>user<'), 'lists only other accounts without repeating current account');
-assert(quotaHTML.includes('>Colab<'), 'renders concise Colab banner');
 
 // Exhausted 0% bucket renders empty danger ring & topbar urgent 0% alert
 sampleData.buckets[3].pct = 0;
@@ -1335,5 +1356,125 @@ func TestWatcherLoopbackIgnoresHTTPProxy(t *testing.T) {
 	})
 	if len(targets) != 1 || targets[0].TargetID != "page-1" {
 		t.Fatalf("ScanTargets should bypass HTTP_PROXY on loopback, got %+v", targets)
+	}
+}
+
+func TestProbeTargetStatusConcurrent(t *testing.T) {
+	const numTargets = 4
+	const evalDelay = 80 * time.Millisecond
+
+	var wsURLs []string
+	var targetList []map[string]string
+	for i := 0; i < numTargets; i++ {
+		idx := i
+		wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer c.CloseNow()
+			_, raw, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var req struct {
+				ID int `json:"id"`
+			}
+			_ = json.Unmarshal(raw, &req)
+			time.Sleep(evalDelay)
+			resp, _ := json.Marshal(map[string]any{
+				"id": req.ID,
+				"result": map[string]any{
+					"result": map[string]any{
+						"value": map[string]any{"hud": idx%2 == 0},
+					},
+				},
+			})
+			_ = c.Write(r.Context(), websocket.MessageText, resp)
+			_ = c.Close(websocket.StatusNormalClosure, "")
+		}))
+		t.Cleanup(wsSrv.Close)
+		wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+		wsURLs = append(wsURLs, wsURL)
+		targetList = append(targetList, map[string]string{
+			"id":                   fmt.Sprintf("tgt-%d", idx),
+			"type":                 "page",
+			"title":                "Antigravity",
+			"url":                  "http://127.0.0.1:41000/",
+			"webSocketDebuggerUrl": wsURL,
+		})
+	}
+	_ = wsURLs
+
+	listSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(targetList)
+	}))
+	defer listSrv.Close()
+
+	u, err := url.Parse(listSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	watcher := NewWatcher()
+	start := time.Now()
+	got := watcher.ProbeTargetStatus(context.Background(), []instances.Instance{
+		{ID: "main", CDPPort: port},
+	})
+	elapsed := time.Since(start)
+
+	if len(got) != numTargets {
+		t.Fatalf("expected %d targets, got %d", numTargets, len(got))
+	}
+	for i, tgt := range got {
+		wantActive := i%2 == 0
+		if tgt.HUDActive != wantActive || tgt.LastError != "" {
+			t.Fatalf("target[%d] HUDActive=%v LastError=%q, want active=%v", i, tgt.HUDActive, tgt.LastError, wantActive)
+		}
+	}
+	// Serial execution would take >= 4 * 80ms = 320ms; concurrent pool finishes in ~80-150ms.
+	if elapsed >= 280*time.Millisecond {
+		t.Fatalf("expected concurrent ProbeTargetStatus (<280ms), took %v", elapsed)
+	}
+}
+
+func TestHUDJSConvCacheLRULimit(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	script := `
+const fs = require('fs');
+const assert = require('assert');
+const src = fs.readFileSync('hud.js', 'utf8');
+assert(src.includes('CONV_CACHE_MAX = 20'), 'hud.js must define CONV_CACHE_MAX = 20');
+assert(src.includes('function convCacheGet(') && src.includes('function convCacheSet('), 'hud.js must define convCacheGet/convCacheSet LRU helpers');
+
+// Extract and verify LRU semantics directly
+const mMax = src.match(/const CONV_CACHE_MAX = (\d+);/);
+assert(mMax && Number(mMax[1]) === 20, 'CONV_CACHE_MAX must equal 20');
+const fnBlock = src.slice(src.indexOf('const CONV_CACHE_MAX = 20;'), src.indexOf('let convFetchCtrl = null;'));
+const run = new Function(fnBlock + '; return { convCache, convCacheGet, convCacheSet, CONV_CACHE_MAX };');
+const ctx = run();
+
+for (let i = 1; i <= 20; i++) {
+  ctx.convCacheSet('c' + i, { id: i });
+}
+assert.strictEqual(ctx.convCache.size, 20);
+// Touch c1 so it becomes most recently used; c2 is now oldest.
+assert.strictEqual(ctx.convCacheGet('c1').id, 1);
+ctx.convCacheSet('c21', { id: 21 });
+assert.strictEqual(ctx.convCache.size, 20);
+assert.strictEqual(ctx.convCache.has('c1'), true, 'recently read c1 must not be evicted');
+assert.strictEqual(ctx.convCache.has('c2'), false, 'least recently used c2 must be evicted');
+assert.strictEqual(ctx.convCache.has('c21'), true, 'new entry c21 must be present');
+`
+	cmd := exec.Command(nodeBin, "-e", script)
+	if out, cerr := cmd.CombinedOutput(); cerr != nil {
+		t.Fatalf("convCache LRU test failed: %v\n%s", cerr, string(out))
 	}
 }

@@ -30,7 +30,6 @@ func TestSetupDryRunDoesNotWriteFiles(t *testing.T) {
 	rep := Run(context.Background(), Options{
 		BinPath:             "/opt/homebrew/bin/agymate",
 		DryRun:              true,
-		NoMagpie:            true,
 		AntigravityPluginFS: pluginFS,
 		HomeDir:             home,
 	})
@@ -82,7 +81,6 @@ func TestSetupInstallMigrateAndCleanUninstall(t *testing.T) {
 	rep := Run(context.Background(), Options{
 		BinPath:             "/opt/homebrew/bin/agymate",
 		NoService:           true,
-		NoMagpie:            true,
 		NoWait:              true,
 		AntigravityPluginFS: pluginFS,
 		HomeDir:             home,
@@ -236,7 +234,7 @@ func TestStepConfigMigrateRejectsCorruptJSON(t *testing.T) {
 	}
 }
 
-func TestUninstallSkipsHostServiceAndMagpieWhenIsolated(t *testing.T) {
+func TestUninstallSkipsHostServiceWhenIsolated(t *testing.T) {
 	// Case 1: HOME overridden to a temp dir (without setting opts.HomeDir or --no-service).
 	tmpHome := t.TempDir()
 	sharedDir := t.TempDir()
@@ -260,9 +258,6 @@ func TestUninstallSkipsHostServiceAndMagpieWhenIsolated(t *testing.T) {
 	for _, st := range rep.Steps {
 		if st.ID == "service" && st.Status != "skipped" {
 			t.Fatalf("expected service step skipped under isolated HOME, got %+v", st)
-		}
-		if st.ID == "magpie" && strings.Contains(st.Summary, "plugin rm") {
-			t.Fatalf("expected host magpie plugin rm skipped under isolated HOME, got %+v", st)
 		}
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
@@ -289,7 +284,7 @@ func TestUninstallSkipsHostServiceAndMagpieWhenIsolated(t *testing.T) {
 		if !rep2.OK {
 			t.Fatalf("expected data-isolated uninstall OK, got %+v", rep2)
 		}
-		for _, id := range []string{"service", "hooks", "sidecar", "plugin", "magpie"} {
+		for _, id := range []string{"service", "hooks", "sidecar", "plugin"} {
 			found := false
 			for _, st := range rep2.Steps {
 				if st.ID == id {
@@ -334,7 +329,7 @@ func TestDesktopCleanupTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	targets := desktopCleanupTargets(home)
+	targets := desktopCleanupTargets(home, false)
 	joined := strings.Join(targets, "\n")
 	if !strings.Contains(joined, agymateApp) {
 		t.Fatalf("expected AgyMate launcher in targets: %v", targets)
@@ -342,7 +337,60 @@ func TestDesktopCleanupTargets(t *testing.T) {
 	if strings.Contains(joined, otherApp) {
 		t.Fatalf("unrelated launcher must not be removed: %v", targets)
 	}
+	if strings.Contains(joined, "/Applications/AgyMate.app") {
+		t.Fatalf("isolated desktopCleanupTargets must not include /Applications/AgyMate.app: %v", targets)
+	}
 	if !strings.Contains(joined, logDir) || !strings.Contains(joined, launcherLog) {
 		t.Fatalf("expected logs in targets: %v", targets)
+	}
+}
+
+func TestUninstallIsolatedHomeNeverTouchesSystemApplications(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("AGYMATE_CONFIG", filepath.Join(tmpHome, ".config", "agymate", "config.json"))
+	t.Setenv("AGYMATE_HUB_TOKEN", filepath.Join(tmpHome, ".config", "agymate", "hub.token"))
+	t.Setenv("AGYMATE_STATE", filepath.Join(tmpHome, ".local", "share", "agymate", "state.json"))
+
+	// Seed a user-scoped log inside tmpHome so the desktop step actively runs.
+	logDir := filepath.Join(tmpHome, "Library", "Logs", "agymate")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if targets := desktopCleanupTargets(tmpHome, false); len(targets) != 1 || targets[0] != logDir {
+		t.Fatalf("desktopCleanupTargets(tmpHome, false) = %v, want [%s]", targets, logDir)
+	}
+
+	dryRep := Uninstall(context.Background(), UninstallOptions{
+		DryRun:  true,
+		HomeDir: tmpHome,
+	})
+	if !dryRep.OK {
+		t.Fatalf("expected dry-run uninstall OK, got %+v", dryRep)
+	}
+	for _, st := range dryRep.Steps {
+		for _, p := range st.Paths {
+			if p == "/Applications/AgyMate.app" || strings.HasPrefix(p, "/Applications/") {
+				t.Fatalf("dry-run uninstall in isolated HomeDir must not reference system /Applications: step=%+v", st)
+			}
+		}
+	}
+
+	rep := Uninstall(context.Background(), UninstallOptions{
+		HomeDir: tmpHome,
+	})
+	if !rep.OK {
+		t.Fatalf("expected isolated uninstall OK, got %+v", rep)
+	}
+	for _, st := range rep.Steps {
+		for _, p := range st.Paths {
+			if p == "/Applications/AgyMate.app" || strings.HasPrefix(p, "/Applications/") {
+				t.Fatalf("uninstall in isolated HomeDir must not touch system /Applications: step=%+v", st)
+			}
+		}
+	}
+	if _, err := os.Stat(logDir); !os.IsNotExist(err) {
+		t.Fatalf("expected isolated user logDir %s to be removed, stat err=%v", logDir, err)
 	}
 }

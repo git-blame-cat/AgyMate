@@ -496,21 +496,6 @@ const html = `<!DOCTYPE html><html lang="zh-CN" data-tone-font="system"><head><m
 mkdirSync(dirname(outPath), { recursive: true });
 writeFileSync(outPath, html, "utf-8");
 
-// Tree-shake magpie-plugin/page/tone.css from the same single-source frontend/tokens.css
-const magpieDir = resolve(here, "../magpie-plugin/page");
-const magpieHTML = readFileSync(resolve(magpieDir, "index.html"), "utf-8");
-const magpieBoot = readFileSync(resolve(magpieDir, "boot.js"), "utf-8");
-const magpieTone = treeShakeToneCSS(toneCSSRaw, magpieHTML, magpieBoot, {
-  shellHTML: "",
-  minimalBoot: true,
-});
-const magpieOutPath = resolve(magpieDir, "tone.css");
-writeFileSync(
-  magpieOutPath,
-  `/* AgyMate Magpie Sidecar Tone UI v1.3 (tree-shaken from frontend/tokens.css by mcpapp-ui/build.mjs) */\n${magpieTone}\n`,
-  "utf-8"
-);
-
 console.log(
   `Built ${outPath} (${Buffer.byteLength(html, "utf-8")} bytes; css=${Buffer.byteLength(
     safeCSS,
@@ -518,5 +503,5 @@ console.log(
   )}B from ${Buffer.byteLength(toneCSSRaw, "utf-8")}B tone.css, js=${Buffer.byteLength(
     safeJS,
     "utf-8"
-  )}B) + ${magpieOutPath} (${Buffer.byteLength(magpieTone, "utf-8")}B)`
+  )}B)`
 );

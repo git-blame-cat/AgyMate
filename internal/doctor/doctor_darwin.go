@@ -302,7 +302,6 @@ func RunChecks(cfg config.Config, instList []instances.Instance, cdpTargets []cd
 		agyScheme       string
 		keychainOut     []byte
 		keychainErr     error
-		dockPlat        dock.PlatformInfo
 		cliCodeCheck    CheckResult
 		cliCodeOK       bool
 		agentCfgCheck   CheckResult
@@ -310,7 +309,7 @@ func RunChecks(cfg config.Config, instList []instances.Instance, cdpTargets []cd
 		fusionCheck     CheckResult
 		wg              sync.WaitGroup
 	)
-	wg.Add(6)
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		agyScheme = getURLHandler("antigravity")
@@ -318,10 +317,6 @@ func RunChecks(cfg config.Config, instList []instances.Instance, cdpTargets []cd
 	go func() {
 		defer wg.Done()
 		keychainOut, keychainErr = mainKeychainQuery(hostHome)
-	}()
-	go func() {
-		defer wg.Done()
-		dockPlat = dock.ProbePlatform("")
 	}()
 	go func() {
 		defer wg.Done()
@@ -333,7 +328,20 @@ func RunChecks(cfg config.Config, instList []instances.Instance, cdpTargets []cd
 	}()
 	go func() {
 		defer wg.Done()
-		fusionCheck = buildGeminiDockFusionCheck()
+		dockPlat := dock.ProbePlatform("")
+		var rt *dockRuntimeContext
+		if dockPlat.AppInstalled || cfg.Dock.Enabled {
+			eng := dock.NewEngine(dock.EngineConfig{StateDir: cfg.Dock.StateDir})
+			rt = &dockRuntimeContext{
+				Platform:  dockPlat,
+				Pool:      eng.BuildPoolSummary(time.Now()),
+				Health:    eng.HealthSummary(),
+				UserAlias: dock.ResolveActiveUserAlias(),
+				StateDir:  eng.StateDir(),
+				Enabled:   cfg.Dock.Enabled,
+			}
+		}
+		fusionCheck = buildGeminiDockFusionCheckWithRuntime(rt)
 	}()
 	if hostHome != "" {
 		cliPath := config.ResolveCLIBinary(hostHome, "")
@@ -573,67 +581,15 @@ func RunChecks(cfg config.Config, instList []instances.Instance, cdpTargets []cd
 	}
 	checks = append(checks, c6)
 
-	// 7. Optional native GeminiDock background subagent engine check (when Gemini.app installed or enabled)
-	if dockPlat.AppInstalled || cfg.Dock.Enabled {
-		eng := dock.NewEngine(dock.EngineConfig{StateDir: cfg.Dock.StateDir})
-		poolSum := eng.BuildPoolSummary(time.Now())
-		healthSum := eng.HealthSummary()
-		alias := dock.ResolveActiveUserAlias()
-		c7 := CheckResult{
-			ID:    "gemini_dock",
-			Title: "Gemini.app 后台子代理 (Pure Go Dock)",
-		}
-		switch {
-		case !dockPlat.Supported:
-			c7.Status = "warn"
-			c7.Summary = dockPlat.UnsupportedMsg
-			c7.Detail = fmt.Sprintf("平台: %s/%s macOS %s", dockPlat.GOOS, dockPlat.GOARCH, dockPlat.MacOSVersion)
-		case !dockPlat.AppInstalled:
-			c7.Status = "warn"
-			c7.Summary = "未安装 /Applications/Gemini.app"
-			c7.Detail = "请安装 Google 官方 macOS Gemini 客户端后启用后台任务派发"
-		case healthSum.Paused:
-			c7.Status = "warn"
-			reason := ""
-			if healthSum.Pause != nil {
-				reason = healthSum.Pause.Reason
-			}
-			c7.Summary = fmt.Sprintf("已触发连续失败停工熔断（%s）", reason)
-			c7.Detail = "排查修复后可在「子代理」页点击恢复派发，或执行 agymate dock resume"
-		case !dockPlat.HelperBuilt:
-			c7.Status = "warn"
-			c7.Summary = "Gemini.app 已就绪，内置辅助功能助手尚未编译"
-			if dockPlat.SwiftcPath == "" {
-				c7.Detail = "缺少 swiftc，请先运行 xcode-select --install 后执行 agymate dock check"
-			} else {
-				c7.Detail = "首次执行 agymate dock check 或在面板点击「编译助手」将自动原子编译"
-			}
-		default:
-			c7.Status = "ok"
-			runTag := "待唤醒"
-			if dockPlat.AppRunning {
-				runTag = "运行中"
-			}
-			acctPart := ""
-			if alias != "" {
-				acctPart = " · 账号 " + alias
-			}
-			c7.Summary = fmt.Sprintf("Gemini.app %s%s · 槽位池 %d（空闲 %d / 运行 %d / 保留 %d）",
-				runTag, acctPart, poolSum.Total, poolSum.Idle, poolSum.Busy, poolSum.Reserved)
-			c7.Detail = fmt.Sprintf("内置助手已就绪: %s · 状态目录: %s", dockPlat.HelperPath, eng.StateDir())
-		}
-		checks = append(checks, c7)
-	}
-
-	// 8. Lightweight read-only CLI codesign stability check
+	// 7. Lightweight read-only CLI codesign stability check
 	if cliCodeOK {
 		checks = append(checks, cliCodeCheck)
 	}
 
-	// 9. Read-only Agent config integrity check (MCP / Hooks / Skills / Rules)
+	// 8. Read-only Agent config integrity check (MCP / Hooks / Skills / Rules)
 	checks = append(checks, agentCfgCheck)
 
-	// 10. Antigravity updater diagnostics & GeminiDock fusion toolchain/guardian check
+	// 9. Antigravity updater diagnostics & unified AgyMate Dock + Guardian check
 	checks = append(checks, agyUpdaterCheck, fusionCheck)
 
 	for _, c := range checks {

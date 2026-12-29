@@ -14,13 +14,37 @@ import (
 	"time"
 )
 
+const defaultRetryBackoff = 300 * time.Millisecond
+
 var defaultNotifyHTTPClient = &http.Client{Timeout: 6 * time.Second}
 
 // Client sends HTML messages through a dedicated Telegram Bot API endpoint.
 type Client struct {
 	httpClient    *http.Client
-	baseURL       string // empty uses https://api.telegram.org
-	allowLoopback bool   // internal test seam for httptest.Server
+	baseURL       string        // empty uses https://api.telegram.org
+	allowLoopback bool          // internal test seam for httptest.Server
+	retryBackoff  time.Duration // optional test override; zero uses defaultRetryBackoff
+}
+
+func (c *Client) retryDelay() time.Duration {
+	if c != nil && c.retryBackoff > 0 {
+		return c.retryBackoff
+	}
+	return defaultRetryBackoff
+}
+
+func waitRetry(ctx context.Context, d time.Duration) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func redactSecretInError(err error, secret string) error {
@@ -75,28 +99,44 @@ func (c *Client) SendHTML(ctx context.Context, botToken, chatID, messageHTML str
 		base = "https://api.telegram.org"
 	}
 	reqURL := fmt.Sprintf("%s/bot%s/sendMessage", base, botToken)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(raw))
-	if err != nil {
-		return redactSecretInError(err, botToken)
-	}
-	req.Header.Set("Content-Type", "application/json")
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(raw))
+		if err != nil {
+			return redactSecretInError(err, botToken)
+		}
+		req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.client().Do(req)
-	if err != nil {
-		return redactSecretInError(err, botToken)
-	}
-	defer resp.Body.Close()
+		resp, err := c.client().Do(req)
+		if err != nil {
+			if attempt == 0 && ctx.Err() == nil {
+				if werr := waitRetry(ctx, c.retryDelay()); werr == nil {
+					continue
+				}
+			}
+			return redactSecretInError(err, botToken)
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return redactSecretInError(fmt.Errorf("Telegram 接口返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))), botToken)
-	}
-	var parsed struct {
-		OK          bool   `json:"ok"`
-		Description string `json:"description"`
-	}
-	if json.Unmarshal(body, &parsed) == nil && !parsed.OK {
-		return redactSecretInError(fmt.Errorf("Telegram 接口错误: %s", parsed.Description), botToken)
+		if resp.StatusCode >= 500 && resp.StatusCode <= 599 {
+			if attempt == 0 && ctx.Err() == nil {
+				if werr := waitRetry(ctx, c.retryDelay()); werr == nil {
+					continue
+				}
+			}
+			return redactSecretInError(fmt.Errorf("Telegram 接口返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))), botToken)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return redactSecretInError(fmt.Errorf("Telegram 接口返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))), botToken)
+		}
+		var parsed struct {
+			OK          bool   `json:"ok"`
+			Description string `json:"description"`
+		}
+		if json.Unmarshal(body, &parsed) == nil && !parsed.OK {
+			return redactSecretInError(fmt.Errorf("Telegram 接口错误: %s", parsed.Description), botToken)
+		}
+		return nil
 	}
 	return nil
 }
@@ -348,41 +388,6 @@ func FormatQuotaRefillAlert(instID, groupName, window string, remainingPct float
 	return out
 }
 
-// FormatColabBurnAlert renders a Telegram alert when Google Colab VMs remain active or orphaned for too long.
-func FormatColabBurnAlert(account string, assignments, orphans, activeMins int, rateHourly, balance float64, hwSummary string) string {
-	heading := "Colab 云端实例持续运行提醒"
-	icon := "🔥"
-	if orphans > 0 {
-		icon = "🚨"
-		heading = "检测到 Colab 孤儿实例持续扣费"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s <b>AgyMate · %s</b>\n", icon, heading)
-	if account != "" {
-		fmt.Fprintf(&b, "账号: <code>%s</code>\n", html.EscapeString(account))
-	}
-	fmt.Fprintf(&b, "活跃实例: <b>%d 台</b>（孤儿实例: <b>%d 台</b>）\n", assignments, orphans)
-	if hwSummary != "" {
-		fmt.Fprintf(&b, "加速规格: <code>%s</code>\n", html.EscapeString(hwSummary))
-	}
-	fmt.Fprintf(&b, "持续时长: <b>%d 分钟</b>\n", activeMins)
-	fmt.Fprintf(&b, "消耗速率: <b>%.2f CCU/小时</b> · 余额: <b>%.2f CCU</b>\n", rateHourly, balance)
-	fmt.Fprintf(&b, "可在 AgyMate 控制台点击「一键清场」或执行 <code>agymate colab nuke</code>。")
-	return b.String()
-}
-
-// FormatColabLowBalanceAlert renders a Telegram alert when Colab CCU drops below threshold.
-func FormatColabLowBalanceAlert(account string, balance, rateHourly float64) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "⚠️ <b>AgyMate · Colab 算力低水位预警</b>\n")
-	if account != "" {
-		fmt.Fprintf(&b, "账号: <code>%s</code>\n", html.EscapeString(account))
-	}
-	fmt.Fprintf(&b, "剩余算力: <b>%.2f CCU</b>\n", balance)
-	fmt.Fprintf(&b, "当前速率: <code>%.2f CCU/小时</code>", rateHourly)
-	return b.String()
-}
-
 // FormatDockTaskDone renders a notification card when a GeminiDock background task completes.
 func FormatDockTaskDone(taskID, title, dir, convID string, elapsedSec float64) string {
 	if strings.TrimSpace(title) == "" {
@@ -453,35 +458,6 @@ func FormatDockCircuitPaused(detail string) string {
 	fmt.Fprintf(&b, "🚨 <b>AgyMate Dock · 连续失败已触发停工熔断</b>\n")
 	if detail != "" {
 		fmt.Fprintf(&b, "%s", html.EscapeString(detail))
-	}
-	return b.String()
-}
-
-// FormatColabDeployReady renders a notification when a cloud GGUF model is live on 127.0.0.1.
-func FormatColabDeployReady(repo, session, localURL string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "🚀 <b>AgyMate Colab · 云端模型已就绪</b>\n")
-	if repo != "" {
-		fmt.Fprintf(&b, "模型: <code>%s</code>\n", html.EscapeString(repo))
-	}
-	if session != "" {
-		fmt.Fprintf(&b, "会话: <code>%s</code>\n", html.EscapeString(session))
-	}
-	if localURL != "" {
-		fmt.Fprintf(&b, "本地 OpenAI 端点: <code>%s</code>", html.EscapeString(localURL))
-	}
-	return b.String()
-}
-
-// FormatColabCostGuardStop renders an alert when a Colab session is automatically stopped by a cost guard.
-func FormatColabCostGuardStop(session, reason string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "🛡️ <b>AgyMate Colab · 费用护栏已自动停机</b>\n")
-	if session != "" {
-		fmt.Fprintf(&b, "会话: <code>%s</code>\n", html.EscapeString(session))
-	}
-	if reason != "" {
-		fmt.Fprintf(&b, "说明: %s", html.EscapeString(reason))
 	}
 	return b.String()
 }

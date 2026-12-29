@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"github.com/realchendahuang/AgyMate/internal/cdp"
-	"github.com/realchendahuang/AgyMate/internal/colab"
 	"github.com/realchendahuang/AgyMate/internal/config"
 	"github.com/realchendahuang/AgyMate/internal/hooks"
 	"github.com/realchendahuang/AgyMate/internal/instances"
@@ -189,7 +188,6 @@ func (s *Server) SyncCDPOnce(ctx context.Context, force bool) []cdp.TargetStatus
 	for _, item := range instList {
 		instByID[item.ID] = item
 	}
-	colabSnap := s.colabCollector.Last()
 	now := time.Now()
 	syncCache := newHUDSyncCache(instList, snaps)
 
@@ -199,7 +197,7 @@ func (s *Server) SyncCDPOnce(ctx context.Context, force bool) []cdp.TargetStatus
 			if !ok {
 				inst = instances.Instance{ID: instID, Running: true}
 			}
-			return s.buildHUDDataWithCache(ctx, inst, snaps[inst.ID], instToday[inst.ID], instToday, liveSessions, colabSnap, cfg, now, syncCache)
+			return s.buildHUDDataWithCache(ctx, inst, snaps[inst.ID], instToday[inst.ID], instToday, liveSessions, cfg, now, syncCache)
 		})
 	}
 
@@ -217,11 +215,10 @@ func (s *Server) buildHUDData(
 	today telemetry.InstAggregate,
 	allToday map[string]telemetry.InstAggregate,
 	liveSessions []hooks.LiveSession,
-	colabSnap colab.Snapshot,
 	cfg config.Config,
 	now time.Time,
 ) *cdp.HUDData {
-	return s.buildHUDDataWithCache(context.Background(), inst, snap, today, allToday, liveSessions, colabSnap, cfg, now, nil)
+	return s.buildHUDDataWithCache(context.Background(), inst, snap, today, allToday, liveSessions, cfg, now, nil)
 }
 
 func (s *Server) buildHUDDataWithCache(
@@ -231,7 +228,6 @@ func (s *Server) buildHUDDataWithCache(
 	today telemetry.InstAggregate,
 	allToday map[string]telemetry.InstAggregate,
 	liveSessions []hooks.LiveSession,
-	colabSnap colab.Snapshot,
 	cfg config.Config,
 	now time.Time,
 	cache *hudSyncCache,
@@ -336,6 +332,7 @@ func (s *Server) buildHUDDataWithCache(
 		StateLabel:      localizeLiveState(state),
 		Position:        config.NormalizeHUDPosition(cfg.CDP.HUDPosition),
 		HubURL:          "http://" + cfg.ListenAddr,
+		HubToken:        s.authToken,
 		ActiveTitle:     activeTitle,
 		ActiveModel:     activeModel,
 		CachedQuota:     cachedQuota,
@@ -346,16 +343,6 @@ func (s *Server) buildHUDDataWithCache(
 		TodayTokens:     today.Total,
 		CacheHitRate:    today.CacheRate,
 		CurrencySymbol:  curSym,
-	}
-
-	if matchedColab := resolveColabForAccount(colabSnap, account); matchedColab != nil {
-		hd.ColabBurning = matchedColab.AssignmentsCount > 0 || matchedColab.ConsumptionRateHourly > 0.01
-		if hd.ColabBurning {
-			hd.ColabLabel = fmt.Sprintf("🔥 %d台实例 · %.2f CCU/小时 · %.0f CCU",
-				matchedColab.AssignmentsCount, matchedColab.ConsumptionRateHourly, matchedColab.CurrentBalance)
-		} else {
-			hd.ColabLabel = fmt.Sprintf("%.0f CCU · 空闲", matchedColab.CurrentBalance)
-		}
 	}
 
 	if snap.Context != nil {

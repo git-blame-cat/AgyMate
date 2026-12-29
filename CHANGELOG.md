@@ -4,6 +4,122 @@ All notable changes to AgyMate are documented in this file.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-29
+
+### 奥卡姆大瘦身（净减超 12,000 行冗余模块）
+- **彻底移除「Colab 云算力工作台」**：删除 `internal/colab/`（7,411 行含嵌入式 Python）、`cmd/agymate/colab_cmd.go`、`internal/hub/handlers_colab.go`、前端算力视图及全部过时配置/通知模板，告别上游脆弱依赖。
+- **彻底移除「Ultra 权益与手动打卡页」**：删除 `internal/perks/`（2,115 行）、`cmd/agymate/perks_cmd.go`、`internal/hub/handlers_perks.go`、`frontend/js/colab-perks.js` 及前端权益视图。
+- **彻底移除 Dock 低频外围命令**：删除 `internal/dock/nightshift.go`、`internal/dock/research.go`、`cmd/agymate/nightshift_cmd.go` 及对应 MCP/CLI 入口，聚焦核心 `run` / `batch` / `swarm` / `guardian` / `shell-mcp` / `pool` / `fleet` / `gc`（MCP 工具精简至 17 个，前端导航收敛为 4 核心主视图 + 2 运维工具 + 设置，移动端精简为 7 个舒展 Tab）。
+- **消除内部重复实现**：`internal/setup/setup.go` 复用 `internal/doctor.ExtractEmbeddedPluginTree`（删除 72 行重复插件树解压代码）。
+
+### 核心体验与跨平台稳定性精雕细琢
+- **前端体验降噪**：`子代理` 页在 CLI/Swarm 通道活跃运行时将刺眼红色 TCC 报错横幅降级为克制提示条；`会话` 页在无活跃上下文时自动隐藏空白占位区，让历史检索直达首屏。
+- **Windows UIA 真实批检与会话级自动审批**：重写 `winUIAConvStatusBatch` 基于单次 UIA 快照逐会话真实校验 `ConvFound` 与激活态；解除 `StartSessionGuardian` 的 `darwin` 硬编码限制，原生支持 Windows 内置 UIA 会话级自动审批。
+- **消除核心状态写盘静默吞错**：`internal/dock` 全部 `SavePool`、`AppendConvLedger`、`writeSwarmState` 统一收口为带操作名与错误详情的告警日志 helper。
+- **Hub / MCPApp / CDP / Notify / Hooks 底座加固**：
+  - Hub 新增 `maxSSESubscribers = 64` 并发上限（超限 503）、移除 `getFleetCollector` 全局写锁、统一双轨 `steer` 校验；
+  - `internal/mcpapp` 复用 `internal/hubclient` 自动获得 401 Token 轮换重试；
+  - CDP `ProbeTargetStatus` 升级为 6 并发探活，`hud.js` `convCache` 新增 20 条上限 LRU 淘汰；
+  - `internal/notify` 修复自定义 `http.Transport` 连接池泄露并为网络错误 / HTTP 5xx 增加短退避重试；
+  - `internal/hooks` 为告警派发引入有界并发信号量与脱敏错误输出，并补全 `UninstallHooks` 离线回归单测。
+
+### 文档与技能全量同步
+- 全面同步更新 [README.md](README.md)、[CODEBASE_MAP.md](CODEBASE_MAP.md)、[docs/](docs/README.md) 及 `antigravity-plugin/` 技能文档与 `TestSkillDocCLICommandsMatchCobra` 门禁。
+
+## [0.16.1] - 2026-12-28
+
+### Tone UI v1.3 全面对齐
+- **消除 `TONE-MOT-012 (tabs-no-motion)` 切页动效告警**：为侧栏主导航、次导航与移动端 Tab 补齐平滑语义过渡，并为 `.view-panel:not([hidden])` 增加无空间位移的 140ms 纯透明度淡入，同时在 `prefers-reduced-motion: reduce` 与 `[data-tone-motion="instant"]` 模式下严格归零。
+- **全端补齐 Tone UI P1-11 双环键盘焦点态**：为全部主/次/移动端导航 Tab 与交互控件补齐 `.tone-focus` 与 `:focus-visible` 双环焦点样式（保留 `forced-colors` 高对比度兜底）。
+- **MCP App UI 全面对齐 Tone UI v1.3 G² 超椭圆规范**：为 `mcpapp-ui/src/styles.css` 全部卡片、按钮、Tab、输入框补齐 `corner-shape: superellipse(1.75)`，胶囊徽章补齐 `superellipse(1.06)`，并完善 `:focus-visible` 双环焦点与 `prefers-reduced-motion: reduce` 完整降级（零硬编码色值、`audit --align` 100/100）。
+- **移动端总览雷达条对齐打磨**：修复 390px 窄屏下「子代理」卡片内 `进入子代理` 按钮居中悬浮问题，统一与上方推荐切换卡片保持左对齐紧凑排布。
+
+## [0.16.0] - 2026-12-28
+
+### 架构重构与高内聚模块抽离
+- **抽出公共 MCP 协议底座 `internal/mcpproto/`**：统一 `agymate_hub`（`internal/mcpapp`）、`agymate dock mcp` 与 `agymate dock shell-mcp` 三套 MCP Server 的 JSON-RPC 2.0 传输层，全量具备 **4 MiB 有界行读取**、线程安全写锁、异步 `tools/call` 与 `notifications/cancelled` 精准取消能力，不再阻塞心跳 `ping`。
+- **抽出公共 Hub 客户端 `internal/hubclient/`**：统一本地回环 Transport（绕过系统代理）、`X-AgyMate-Token` 注入与 **401 自动重载轮换 Token 重试**。
+- **消除双平台公平锁 162 行重复代码**：将 `internal/dock/lock_unix.go` 与 `lock_windows.go` 公共调度核心抽至 `internal/dock/lock_fair.go`，双平台文件收缩为 33 行 / 50 行极薄系统调用适配层，并清理冗余占位代码。
+- **全面拆解全仓 6 大巨型文件（零对外 API 破坏）**：
+  - `frontend/app.js`（5,867 行 → 3,402 行，−42%）：新增高内聚模块 `frontend/js/dock-panel.js`、`colab-perks.js`、`settings-views.js`（全前端拆为 8 个零打包子模块），同步扩展 `TestFrontendCrossIIFEScopeAndLoadOrder` 全覆盖门禁；
+  - `cmd/agymate/main.go`（1,865 行 → 407 行，−78%）：按命令域拆出 `status_cmd.go`、`profile_cmd.go`、`telemetry_cmd.go`、`cache_cmd.go`；
+  - `internal/config/config.go`（1,970 行 → 1,020 行）：独立迁出 `state.go`（`PersistentState` 运行时状态机）；
+  - `internal/telemetry/store.go`（2,487 行 → 1,825 行）：独立迁出 `search.go`（会话检索与 CSV 导出）与 `cache_gc.go`（写盘清理与只读热路径隔离）；
+  - `internal/instances/paragravity.go`（2,204 行 → 1,327 行）：独立迁出 `account.go`（`state.vscdb`/OAuth 解析）与 `symlinks.go`（沙盒符号链接策略与安全迁移）。
+
+### 中文文档体系全面升级
+- 全面升级 [README.md](README.md)、[CODEBASE_MAP.md](CODEBASE_MAP.md)、[docs/architecture.md](docs/architecture.md)（4 幅 Mermaid 架构/安全/MCP/Swarm 图与安全设计专章）、[docs/README.md](docs/README.md) 与 [docs/faq.md](docs/faq.md)。
+- 新增简体中文开发者与贡献指南 [docs/development.md](docs/development.md)，覆盖目录规范、新增 CLI/API/前端模块约定、Tone UI 门禁、6 平台交叉编译与发版 SOP。
+
+## [0.15.3] - 2026-12-28
+
+### 体验与 Tone UI 设计系统打磨
+- **移动端零溢出修复**：修复 390px 窄屏下 `子代理`（`dock`）视图 `+228px` 横向溢出，补齐控制面头部/工具栏/长批次徽章的响应式换行与单行省略；为移动端顶部导航栏增加边缘渐隐滚动提示并保留在线数指示。
+- **单一主 CTA 与关注点分离（Tone UI P0-02 / P0-05）**：侧边栏 `+ 新建实例` 降级为克制次级描边按钮不再抢夺页面焦点；`体检` 页错放的 `+ 实例` 主按钮替换为 `重新体检`；`权益` 与 `算力` 视图卡片内操作按钮统一降级为次级，确保每屏仅 1 个主 CTA。
+- **信息层次与卡片减重（Tone UI P0-04）**：消除 `体检` 页 3 层边框套娃；`账单` 洞察条收口为单外框细分隔列表，首屏露出更多趋势图；全面柔化告警/推荐条的左侧粗竖条为 1px 柔和语义边框；双列账号卡片底部基线严格对齐；`权益` 网格去除硬编码数字前缀与第 7 张孤卡拉满整行问题；`子代理` 模型分布条升级明暗高对比配色、双 KPI 墙降重、超长 `swarm-*` 批次 ID 优雅缩写并保留完整 tooltip。
+- **缓存页自动扫描与规范空态**：首次切入 `缓存` 视图自动触发轻量扫描，无数据时展示规范空态引导，彻底消灭整屏空白孤表头。
+- **英文模式全量补齐**：补齐 `更多模块`、`进入子代理`、`重新体检`、`Gemini · 周配额 · ...`、`槽位空闲 X/Y · 24h N 次 (P%) · 均值 ...` 等动态/静态词条并打通 `recap.js` Canvas 复盘图双语导出，新增 `TestFrontendI18nEnglishCoverage` 零中文残留门禁。
+
+## [0.15.2] - 2026-12-28
+
+### 安全加固
+- **Hub 读鉴权改为默认拒绝并收紧跨源 CORS**：`requiresReadAuth` 由白名单式保护改为反向白名单（保护全部 `/api/*`，仅豁免 `/api/health`、`/api/events`、`/api/colab/oauth/callback`），未带有效 `X-AgyMate-Token` / `Bearer` 的跨域 GET 拒绝回写 `Access-Control-Allow-Origin` 并返回 `401`；同步打通受信任 CDP HUD 的 `hubToken` 透传。
+- **消除 `APIBackend` 明文 `GEMINI_API_KEY` 落盘风险**：Gemini REST API 改用官方 `x-goog-api-key` 请求头传递密钥，移除 URL `?key=` 参数，并对网络异常错误统一脱敏。
+- **修复 Updater 链式相对符号链接 Zip-Slip 绕过**：`ValidateZipSafe` 阻断后续条目穿透已声明符号链接目录，`ExtractZipSafe` 基于 `EvalSymlinks` 实时复检，`extractArchive` 默认统一走 `ExtractZipSafe`。
+- **修复隔离环境破坏宿主机边界**：`setup.Uninstall` 在隔离或自定义 `HomeDir` 下不再删除宿主机 `/Applications/AgyMate.app`；Linux `systemd` 四处服务入口补齐 `isHostHomeIsolated` 守卫，`SystemdUnitPath` 在自定义 `HomeDir` 下不再被宿主机 `XDG_CONFIG_HOME` 污染。
+
+### 修复
+- **修复 `agymate dock mcp` 的 `batch` 工具假报错**：修正 `case "batch":` 成功分支误返回 `unknown=true` 导致客户端恒收 `-32601 Unknown tool` 的严重 Bug。
+- **修复 Windows Guardian Daemon 与子进程树清理**：`RunGuardianDaemon` 检测 `builtin:windows-uia` 时直通 `builtinHelperRunner` 执行 `guardian-loop`（告别无限退避崩溃）；`LaunchAgent` 增补 `darwin` 守卫与 `launchctl` 10s 超时；Windows `shell_mcp` 改用 `taskkill /T /F /PID` 杀整棵进程树，`backend_cli` 统一复用进程组回收与 10MB 有界输出缓冲。
+- **修复并发租约覆盖与 Git 锁竞争**：`selectSidebarGCCandidates` 改为纯只读，消除未持 `dispatch.lock` 写盘导致的 Lost Update；`runBatch` 为并发 `createSwarmWorktree` 加互斥锁并新增 `CleanBatchWorktrees`。
+- **修正插件技能文档并补齐全量门禁**：清除 `gemini-app` / `gswarm` / `references` 中 6 处不存在的 CLI 参数/子命令，在 `agymate/SKILL.md` 补列 `get_geminidock_fleet`，并将 `TestSkillDocCLICommandsMatchCobra` 扩展覆盖全部 skill 与 `grun`/`gswarm` shim 展开校验。
+
+### 构建与发布
+- **根治 `release.yml` macOS runner 排队超时**：收敛 macOS 验证与 `arm64 + amd64` 桌面包构建至单台 `macos-latest` runner 顺序执行并一次性上传，移除未使用的 Bun 安装，新增 `workflow_dispatch` 手动补传入口与 Git Tag 版本对齐校验；`Makefile` 的 `cross-check` 补齐 `windows/arm64` 6 平台全覆盖。
+
+## [0.15.1] - 2026-12-28
+
+### 修复
+- **彻底修复前端模块化后的跨 IIFE 作用域缺陷**：统一通过 `window.__agymate`（`NS`）共享 `syncDockNavBadge` 与 `telReqSeq`，并修复全量静态扫描发现的 `workbench.js` 漏解构 `shellQuote` 与 `app.js` 误调 `openColabLoginPicker`（实为 `openColabBindPop`），新增跨模块加载顺序与作用域回归测试 `TestFrontendCrossIIFEScopeAndLoadOrder`。
+- **修复 Tone UI `TONE-MOT-004` 无障碍降级动效违规**：在 `prefers-reduced-motion: reduce` 模式下彻底禁用 `.nav-more-chev`、`.status.lift` 及相关交互控件的空间 `transform`/旋转过渡，仅保留瞬切或纯透明度淡入。
+
+### 优化
+- **`GET /api/overview` 响应负载大幅瘦身（~175 KB → ~25 KB）**：在 `BuildOverview()` 中对概览内嵌的 `dock` 与 `geminiDockFleet` 快照剥离大体积 `recentTasks`、`pool.slots` 与运行中任务 `prompt` 正文，完整明细继续由 `/api/dock` 与 `/api/geminidock/fleet` 按需提供。
+- **合并重复 Dock 体检项并清理历史文案**：将 macOS 上重复的 `gemini_dock` 与 `geminidock-fusion` 检查项统一融合为一条 `AgyMate Dock 子代理与 Guardian`，并清除残留的 `legacy 状态目录` 字样。
+- **优化 Dock 槽位池保留窗口与陈旧槽位自动回收**：将默认槽位保留期由 2 小时收敛至 15 分钟（仍支持 `GEMINI_APP_RUN_RESERVE_SEC` 覆盖），新增单挂载目录 `MaxReservedPerMount = 8` 上限并在 `PruneIdlePoolEntries` 中自动释放超限陈旧 `reserved` 槽位。
+
+## [0.15.0] - 2026-12-28
+
+### 新增
+- **一条命令开箱向导 `agymate init`**：自动识别操作系统与全机可用执行后端，支持 `--dry-run` / `--json`，一步引导完成 `setup`、`install-shim`、`install-shell-mcp` 与权限校验。
+- **Swarm Ready-Queue 动态就绪队列**：拆掉 `RunSwarm` 的 Wave 同步栅栏，前置节点完成即刻拉起后继节点，彻底消灭长尾木桶效应与无关分支连带阻塞。
+- **早期失联快检自愈**：派发后超过 60s（`AGYMATE_DOCK_EARLY_LOST_SEC` 可配）无产出且连续失联立即触发自愈重派，不再干等 10 分钟。
+- **仓库代码地图 `CODEBASE_MAP.md`**：精炼标注全仓模块边界与入口，加速人类与 AI Agent 首回合一步定位。
+
+### 优化与重构
+- **三大巨无霸单文件模块化拆分**：
+  - `internal/dock/ax_helper.swift`（10,176 行）→ 拆分为 `internal/dock/axhelper/*.swift` 8 个独立 Swift 模块，`helper_darwin.go` 改为多文件内嵌编译；
+  - `frontend/app.js`（8,381 行）→ 瘦身 31% 并抽离 `frontend/js/{utils,charts,recap,modals,workbench}.js` 5 个子模块；
+  - `internal/dock/runner.go`（2,609 行）→ 拆分为 `runner.go`、`runner_ops.go`、`runner_precheck.go`、`runner_helpers.go`。
+- **奥卡姆剃刀界面与命令分层**：Web 左侧栏由 9 个平级大 Tab 收敛为 4 个核心主视图（总览/账单/会话/子代理）+ 按需折叠扩展组（Tone UI 审计 0 MUST / 0 SHOULD）；`agymate dock --help` 分层隐藏 18 个底层调试子命令（100% 保持兼容，可用 `agymate dock debug` 查看）。
+- **发版流水线解耦（`.github/workflows/release.yml`）**：拆分 `verify-linux` 与 `verify-macos`，6 平台纯 Go CLI Release 仅依赖 `verify-linux` 快速出货，不再被 macOS 托管 runner 排队阻塞。
+- **彻底清理历史包袱（净删 2,086 行）**：完全移除 `magpie-plugin/` 整套残留、旧 Python GeminiDock 迁移/兼容层、6 个空壳 CLI 兼容参数、`nightshift.go` 私人配方及字节重复的 `README_ZH.md`，并补全 `.gitignore`。
+
+### 修复
+- **修复 `autoCommitSwarmWorktree` 在 `.gitignore` 忽略 `.gemini-task` 时的吞错丢代码 P0 Bug**：改为 `git add -A` + `git reset -q HEAD -- .gemini-task .gemini-swarm`，并在 `MergeSwarmRun` 中严格传播快照与提交错误，绝不误删未合入 Worktree。
+
+## [0.14.0] - 2026-12-28
+
+### 新增
+- **Windows 原生 UI Automation (UIA) 无障碍驱动**：内置纯 Go Windows UIA 驱动（零外部编译依赖、免 TCC 授权、单二进制进程内直调），支持 `agymate dock check`、`dump --json`（一键导出控件树）、`dispatch`/`followup`/`stop-conv`/`approve-all`/`guardian-loop`，并支持 `~/.config/agymate/win_uia_selectors.json` 免编译热覆盖选择器。
+- **Windows 跨进程公平锁、`.cmd` Shim 与本地 MCP 探测**：`lock_windows.go` 升级为基于 `LockFileEx`/`UnlockFileEx` 的跨进程两级优先公平锁与真实 `PIDAlive`；Windows 下 `install-shim` / `install-shell-mcp` 自动生成 `grun.cmd` / `geminidock.cmd` / `gswarm.cmd` / `gemini-shell-mcp.cmd`，自动探测 `%LOCALAPPDATA%\Google\Gemini` 本地 MCP 配置。
+- **全平台无头执行后端（`--backend`）**：新增统一 `WorkerBackend` 抽象，支持 `--backend auto|gemini-app|windows-uia|gemini-cli|claude|codex|api`（纯 Go `api` 后端直接复用内置 `shell-mcp` 五大工具闭环，兼容 Gemini REST API 与 OpenAI / Colab GGUF 端点），Linux 与 Windows 无头环境开箱直跑 `gswarm` DAG + Worktree + 原子合码。
+- **`shell-mcp` 终端噪音折叠器**：`host_exec` 输出自动剥离 ANSI 控制码、折叠 `\r` 进度条与连续重复日志（完整原文照常落盘 `read_log`、关键报错行完整保护），大幅压缩无效工具 Token。
+- **Windows 与全平台中文指南**：新增 `docs/windows-guide.md`，同步更新 `README.md`、`README_ZH.md` 与 `docs/README.md` 三端支持矩阵。
+
+### 修复
+- **根治跨 Worktree 同秒并发 `task_id` 碰撞**：为 `createTaskDir` 引入进程内原子序号 + 随机十六进制后缀，消除 `gswarm` 多路同秒并发派发时 `tasks/<id>.json` 互相覆盖导致的误判已完成问题（补齐 16 协程并发唯一性单测）。
+
 ## [0.13.0] - 2026-12-28
 
 ### 新增

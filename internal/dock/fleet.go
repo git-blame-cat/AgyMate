@@ -17,19 +17,17 @@ import (
 )
 
 const (
-	defaultGeminiDockCLIStateDir = "/tmp/gemini-app-run-state"
-	defaultFleetRecentLimit      = 15
-	maxFleetRecentLimit          = 50
-	defaultFleetBatchLimit       = 10
-	defaultFleetCacheTTL         = 2 * time.Second
-	defaultGuardianRecentLimit   = 20
+	defaultFleetRecentLimit    = 15
+	maxFleetRecentLimit        = 50
+	defaultFleetBatchLimit     = 10
+	defaultFleetCacheTTL       = 2 * time.Second
+	defaultGuardianRecentLimit = 20
 )
 
 var geminiDockToolchainCommands = []string{
 	"geminidock",
 	"geminidock-swarm",
 	"geminidock-guardian",
-	"geminidock-nightshift",
 }
 
 // FleetWindowStats holds aggregated GeminiDock task metrics for a time window (24h or 7d).
@@ -63,7 +61,7 @@ type FleetTask struct {
 	PID           int     `json:"pid,omitempty"`
 	Timestamp     int64   `json:"timestamp,omitempty"`
 	ISOTimestamp  string  `json:"isoTimestamp,omitempty"`
-	Source        string  `json:"source,omitempty"` // native | legacy
+	Source        string  `json:"source,omitempty"` // native
 }
 
 // FleetBatch summarizes a GeminiDock batch dispatch.
@@ -75,7 +73,7 @@ type FleetBatch struct {
 	Active    int    `json:"active"`
 	Failed    int    `json:"failed"`
 	Status    string `json:"status"`
-	Source    string `json:"source,omitempty"` // native | legacy
+	Source    string `json:"source,omitempty"` // native
 }
 
 // FleetSwarm summarizes an active or recent GeminiDock DAG swarm state if present.
@@ -138,7 +136,6 @@ type FleetSnapshot struct {
 	Available           bool                   `json:"available"`
 	StateDir            string                 `json:"stateDir"`
 	NativeStateDir      string                 `json:"nativeStateDir,omitempty"`
-	LegacyStateDir      string                 `json:"legacyStateDir,omitempty"`
 	GeneratedAt         int64                  `json:"generatedAt"`
 	ActiveCount         int                    `json:"activeCount"`
 	ActiveTasks         []FleetTask            `json:"activeTasks"`
@@ -189,10 +186,8 @@ func NewFleetCollector(stateDirOverride string) *FleetCollector {
 	}
 }
 
-// ResolveFleetStateDir locates GeminiDock CLI's state directory without creating it.
-// Priority: explicit override -> GEMINI_APP_RUN_STATE_DIR -> GEMINI_APP_STATE_DIR
-// -> /tmp/gemini-app-run-state (if present) -> ~/.local/state/geminidock (if present)
-// -> /tmp/gemini-app-run-state.
+// ResolveFleetStateDir locates the native Dock state directory without creating it.
+// Priority: explicit override -> GEMINI_APP_RUN_STATE_DIR -> GEMINI_APP_STATE_DIR -> DefaultStateDir("").
 func ResolveFleetStateDir(override string) string {
 	if s := strings.TrimSpace(override); s != "" {
 		return config.ExpandPath(s)
@@ -203,16 +198,7 @@ func ResolveFleetStateDir(override string) string {
 	if env := strings.TrimSpace(os.Getenv("GEMINI_APP_STATE_DIR")); env != "" {
 		return config.ExpandPath(env)
 	}
-	if fi, err := os.Stat(defaultGeminiDockCLIStateDir); err == nil && fi.IsDir() {
-		return defaultGeminiDockCLIStateDir
-	}
-	if home := hostHome(); home != "" {
-		alt := filepath.Join(home, ".local", "state", "geminidock")
-		if fi, err := os.Stat(alt); err == nil && fi.IsDir() {
-			return alt
-		}
-	}
-	return defaultGeminiDockCLIStateDir
+	return DefaultStateDir("")
 }
 
 // Collect returns a read-only FleetSnapshot, using a short TTL cache unless force is true.
@@ -354,6 +340,7 @@ func emptyFleetSnapshot(stateDir string, now time.Time) FleetSnapshot {
 		OK:                true,
 		Available:         false,
 		StateDir:          stateDir,
+		NativeStateDir:    stateDir,
 		GeneratedAt:       now.Unix(),
 		ActiveCount:       0,
 		ActiveTasks:       []FleetTask{},
@@ -536,6 +523,7 @@ func (c *FleetCollector) readTaskFiles(tasksDir string, now time.Time) ([]FleetT
 			PID:           doc.PID,
 			Timestamp:     ts,
 			ISOTimestamp:  isoTS,
+			Source:        "native",
 		}
 
 		item := parsedItem{task: ft, isActive: isActive, mtime: mtime}
@@ -660,6 +648,7 @@ func readMetricsJSONL(path string) ([]FleetTask, int) {
 			ExitCode:      rec.ExitCode,
 			Timestamp:     ts,
 			ISOTimestamp:  isoTS,
+			Source:        "native",
 		})
 	}
 	return out, malformed
@@ -823,6 +812,7 @@ func readBatchFiles(batchesDir string, taskStatuses, metricStatuses map[string]s
 				Active:    active,
 				Failed:    failed,
 				Status:    bStatus,
+				Source:    "native",
 			},
 			ts: ts,
 		})

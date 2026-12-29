@@ -1,196 +1,253 @@
-# AgyMate 系统架构与核心原理
+# AgyMate 深度架构白皮书
 
-> 本文面向希望深入了解 AgyMate 底层实现、模块边界、数据流向、15 路并发调度机制以及纵深安全模型的开发者与高级用户。
-> 返回：[文档中心](README.md) · [项目首页](../README.md)
+> 本文面向开发者、架构审查者与高级用户，系统阐述 AgyMate 瘦身后的 **核心 20 个高内聚 Go 包** 分层架构、默认拒绝读鉴权与 SSE 上限链路、统一 MCP 传输层（`internal/mcpproto`）、Ready-Queue Swarm 跨平台编排引擎以及纵深安全设计原则。
+> 返回：[文档中心](README.md) · [项目首页](../README.md) · [开发者指南](development.md) · [代码地图](../CODEBASE_MAP.md)
 
 ---
 
-## 1. 设计哲学与工程约束
+## 1. 设计哲学与核心约束
 
-AgyMate 的架构围绕四条硬约束展开：
+AgyMate 的架构由四条不可妥协的工程红线塑形：
 
 1. **单二进制 Pure Go 内核（`CGO_ENABLED=0`）**
-   主程序 `cmd/agymate` 在 macOS / Linux / Windows 全平台保持纯 Go 零 CGO 编译，将 Web 控制台（`frontend/`）、MCP App 单文件包（`internal/mcpapp/dist/app.html`）、Antigravity/Magpie 插件资源（`embeds.go`）及 Swift 辅助源码（`internal/dock/ax_helper.swift`）全部内嵌进同一可执行文件，消除运行时外部目录或 Python 解释器依赖。
-2. **数据面绝对只读，控制面严格显式**
-   所有遥测与账单采集均严格只读（Antigravity SQLite 以 `mode=ro&_pragma=query_only(1)` 打开，Gemini CLI 会话日志只读扫描）；官方客户端 `main` 与 `ide` 禁止被 `stop` / `heal` / `delete` 变更；只对用户主动创建的隔离沙盒或显式下发的任务执行写操作。
-3. **100% 本地回环与零远端遥测**
-   Hub 严格拒绝非回环地址监听，强制执行回环 IP、`Host` 白名单、`Origin` 过滤和 `X-AgyMate-Token`（`0600`）校验，不向任何第三方服务器回传使用数据。
-4. **按需分层扩展（可选原生能力不拖累核心）**
-   macOS 桌面伴侣 `AgyMate.app`（`cmd/agymate-desktop`，Wails v3 + CGO）与 macOS Gemini.app AX 辅助程序（首次调用时由本机 `swiftc` 编译 `ax_helper.swift`）作为独立能力层挂载，绝不影响核心 CLI/Hub 的跨平台编译与运行。
+   主程序 `cmd/agymate` 在 6 个目标平台（`darwin/{arm64,amd64}`、`linux/{amd64,arm64}`、`windows/{amd64,arm64}`）均保持纯 Go 零 CGO 编译，整仓收敛为 **核心 20 个高内聚 Go 包**（2 个入口包 + 18 个 `internal/` 包），通过 `//go:embed` 内嵌 Web 控制台（`frontend/`）、MCP App 单文件包（`internal/mcpapp/dist/app.html`）、Antigravity 插件与 Skill（`antigravity-plugin/`）及 macOS 8 模块 Swift AX 源码（`internal/dock/axhelper/*.swift`），实现单文件自包含交付。
+2. **数据面绝对只读，控制面显式隔离**
+   Antigravity SQLite 恒定以 `mode=ro&_pragma=query_only(1)` 打开，Gemini CLI 日志严格只读扫描，写盘缓存清理隔离在独立模块 `internal/telemetry/cache_gc.go`；官方 `main` 与 `ide` 实例永久受只读保护。
+3. **默认拒绝的本地回环零信任边界**
+   Hub 拒绝非回环监听，所有 `/api/*` 默认要求 `X-AgyMate-Token` 或 `Bearer` 鉴权（仅显式豁免 `/api/health` 与 `/api/events` 2 个无敏感状态端点），未鉴权跨域请求不回写 CORS 头，并强制实施 **SSE 并发订阅上限** 与 **统一请求参数/载荷校验**；CLI、MCP App 与桌面伴侣统一走 `internal/hubclient/` 完成令牌注入与 `401` 自动重载。
+4. **高内聚、低耦合的公共协议与平台隔离**
+   三套 MCP Server 共用一套 `internal/mcpproto/` 传输与取消引擎；跨平台调度公平锁核心沉淀在 `internal/dock/lock_fair.go`，平台原语被压缩到极薄的 `*_darwin.go` / `*_windows.go` / `*_unix.go` / `*_other.go` 文件中。
 
 ---
 
-## 2. 系统总体架构与模块拓扑
+## 2. 整仓分层架构与包依赖图
 
 ```mermaid
-flowchart TB
-    subgraph Surfaces["四端交互面（全部连接本地 Loopback Hub）"]
-        Web["独立 Web 控制台<br/>127.0.0.1:3778 · Tone UI"]
-        Desktop["macOS 桌面伴侣<br/>AgyMate.app · Wails v3 托盘"]
-        MCPApp["Antigravity 原生插件<br/>agymate_hub · SEP-1865 MCP App"]
-        HUD["窗口悬浮窗 HUD<br/>Shadow-DOM · CDP 增量同步"]
+flowchart TD
+    subgraph L1["交互与入口层（Surfaces & Entrypoints）"]
+        CLI["cmd/agymate/*_cmd.go<br/>Pure Go 全平台主 CLI"]
+        Desktop["cmd/agymate-desktop + internal/gui<br/>macOS Wails v3 托盘伴侣"]
+        WebUI["frontend/（Tone UI v1.3）<br/>4 核心主视图 + 2 运维工具 + 设置 · 7 零打包模块"]
+        MCPUI["mcpapp-ui → internal/mcpapp/dist/app.html<br/>Antigravity 原生 SEP-1865 MCP App"]
+        HUD["internal/cdp/hud.js<br/>Shadow-DOM 悬浮窗（CDP 注入 · 20 条 LRU 缓存）"]
     end
 
-    subgraph Hub["本地 Loopback Hub（internal/hub · 127.0.0.1:3778）"]
-        Guard["securityGuard<br/>回环IP · Host/Origin · X-AgyMate-Token"]
-        API["REST API + SSE (/api/events)"]
-        Poll["后台轮询与状态收敛<br/>overview · recommend · hooks"]
+    subgraph L2["本地控制面与协议层（Hub & Protocol）"]
+        Hub["internal/hub<br/>server · security · SSE上限 · 统一校验 · handlers_*"]
+        MCPAppSrv["internal/mcpapp/server.go<br/>agymate_hub MCP Server（复用 hubclient）"]
+        MCPProto["internal/mcpproto<br/>JSON-RPC 2.0 4MB NDJSON · 写锁 · 并发取消"]
+        HubClient["internal/hubclient<br/>Loopback 客户端 · Token 注入 · 401 重载重试"]
     end
 
-    subgraph Core["核心领域引擎（internal/*）"]
-        Inst["instances + rpc<br/>多实例发现 · Connect-RPC · 沙盒与版本收敛"]
-        Tele["telemetry<br/>只读 SQLite WAL · Protobuf · FTS5 · 账单与法医"]
-        Dock["dock + swarm + nightshift<br/>15路并发池 · 两级公平锁 · shell-mcp · AXObserver"]
-        Colab["colab<br/>PKCE OAuth2 · CCU · 看门狗 · GGUF/SSH"]
-        Perks["perks<br/>Ultra 7池总账 · gcloud 95%护栏 · API Key验活"]
-        Ops["doctor · notify · updater · service · setup"]
+    subgraph L3["核心领域引擎层（Domain Engines）"]
+        Inst["internal/instances + internal/rpc<br/>paragravity · account · symlinks · discovery · version_sync"]
+        Tele["internal/telemetry<br/>store（只读）· search（FTS5）· cache_gc · detail · export"]
+        Dock["internal/dock<br/>swarm（Ready-Queue）· runner* · pool · lock_fair · backend*"]
+        Ops["internal/doctor · setup · service · hooks · notify · updater"]
     end
 
-    subgraph Local["本机环境与受管资源"]
-        AgySQLite[("Antigravity SQLite WAL<br/>严格只读 mode=ro")]
-        AgyRPC["Antigravity Language Server<br/>本地 Connect-RPC"]
-        AgyCDP["Antigravity CDP<br/>DevToolsActivePort"]
-        GeminiCLI[("Gemini CLI JSON 日志<br/>~/.gemini/tmp")]
-        GeminiApp["/Applications/Gemini.app<br/>Swift AX Helper + shell-mcp"]
-        State[("AgyMate 本地持久化 (0700/0600)<br/>~/.config/agymate & ~/.local/share/agymate")]
+    subgraph L4["基础配置与平台原语层（Foundation & Platform）"]
+        Cfg["internal/config + internal/version<br/>config · state（14天/Runway）· listen · binary"]
+        Drivers["平台驱动隔离<br/>axhelper/*.swift · uia_windows.go（批检+守护）· lock_unix/windows.go"]
     end
 
-    Web & Desktop & MCPApp --> Guard
-    Guard --> API --> Poll
-    Poll --> Inst & Tele & Dock & Colab & Perks & Ops
-    API --> HUD
-    Inst --> AgyRPC
-    Inst --> AgyCDP
-    HUD -.-> AgyCDP
-    Tele --> AgySQLite
-    Tele --> GeminiCLI
-    Dock --> GeminiApp
-    Poll --> State
-    Dock --> State
+    CLI --> HubClient
+    CLI --> Hub
+    CLI --> Dock
+    CLI --> Ops
+    Desktop --> HubClient
+    WebUI --> Hub
+    HUD --> Hub
+    MCPUI --> MCPAppSrv
+    MCPAppSrv --> MCPProto
+    MCPAppSrv --> HubClient
+    HubClient --> Hub
+
+    Hub --> Inst & Tele & Dock & Ops
+    Dock --> MCPProto
+    Dock --> Drivers
+    Inst & Tele & Dock & Ops --> Cfg
 ```
 
-### 仓库目录职责映射
+### 核心模块拆分与边界说明
 
-| 路径 | 核心职责 | 备注 |
-| :--- | :--- | :--- |
-| `cmd/agymate/` | Pure Go 主 CLI、Hub 入口、子命令装配与 shim 生成 | 全平台 `CGO_ENABLED=0` |
-| `cmd/agymate-desktop/` + `internal/gui/` | macOS 原生菜单栏托盘与窗口应用（Wails v3） | 可选构建（`darwin` + CGO） |
-| `internal/hub/` | 本地 HTTP 服务、`securityGuard`、SSE 广播、配额推荐与 REST 路由 | 默认 `127.0.0.1:3778` |
-| `internal/instances/` + `internal/rpc/` | 跨平台进程发现、隔离沙盒生命周期、Shell RC Bridge、更新收敛与 Connect-RPC 客户端 | 严格保护 `main` / `ide` |
-| `internal/telemetry/` | 只读 SQLite WAL / 零分配 Protobuf 解析、按项目子代理归并、上下文法医、FTS5 检索、Markdown/ZIP 导出与 `pricing.json` 热加载 | 含 Gemini CLI 日志只读聚合 |
-| `internal/cdp/` | `DevToolsActivePort` 120ms 快速探测、指纹增量 HUD 同步与可选内置汉化脚本 | 过滤无关内嵌浏览器页面 |
-| `internal/dock/` | 纯 Go Gemini.app 后台子代理引擎、15 路并发池、两级公平锁、内嵌 `ax_helper.swift`、原生 19 工具 MCP Server、纯 Go `shell-mcp`、DAG Swarm、Guardian 与侧栏 GC | 零 Python 依赖 |
-| `internal/colab/` | 多账号 Colab PKCE OAuth2、CCU 监控、选卡抽卡 VM、看门狗、`proxy_guard` 隧道与 GGUF 部署 | 内嵌 worker Python 脚本仅在远端 Colab VM 执行 |
-| `internal/perks/` | Ultra 7 池 ROI 总账、`gcloud` 结算/预算只读体检、`GEMINI_API_KEY` 验活与本地代理扫描 | 密钥 `0600` 落盘 |
-| `internal/mcpapp/` + `mcpapp-ui/` | Antigravity 原生 `agymate_hub` stdio MCP Server 与单文件 SEP-1865 UI 包 | 10 个核心工具 |
-| `internal/hooks/` + `internal/notify/` | 无损合并 `~/.gemini/config/hooks.json`（仅 `"agymate"` 键）与 Telegram / 通用 Webhook 推送 | 拨号期 SSRF 防护 |
-| `internal/doctor/` + `internal/setup/` + `internal/service/` + `internal/updater/` | 跨平台健康体检与安全自愈、自包含部署/卸载、LaunchAgent/systemd 管理与客户端更新诊断 | 支持 `--dry-run` 与 `--redact` |
-| `antigravity-plugin/` | Antigravity 原生插件清单、MCP 配置与 3 套内置 Skill（`agymate` / `gemini-app` / `gswarm`） | 编译期经 `embeds.go` 内嵌 |
+- **前端 7 个高内聚零打包模块（`frontend/js/`）**：承载 **4 个核心主视图（总览 / 账单 / 会话 / 子代理）+ 2 个运维工具（体检 / 缓存）+ 设置**——`utils.js`（工具与不透明源安全存储）、`modals.js`（模态窗与 `⌘K`）、`charts.js`（配额环与趋势图）、`workbench.js`（会话详情与上下文法医）、`recap.js`（双语 SVG/PNG 复盘分享卡）、`dock-panel.js`（子代理中枢与 Guardian）、`settings-views.js`（体检、缓存与设置）。全部模块通过 `window.__agymate` (`NS`) 显式交换符号，由精简骨架 `frontend/app.js` 协调生命周期。
+- **配置与状态分离（`internal/config/`）**：`config.go` 仅承载静态配置读写与校验；`state.go` 独立维护 `PersistentState` 运行时状态机、14 天配额历史压缩与自适应燃尽预测（`EstimateRunway`）；`listen.go` 强制回环绑定；`binary.go` 统一二进制路径解析。
+- **遥测读写彻底分离（`internal/telemetry/`）**：`store.go` 仅做只读快照与工作区聚合；`search.go` 专责 FTS5/LIKE 跨实例检索；`cache_gc.go` 隔离所有缓存清理写盘动作，从文件边界杜绝只读路径误写。
+- **实例隔离与账号解耦（`internal/instances/`）**：`paragravity.go` 管理沙盒生命周期；`account.go` 专注 `state.vscdb` 与 OAuth 令牌解析（兼容 v2.41+ 统一令牌）；`symlinks.go` 封装符号链接策略（`full`/`minimal`/`none`）与宿主机 Keychain 防泄露迁移。
+- **通知通道可靠性（`internal/notify/`）**：复用的共享 `http.Transport` 连接池修复了高频通知场景下的连接泄漏问题，并在拨号期 SSRF 防护之上提供瞬态网络/5xx 指数退避重试。
 
 ---
 
-## 3. 核心数据流解析
+## 3. Hub 默认读鉴权 + SSE 上限 + CDP HUD 缓存安全链路
 
-### 3.1 实时配额、串号防护与四端推送
+为消除本地回环 API 被恶意网页通过跨源请求探测或通过海量长连接耗尽资源的风险，Hub 在 `internal/hub/security.go` 与 `server.go` 中实施**默认拒绝读鉴权（Default-Deny Read Auth）**、**统一输入校验**与 **SSE 订阅上限**：
 
 ```mermaid
 sequenceDiagram
-    participant Poll as Hub 轮询循环
-    participant Inst as instances / rpc
-    participant Guard as 身份一致性校验
-    participant State as state.json (0600)
-    participant SSE as SSE /api/events + Notify
+    participant Caller as 调用方（Web / CLI / MCPApp / CDP HUD / 外部网页）
+    participant Guard as securityGuard (internal/hub/security.go)
+    participant Handler as REST / SSE Handler（含 SSE 上限与统一校验）
+    participant Disk as ~/.config/agymate/hub.token (0600)
 
-    Poll->>Inst: 发现运行中/离线实例并探测本地 Connect-RPC
-    Inst-->>Poll: 返回各实例 5h/周度配额、重置时间、活跃会话与登录邮箱
-    Poll->>Guard: 比对沙盒自有 OAuth 令牌与实时 RPC 邮箱
-    alt 发生账号串号 (accountMismatch)
-        Guard-->>Poll: 拒绝归因与落盘，保留沙盒身份并标记警告徽章
-    else 身份一致
-        Guard-->>State: 语义脏检查后记录 14 天配额快照与燃尽斜率
-        Guard-->>SSE: 广播 SSE 更新（Web / 菜单栏 / MCP App）
-        Guard-->>SSE: 触发低配额预警或重置满血复活通知（按窗口去重）
+    Note over Caller,Disk: 1. 令牌获取路径
+    alt 同源 Web 控制台
+        Caller->>Guard: GET /
+        Guard-->>Caller: 返回 index.html（注入 <meta name="agymate-token">）
+    else CLI / MCPApp / 桌面伴侣（统一复用 internal/hubclient）
+        Caller->>Disk: 读取 0600 hub.token 并自动注入 X-AgyMate-Token
+    else Antigravity CDP 悬浮窗 HUD（含 20 条 LRU 缓存）
+        Note right of Caller: Hub 通过受信任本机 CDP 通道注入 hud.js 时透传 hubToken
+    end
+
+    Note over Caller,Handler: 2. 请求校验链
+    Caller->>Guard: HTTP 请求（含 RemoteAddr / Host / Origin / Token）
+    Guard->>Guard: 校验 isLoopbackRemote & isAllowedHost（127.0.0.1 / localhost / [::1]）
+    alt 非回环来源或非法 Host
+        Guard-->>Caller: 403 Forbidden
+    end
+    alt 携带非白名单 Origin
+        Guard-->>Caller: 403 Forbidden
+    end
+    alt 命中 /api/* 且不在 2 条豁免白名单内
+        Note right of Guard: 仅豁免 /api/health 与 /api/events
+        Guard->>Guard: 常量时间比对 X-AgyMate-Token 或 Authorization: Bearer
+        alt Token 缺失或无效
+            Guard-->>Caller: 不回写 CORS 头，直接返回 401 Unauthorized
+        else Token 有效
+            Guard->>Handler: 放行请求（统一参数/体积校验；SSE 校验活跃订阅上限）
+            Handler-->>Caller: 200 OK JSON / SSE 响应
+        end
+    end
+    Note over Caller,Disk: 3. 令牌轮换自愈（hubclient）
+    opt hubclient 收到 401
+        Caller->>Disk: 重新读取最新 hub.token 并自动重试一次
     end
 ```
 
-- **自适应燃尽预测（`EstimateRunway`）**：结合近期冲刺消耗速率与当前周期平均斜率，同时输出 `hoursUntilEmpty`、`minutesUntilEmpty`、`exhaustAtUnix`、`safeBurnPctPerHour` 与 `paceRatio`，驱动菜单栏紧急倒计时与 `agymate quota --best` / `agymate handoff` 智能切换推荐（含已跨过重置窗口的离线满血待命候选 `standbyCandidates`）。
-- **防串号隔离（Antigravity v2.36+）**：隔离沙盒不再软链宿主机 `~/Library/Keychains`，启动时附带 `--use-mock-keychain`，且以沙盒自身 OAuth 令牌（兼容 v2.41+ 统一令牌）作为权威身份，杜绝主账号配额污染子沙盒历史缓存。
+### 关键安全与稳定性细节
 
-### 3.2 只读 SQLite 账单、上下文法医与跨实例会话库
-
-1. **零写入锁冲突采集**：对每个发现的 Antigravity 实例打开只读 SQLite URI（`mode=ro&_pragma=query_only(1)`），配合 mtime/size 缓存与冷扫描零分配 Protobuf 线协议解析器，同时增量聚合 `~/.gemini/tmp/**/chats/session-*.json` 的 Gemini CLI 用量。
-2. **按项目归并子代理成本**：沿 `parent_conversation_id` 将子代理（Subagent）消耗自动回卷至父级工作区（Workspace），汇总等效 API 成本、缓存命中率、估算缓存失效浪费、压缩次数与效率评分。
-3. **上下文法医判定**：逐轮追踪输入/缓存读取/输出 Token 曲线，自动标记：
-   - **膨胀拐点（Context Spike）**：单轮上下文异常跃升；
-   - **缓存断崖（Prompt-Cache Bust）**：区分 `model_switch`（模型切换）、`idle_ttl`（缓存超时）、`compaction`（上下文压缩）与 `prefix_change`（前缀变动）四类根因并估算浪费金额；
-   - **工具上下文排行**：定位最占窗口的调用工具，并在 Web 端与 CDP HUD 中实时提示 `/compact` 止损时机。
-4. **跨实例会话库与脱敏导出**：基于 FTS5 索引支持跨实例分页检索（含已被主库修剪但仍保留在 FTS 中的历史对话），单条导出支持 `digest` / `full` / `handoff` 三种模板，Web 端支持多选批量打包为脱敏 Markdown ZIP（`POST /api/sessions/export`）。
-
-### 3.3 CDP 悬浮窗增量同步与隔离沙盒更新收敛
-
-- **快路径指纹同步**：`internal/cdp/watcher.go` 对 `DevToolsActivePort` 做 120ms 回环 TCP 活性探测，严格按实例端口过滤嵌入式网页（不误注入无关页面）；每 3 秒常规刷新仅下发约 2KB 的轻量状态差分脚本，仅在首次挂载、页面重载或版本变化时注入完整 `hud.js`。
-- **Squirrel 自动更新收敛**：当官方 `/Applications/Antigravity.app` 自动升级时，Hub 探测到版本跃迁后会自动为已停止的隔离沙盒清理过期 Chromium/Electron 缓存、修复开发环境软链与 Shell RC Bridge、更新版本戳，并通过 `agymate profile sync` 或仪表盘横幅一键恢复更新前打开的窗口。
+- **反向白名单设计（`requiresReadAuth`）**：所有以 `/api/` 开头的路径默认强制鉴权，新增 API 路由无需人工补登白名单即可天然受保护；仅 `/api/health`（存活探针）与 `/api/events`（只推送轻量刷新信号，不含敏感数据）被显式豁免。
+- **SSE 并发上限与统一校验**：`/api/events` 对活跃 SSE 订阅者数量实施硬上限护栏，超限时快速拒绝防止文件描述符与 goroutine 耗尽；全部写接口通过统一请求解码与参数校验器限制体积并过滤非法 ID。
+- **未鉴权跨域零信息泄露**：对于需要读鉴权的 `GET`/`HEAD` 请求，若未提供有效 Token，中间件在返回 `401` 前显式关闭 `allowCORS`，绝不回写 `Access-Control-Allow-Origin`，防止浏览器脚本读取错误体或探测端点存在性。
+- **受信任 CDP HUD 透传与 20 条 LRU 缓存**：`internal/cdp/watcher.go` 仅向当前实例绑定的本机 `DevToolsActivePort` 注入 `hud.js` 并透传 `hubToken`；`hud.js` 内部维护 **20 条会话详情 LRU 缓存**，高频切换或悬停查看会话时零重复请求且内存有界。
+- **MCPApp 复用 `hubclient` 与令牌轮换自愈**：`internal/mcpapp/server.go` 不再自建裸 HTTP 客户端，而是统一复用 `internal/hubclient/`；若 Hub 重启轮换令牌导致返回 `401`，客户端自动重载磁盘令牌并重试一次，长驻 MCP Server 与桌面伴侣无需重启即可自愈。
 
 ---
 
-## 4. Gemini.app 15 路并发桥接原理深度解析
+## 4. `internal/mcpproto` 统一三套 MCP 传输层
 
-AgyMate 的原生 Dock 引擎（`internal/dock/`）将 macOS `/Applications/Gemini.app` 转化为高吞吐后台子代理算力池，核心由五层协同机制支撑：
+AgyMate 内置三套面向不同场景的 stdio MCP Server，全部收敛到 `internal/mcpproto/`：
 
 ```mermaid
-flowchart LR
-    Host["宿主 Agent<br/>CLI / gswarm / MCP (19工具)"] --> Gate["全局 15 路并发闸门<br/>WaitForGlobalRunningSlot (无锁轮询)"]
-    Gate --> Lock["两级优先级公平锁<br/>AcquireFairLock (High/Low + FCFS 票据)"]
-    Lock --> AX["内嵌 Swift AX Helper<br/>后台静默派发 / 状态批量扫描 / 不抢焦点"]
-    AX --> App["/Applications/Gemini.app<br/>最高 15 路独立会话并发"]
-    App --> ShellMCP["内置纯 Go shell-mcp<br/>host_exec · read_files · edit_file · rg_search · read_log"]
-    App -.审批事件.-> Guard["AXObserver Guardian<br/>事件驱动自动放行"]
-    App -.任务落盘.-> Result[".gemini-task/<id>/result.md<br/>末行 DONE + 性能账本"]
+flowchart TD
+    subgraph Servers["三套内置 stdio MCP Server（业务与工具层）"]
+        S1["agymate_hub<br/>internal/mcpapp/server.go<br/>10 工具 + SEP-1865 UI 资源"]
+        S2["agymate dock mcp<br/>internal/dock/mcp*.go<br/>17 编排与舰队工具"]
+        S3["agymate dock shell-mcp<br/>internal/dock/shell_mcp.go<br/>5 零弹窗高速本机工具"]
+    end
+
+    subgraph Proto["internal/mcpproto（统一协议与传输层）"]
+        Reader["有界 4MB NDJSON Reader<br/>拒绝超长帧防 OOM"]
+        Router["JSON-RPC 2.0 分发器<br/>initialize · tools/list · tools/call · resources/*"]
+        Cancel["并发执行与取消引擎<br/>per-request context.CancelFunc<br/>处理 notifications/cancelled"]
+        Writer["互斥写锁 Writer<br/>sync.Mutex 保障并发响应帧不交错"]
+    end
+
+    Client["宿主 Agent / Gemini.app<br/>stdin / stdout NDJSON"] <--> Reader
+    Reader --> Router
+    Router --> Cancel
+    Cancel --> S1 & S2 & S3
+    S1 & S2 & S3 --> Writer
+    Writer --> Client
 ```
 
-### 4.1 15 路全局并发硬护栏（`internal/dock/pool.go` & `types.go`）
-- macOS Gemini.app 实测存在 **15 个同时运行任务**的客户端硬上限（超出即触发排队/拒绝）。
-- `CountGlobalRunningTasks` 联合统计 `conv_pool.json` 中的活跃 PID 租约与 `tasks/*.json` 的 `running` 记录，并按 `conv_id` 与 `task_id` 去重，杜绝重复计数或僵尸 PID 占坑（`ReapDeadPoolLeases` 自动回收已退出进程的租约）。
-- 排队等待通过 `WaitForGlobalRunningSlot` 以 2.5 秒无锁轮询执行，**等待槽位期间绝不持有 `dispatch.lock`**，确保高优先级的停止、纠偏、状态查询始终响应迅速。环境变量 `AGYMATE_DOCK_MAX_RUNNING` 可自定义更保守的全局上限，并强制钳位在 `[1, 15]`。
+### 核心保障机制
 
-### 4.2 两级优先级 + FCFS 跨进程公平锁（`internal/dock/lock_unix.go`）
-- macOS Accessibility 操作必须串行化以避免多进程同时操控 Gemini.app 窗口引发 UI 竞态。
-- `AcquireFairLock` 在进程内 `sync.Mutex` + 跨进程 `flock(dispatch.lock)` 之上叠加 `lock_queue/*.ticket` 票据队列：
-  - **高优先级（`LockPriorityHigh = 0`）**：派发任务、追问、纠偏（`steer`）、停止（`stop`）、释放租约；
-  - **低优先级（`LockPriorityLow = 1`）**：状态轮询（`conv-status`）、备份提示检查、侧栏清理（`gc`）、预热会话池。
-- 同优先级严格先来先服务（FCFS），自动清理已崩溃进程的遗留票据，并将每次等锁与持锁耗时写入 `lock_hold.jsonl`，供 `agymate dock perf` 诊断 P50/P95 争用。
-
-### 4.3 内置纯 Go `shell-mcp` 零弹窗高速通道（`internal/dock/shell_mcp.go`）
-- Gemini.app 内置沙箱在调用本机 `git`、`go test`、`npm` 或访问本地回环端口时会反复弹出人工确认卡片，拖慢回合且导致无人值守挂起。
-- `agymate dock shell-mcp` 内嵌完整 JSON-RPC 2.0 stdio MCP Server，提供 5 个低回合本地工具：
-  - `host_exec`：独立进程组执行与超时整组强杀、首尾智能截断、完整输出自动落盘至临时日志目录并支持 24 小时自动清理；
-  - `read_log`：带目录 containment 边界校验的日志分页读取；
-  - `read_files`：单次批量读取多文件（带单文件 40KB / 总量 120KB 保护）；
-  - `edit_file`：支持单处与多处原子替换预检，失败不产生半写入；
-  - `rg_search`：基于 `rg` 的高速代码检索（带结果条数、行宽、输出体量与 30s 超时保护）。
-- `agymate dock install-shell-mcp` 生成无参数可执行包装入口（`~/.local/share/agymate/dock/gemini-shell-mcp`）并自动完成 live stdio 握手验活；绑定后引擎自动在任务书与开场提示词中注入 `@gemini-shell-mcp` 路由指令，并持续记录 `mcp_tool_metrics.jsonl`。
-
-### 4.4 DAG 多 Agent 编排、Worktree 隔离与原子合码（`internal/dock/swarm.go`）
-- `agymate swarm`（`gswarm`）解析 `plan.json` 后先执行静态校验：拦截环依赖、重复节点 ID 以及并发写节点的 `owned_paths` 路径重叠。
-- 按依赖波次（Wave）并发调度，对开启 `"worktree": true` 的节点在 `<project_root>/.gemini-swarm/<run_id>/worktrees/<node_id>` 创建独立 Git Worktree（天然位于已关联父目录下，零重复授权）。
-- 可选开启独立 Reviewer 对抗审查与最多 2 轮熔断（超限转 `needs_human` 交由人工拍板）。
-- 收口执行 `gswarm merge --verify-cmd "<cmd>"` 时，按拓扑序合并并运行验收命令；**任一冲突或验收失败均自动执行 `git reset --hard` 回滚主工作树**，并保留各节点 worktree 便于定位。
-
-### 4.5 事件驱动 AXObserver Guardian 与受管侧栏 GC
-- **Guardian**：通过 macOS `AXObserver` 事件回调监听审批弹窗并结合低频兜底扫描，按显式策略模式（`strict` / `balanced` / `auto` 等）决定是否放行。
-- **侧栏生命周期 GC**：所有由 AgyMate 创建的托管会话均登记于 `conv_ledger.jsonl`；`agymate dock gc --sidebar` 采用分块删除、单遍缺失扫描、部分失败继续与停滞滚动早停策略，**仅回收受管账本中的过期会话，绝不触碰用户的私人对话**。
+1. **有界 4MB NDJSON 帧读取**：防止异常超大参数或畸形输入耗尽内存，同时支持大段代码片段与多文件批量读取。
+2. **写锁串行化输出**：并发执行的 `tools/call` 协程在回写 `stdout` 时统一经由内部互斥锁，杜绝 JSON 帧粘连或半帧损坏。
+3. **并发 `tools/call` 与 `notifications/cancelled` 联动**：每个在途请求登记独立 `context.WithCancel`，当宿主发送 `notifications/cancelled` 通知时，立即取消对应 `ctx` 并终止底层子进程或 HTTP 请求，避免僵尸任务占用资源。
 
 ---
 
-## 5. 纵深安全边界与权限模型
+## 5. Dock Ready-Queue Swarm 并发编排与跨平台驱动架构
 
-AgyMate 的安全基线（详见 [`SECURITY.md`](../SECURITY.md)）由多层硬校验兜底：
+`internal/dock/` 将多平台 AI 执行后端抽象为统一 `WorkerBackend` 接口，并在其上构建 **Ready-Queue 动态就绪队列**、**15 路全局并发护栏**与**跨平台两级公平锁**：
 
-| 安全层 | 核心机制 |
-| :--- | :--- |
-| **HTTP 网络边界** | 启动与 `PUT /api/config` 均拒绝非回环 `listenAddr`；`securityGuard` 强校验回环 RemoteAddr、`Host` 白名单（含 `[::1]`）与 `Origin` 策略。 |
-| **本地鉴权与防 CSRF** | 所有写操作（`POST`/`PUT`/`DELETE`）以及暴露账号/路径元数据的 `GET /api/overview` 均强制校验 256-bit `X-AgyMate-Token`（`subtle.ConstantTimeCompare` 常量时间比对），绝不通过 JSON 暴露令牌。 |
-| **最小文件权限** | `config.json`、`hub.token`、`state.json`、`colab_accounts.json`、`gemini_api_key` 及 Dock 运行时任务书/锁文件/结果均按 `0600` 原子写入 `0700` 目录。 |
-| **只读与破坏性隔离** | Antigravity SQLite 恒定 `mode=ro&_pragma=query_only(1)`；macOS Keychain 体检绝不传 `-w`；官方 `main`/`ide` 禁止 `stop`/`heal`/`delete`；导出接口校验 `uuidRe` 杜绝路径穿越。 |
-| **外联与隧道护栏** | Webhook 通知执行拨号期 SSRF 防护；CDP 与 Colab 本地回环客户端强制 `Proxy: nil`；Colab SSH 转发由 `proxy_guard` 锁死 `127.0.0.1` 且禁止映射 VM 敏感端口 `8080`。 |
-| **隐私脱敏与合规边界** | 导出会话（`--redact`）与诊断报告（`agymate doctor --redact --json`）自动掩码用户目录、邮箱、API Key/Token、PEM 私钥；严守 ToS，不做 OAuth 反代、Token 池化、指纹伪造或合成假唤醒。 |
+```mermaid
+flowchart TD
+    Plan["plan.json DAG 任务图<br/>静态校验：无环 · 无重 ID · owned_paths 不重叠"] --> RQ["Ready-Queue 动态就绪队列<br/>internal/dock/swarm.go<br/>前置节点完成即刻释放后继，无 Wave 同步栅栏"]
+
+    RQ --> WT["Git Worktree 隔离池<br/>.gemini-swarm/&lt;run_id&gt;/worktrees/&lt;node_id&gt;<br/>并发建树互斥锁 + 原子快照提交"]
+    WT --> Gate["15 路全局并发闸门 + 槽位池<br/>internal/dock/pool.go<br/>无锁轮询 · 默认 15m 保留 · MaxReservedPerMount=8"]
+    Gate --> Watch["运行器与早期失联快检<br/>internal/dock/runner*.go<br/>60s 无产出失联自动重派"]
+
+    Watch --> FairLock["跨平台两级公平锁核心<br/>internal/dock/lock_fair.go<br/>High/Low 优先级 + FCFS 票据队列"]
+    FairLock --> LockOS["极薄平台锁原语<br/>lock_unix.go (flock) / lock_windows.go (LockFileEx)"]
+
+    Watch --> Backend["WorkerBackend 统一接口<br/>internal/dock/backend.go"]
+    Backend --> D1["macOS 原生驱动<br/>axhelper/*.swift（8 模块）<br/>静默 AX + AXObserver Guardian"]
+    Backend --> D2["Windows 原生驱动<br/>uia_windows.go + uia_selectors.go<br/>纯 Go UIA · 真实批检 · 会话级守护"]
+    Backend --> D3["无头 CLI 驱动<br/>backend_cli.go<br/>gemini-cli / claude / codex<br/>进程组回收 + 10MB 缓冲"]
+    Backend --> D4["纯 Go API 驱动<br/>backend_api.go<br/>x-goog-api-key + 内置 shell-mcp 闭环"]
+
+    D1 & D2 --> ShellMCP["agymate dock shell-mcp<br/>host_exec · read_files · edit_file · rg_search · read_log"]
+    WT --> Merge["gswarm merge --verify-cmd<br/>拓扑序合码 · 验收失败自动 git reset --hard 回滚"]
+```
+
+### 五大关键机制
+
+1. **Ready-Queue 动态就绪队列（`internal/dock/swarm.go`）**：
+   彻底移除早期按 Wave 层级等待整波结束的同步栅栏。只要某个节点的全部前置依赖完成，调度器即刻将其推入就绪队列并拉起执行，消除长尾慢节点对无关分支的连带阻塞。
+2. **Worktree 隔离与原子合码回滚**：
+   所有写代码节点在 `<project_root>/.gemini-swarm/<run_id>/worktrees/<node_id>` 独立工作树执行；创建 worktree 受互斥锁保护防止并发修改 `.git/config` 冲突；收口提交采用 `git add -A` + `git reset -q HEAD -- .gemini-task .gemini-swarm`，彻底杜绝 `.gitignore` 规则导致的吞错丢代码；合并阶段若出现冲突或 `--verify-cmd` 失败，自动 `git reset --hard` 回滚主分支并保留现场 worktree。
+3. **15 路并发硬护栏与 15 分钟槽位自动回收（`internal/dock/pool.go`）**：
+   联合去重统计 `conv_pool.json` 活跃 PID 与 `tasks/*.json` 运行态，强钳位全局上限在 `[1, 15]`（`AGYMATE_DOCK_MAX_RUNNING` 可调保守值）；槽位默认保留窗口为 **15 分钟**（`GEMINI_APP_RUN_RESERVE_SEC` 可覆盖），单挂载目录最多保留 `MaxReservedPerMount = 8` 个槽位，`PruneIdlePoolEntries` 自动回收超限或过期槽位；派发后超过 60 秒（`AGYMATE_DOCK_EARLY_LOST_SEC`）无产出且连续失联触发早期自愈重派。
+4. **跨平台两级公平锁（`lock_fair.go` + `lock_unix.go` / `lock_windows.go`）**：
+   将高优先级（派发/追问/纠偏/停止）与低优先级（轮询/GC/预热）+ FCFS 票据调度、过期死进程票据清理与 `lock_hold.jsonl` 指标打点统一抽离至 `lock_fair.go`；Unix 与 Windows 仅保留 `flock` 与 `LockFileEx` / `PIDAlive` 极薄原语。
+5. **四类跨平台驱动统一收敛**：
+   macOS 通过内嵌编译的 8 个 Swift 模块实现不抢焦点后台派发与事件驱动 `AXObserver` 守护；Windows 通过纯 Go COM UIA 驱动免 TCC 权限运行，支持 `~/.config/agymate/win_uia_selectors.json` 热校准，并补齐了 **真实批检状态探测与会话级自动审批守护**；Linux 及无头环境可直跑 `gemini-cli`/`claude`/`codex` 或纯 Go `api` 后端，四者共享同一套 Swarm、Ledger、Perf 与 `shell-mcp` 生态。
+
+---
+
+## 6. 核心业务数据流
+
+### 6.1 实时配额、串号防护与自适应燃尽预测
+- Hub 轮询本机运行中与离线实例的 Connect-RPC 接口，并将沙盒自有 OAuth 令牌（`internal/instances/account.go`）与实时 RPC 邮箱比对；一旦检测到 `accountMismatch`，拒绝归因和落盘，保留沙盒身份并挂起告警徽章。
+- `internal/config/state.go` 通过语义脏检查记录 14 天配额趋势，并计算 `EstimateRunway`（综合近期冲刺速率与周期斜率输出 `hoursUntilEmpty`、`minutesUntilEmpty`、`safeBurnPctPerHour`、`paceRatio`），驱动 `agymate quota --best`、`agymate handoff` 与菜单栏紧急倒计时。
+- `GET /api/overview` 经 `BuildOverview()` 剥离 `recentTasks`、`pool.slots` 与完整 `prompt` 后响应体积控制在约 `25 KB`，确保高频轮询与 SSE 刷新零卡顿。
+
+### 6.2 只读 SQLite 账单、上下文法医与跨实例会话库
+- `internal/telemetry/store.go` 以 `mode=ro&_pragma=query_only(1)` 打开每个发现实例的 SQLite WAL，配合 mtime/size 缓存与零分配 Protobuf 解析器，同时增量聚合 `~/.gemini/tmp/**/chats/session-*.json` 的 Gemini CLI 日志。
+- 按 `parent_conversation_id` 将子代理成本归并至所属工作区，并在 `detail.go` 中逐轮判定上下文膨胀拐点与 4 类缓存断崖根因（`model_switch` / `idle_ttl` / `compaction` / `prefix_change`），输出估算浪费金额与 `/compact` 建议。
+
+---
+
+## 7. 安全设计原则（Security by Design）
+
+完整威胁模型与漏洞披露流程见 **[SECURITY.md](../SECURITY.md)**，以下为架构层的六大硬防线：
+
+### 7.1 只读零触碰默认登录态
+- **零官方二进制篡改**：不修改 `/Applications/Antigravity.app` 或 `/Applications/Gemini.app` 的包体与签名；CDP 悬浮窗与汉化仅通过官方原生 `--remote-debugging-port=0` 挂载。
+- **默认槽位只读保护**：官方 `main` 与 `ide` 实例在 CLI 与 Hub API 层均禁止 `stop`、`heal`、`delete` 操作（返回 `403 Forbidden`）。
+- **零明文钥匙串读取与防串号**：macOS 体检绝不传递 `-w` 提取 Keychain 明文；隔离沙盒不软链宿主机 `~/Library/Keychains` 且启动携带 `--use-mock-keychain`，彻底阻断 Antigravity 2.36+ 账号串号。
+
+### 7.2 API Key 请求头隔离与错误脱敏
+- `internal/dock/backend_api.go` 调用 Gemini REST API 时强制使用官方 `x-goog-api-key` HTTP 请求头，**严禁**将密钥拼接在 URL `?key=` 查询参数中（避免被代理日志、崩溃栈或 HTTP 错误链泄露）。
+- 所有网络请求失败返回的错误消息均经过统一密钥脱敏清洗后再落盘日志或返回给调用方；本地保存的 `gemini_api_key`、`hub.token` 恒定 `0600` 权限落盘于 `0700` 目录。
+
+### 7.3 Updater 链式符号链接 Zip-Slip 防护
+- `internal/updater/zip.go` 中的 `ValidateZipSafe` 不仅校验常规 `../` 路径穿越，还跟踪压缩包内所有已声明的符号链接条目，**阻断后续文件或目录通过链式相对符号链接逃逸出目标解压目录**。
+- `ExtractZipSafe` 在实际写入每一条目前实时执行 `filepath.EvalSymlinks` 复检，确保磁盘上已存在或刚创建的符号链接无法把文件重定向到目标目录之外；`extractArchive` 默认统一强制走 `ExtractZipSafe`。
+
+### 7.4 隔离 Home 宿主机边界保护
+- 当进程运行在测试沙盒或用户自定义的隔离 `HomeDir`（如 `HOME`、`AGYMATE_CONFIG`、`AGYMATE_STATE` 指向非宿主机默认路径）时：
+  - `setup.Uninstall` 检测到 `isHostHomeIsolated` 为真时，**绝不删除宿主机 `/Applications/AgyMate.app`**，也不执行宿主机 `launchctl bootout`；
+  - Linux `internal/service/` 在全部 `systemd` 入口强制检查 `isHostHomeIsolated`，且 `SystemdUnitPath` 在自定义 `HomeDir` 下忽略宿主机的 `XDG_CONFIG_HOME` 环境变量，杜绝污染宿主机用户级服务。
+
+### 7.5 路径包含与 Guardian Fail-Closed
+- Batch / Swarm 与会话导出入口统一执行严格 ID 校验（`ValidateSafeID` / `uuidRe`）与目录包含校验（`ResolveContainedPath`），阻断路径穿越与篡改 `brief.md` 越界写盘。
+- `internal/dock/guardian.go` 遵循 **Fail-Closed** 原则：策略文件缺失、损坏、为符号链接或权限过宽时自动降级为 `pause`（禁止自动审批）。
+
+### 7.6 外联 SSRF 与通知连接池护栏
+- `internal/notify/` 的 Webhook 客户端在底层拨号阶段实施 SSRF 校验、复用受控连接池消除句柄泄漏，并对瞬态错误执行有界退避重试；CDP 回环连接强制 `Proxy: nil` 绕过系统代理。

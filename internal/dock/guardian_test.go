@@ -1,10 +1,13 @@
 package dock
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -143,5 +146,188 @@ func TestApprovalTimestamp(t *testing.T) {
 	}
 	if got := approvalTimestamp(map[string]any{"ts_unix": int64(1700000123)}); got != 1700000123 {
 		t.Fatalf("int64 parse mismatch: got %d", got)
+	}
+}
+
+func TestLaunchAgentPlatformGuard(t *testing.T) {
+	if err := checkLaunchAgentPlatform("darwin"); err != nil {
+		t.Fatalf("expected darwin allowed, got %v", err)
+	}
+	for _, goos := range []string{"linux", "windows"} {
+		err := checkLaunchAgentPlatform(goos)
+		if err == nil || !strings.Contains(err.Error(), "macOS") || !strings.Contains(err.Error(), goos) {
+			t.Fatalf("expected Chinese macOS-only error for %s, got %v", goos, err)
+		}
+	}
+	if runtime.GOOS != "darwin" {
+		if _, err := InstallGuardianLaunchAgent("2s", "managed"); err == nil {
+			t.Fatalf("expected InstallGuardianLaunchAgent error on %s", runtime.GOOS)
+		}
+		if err := UninstallGuardianLaunchAgent(); err == nil {
+			t.Fatalf("expected UninstallGuardianLaunchAgent error on %s", runtime.GOOS)
+		}
+	} else {
+		if _, err := InstallGuardianLaunchAgent("10ms", "managed"); err == nil {
+			t.Fatalf("expected invalid interval error")
+		}
+		if _, err := InstallGuardianLaunchAgent("2s", "invalid-scope"); err == nil {
+			t.Fatalf("expected invalid scope error")
+		}
+	}
+}
+
+func TestRunGuardianDaemonBuiltinWindowsUIA(t *testing.T) {
+	orig := builtinHelperRunner
+	t.Cleanup(func() { builtinHelperRunner = orig })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var gotArgs []string
+	var gotTimeout time.Duration
+	called := make(chan struct{}, 1)
+
+	builtinHelperRunner = func(rctx context.Context, args []string, timeout time.Duration) (int, HelperResponse, bool) {
+		gotArgs = append([]string(nil), args...)
+		gotTimeout = timeout
+		select {
+		case called <- struct{}{}:
+		default:
+		}
+		<-rctx.Done()
+		return ExitOK, HelperResponse{OK: true, Code: ExitOK}, true
+	}
+
+	eng := NewEngine(EngineConfig{
+		StateDir:  t.TempDir(),
+		HelperBin: BuiltinWindowsUIAHelper,
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- eng.RunGuardianDaemon(ctx, 1500*time.Millisecond, "pause", filepath.Join(t.TempDir(), "missing-policy.json"))
+	}()
+
+	select {
+	case <-called:
+	case <-time.After(2 * time.Second):
+		t.Fatal("builtinHelperRunner was not invoked by RunGuardianDaemon")
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("RunGuardianDaemon returned unexpected error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunGuardianDaemon did not exit promptly on ctx cancel")
+	}
+
+	if len(gotArgs) == 0 || gotArgs[0] != "guardian-loop" {
+		t.Fatalf("expected guardian-loop subcommand, got %v", gotArgs)
+	}
+	if !slices.Contains(gotArgs, "--interval") || !slices.Contains(gotArgs, "1.5") {
+		t.Fatalf("expected --interval 1.5 in %v", gotArgs)
+	}
+	if !slices.Contains(gotArgs, "--dry-run") {
+		t.Fatalf("expected --dry-run when scope=pause, got %v", gotArgs)
+	}
+	if gotTimeout != 0 {
+		t.Fatalf("expected timeout=0 (ctx-controlled) for guardian-loop, got %v", gotTimeout)
+	}
+}
+
+func TestStartSessionGuardianBuiltinWindowsUIA(t *testing.T) {
+	orig := builtinHelperRunner
+	t.Cleanup(func() { builtinHelperRunner = orig })
+
+	cfgDir := t.TempDir()
+	t.Setenv("AGYMATE_CONFIG", filepath.Join(cfgDir, "config.json"))
+	if _, err := SetGuardianMode("managed"); err != nil {
+		t.Fatalf("SetGuardianMode failed: %v", err)
+	}
+
+	if supportsSessionGuardian("linux", "/usr/bin/fake") {
+		t.Fatal("linux external helper should not be supported for session guardian")
+	}
+	if !supportsSessionGuardian("windows", `C:\helper.exe`) || !supportsSessionGuardian("darwin", "/usr/bin/helper") {
+		t.Fatal("darwin/windows external helper should be supported")
+	}
+
+	started := make(chan []string, 1)
+	exited := make(chan struct{})
+	builtinHelperRunner = func(rctx context.Context, args []string, _ time.Duration) (int, HelperResponse, bool) {
+		started <- append([]string(nil), args...)
+		<-rctx.Done()
+		close(exited)
+		return ExitOK, HelperResponse{OK: true, Code: ExitOK}, true
+	}
+
+	if !supportsSessionGuardian("windows", BuiltinWindowsUIAHelper) {
+		t.Fatal("BuiltinWindowsUIAHelper should be supported when builtinHelperRunner is set")
+	}
+
+	eng := NewEngine(EngineConfig{
+		StateDir:  t.TempDir(),
+		HelperBin: BuiltinWindowsUIAHelper,
+	})
+
+	stop, ok := eng.StartSessionGuardian(context.Background())
+	if !ok || stop == nil {
+		t.Fatal("expected StartSessionGuardian to succeed with BuiltinWindowsUIAHelper")
+	}
+
+	select {
+	case args := <-started:
+		if len(args) == 0 || args[0] != "guardian-loop" {
+			t.Fatalf("expected guardian-loop args, got %v", args)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartSessionGuardian did not launch builtinHelperRunner")
+	}
+
+	stop()
+	select {
+	case <-exited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartSessionGuardian stop() did not cancel builtinHelperRunner")
+	}
+
+	// Idempotent stop must not panic or block.
+	stop()
+
+	// Restrictive policy (pause) must prevent StartSessionGuardian from starting.
+	if _, err := SetGuardianMode("pause"); err != nil {
+		t.Fatalf("SetGuardianMode(pause) failed: %v", err)
+	}
+	if s2, ok2 := eng.StartSessionGuardian(context.Background()); ok2 || s2 != nil {
+		t.Fatal("expected StartSessionGuardian to refuse starting under pause policy")
+	}
+}
+
+func TestStateWriteWarnHelpers(t *testing.T) {
+	// Point stateDir to a regular file so SavePool / AppendConvLedger / writeSwarmState fail deterministically.
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs []string
+	eng := NewEngine(EngineConfig{
+		StateDir: blocker,
+		LogFunc: func(format string, args ...any) {
+			logs = append(logs, strings.TrimSpace(format))
+		},
+	})
+	eng.savePoolWarn(&PoolState{Conversations: map[string]*PoolEntry{}}, "unit-save-pool")
+	eng.appendConvLedgerWarn(ConvLedgerEntry{ConvID: "sidebar.conversation.c1", Status: "done"}, "unit-append-ledger")
+	writeSwarmStateWarn(eng.logf, blocker, SwarmRunState{RunID: "r1"}, "unit-write-swarm")
+
+	if len(logs) != 3 {
+		t.Fatalf("expected 3 warning log calls, got %d: %v", len(logs), logs)
+	}
+	if !strings.Contains(logs[0], "SavePool") || !strings.Contains(logs[1], "AppendConvLedger") || !strings.Contains(logs[2], "writeSwarmState") {
+		t.Fatalf("unexpected warning log templates: %v", logs)
 	}
 }

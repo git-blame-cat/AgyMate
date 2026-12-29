@@ -41,6 +41,7 @@ func TestDockBatchRoutesAndMergedFleet(t *testing.T) {
 	// 1. List batches
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3778/api/dock/batches", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-AgyMate-Token", srv.AuthToken())
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -59,6 +60,7 @@ func TestDockBatchRoutesAndMergedFleet(t *testing.T) {
 	// 2. Batch detail
 	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3778/api/dock/batches/b-test", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-AgyMate-Token", srv.AuthToken())
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -85,6 +87,7 @@ func TestDockBatchRoutesAndMergedFleet(t *testing.T) {
 	// 4. Merged fleet includes native task and marks its source
 	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:3778/api/geminidock/fleet", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("X-AgyMate-Token", srv.AuthToken())
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

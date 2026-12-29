@@ -105,7 +105,7 @@ func TestStartBatchValidation(t *testing.T) {
 	}
 }
 
-func TestNativeSnapshotToFleetAndMerge(t *testing.T) {
+func TestNativeSnapshotToFleet(t *testing.T) {
 	now := time.Now()
 	snap := Snapshot{
 		StateDir: t.TempDir(),
@@ -132,33 +132,10 @@ func TestNativeSnapshotToFleetAndMerge(t *testing.T) {
 	if native.Window24h.TotalRuns != 1 || native.Window24h.DoneCount != 1 {
 		t.Fatalf("unexpected native window: %+v", native.Window24h)
 	}
-
-	legacy := FleetSnapshot{
-		Available: true,
-		StateDir:  "/tmp/legacy-state",
-		ActiveTasks: []FleetTask{
-			{TaskID: "native-1", Status: "running", Source: ""},
-			{TaskID: "legacy-1", Status: "running", Timestamp: now.Unix() - 5},
-		},
-		Window24h: FleetWindowStats{TotalRuns: 2, DoneCount: 1, FailedCount: 1, SuccessRate: 50, AvgLatencySec: 10, ModelDistribution: map[string]int{"Neon": 2}},
-		Window7d:  FleetWindowStats{TotalRuns: 2, DoneCount: 1, FailedCount: 1, SuccessRate: 50, AvgLatencySec: 10, ModelDistribution: map[string]int{"Neon": 2}},
+	if native.NativeStateDir != snap.StateDir || native.StateDir != snap.StateDir {
+		t.Fatalf("state dirs not tracked: %+v", native)
 	}
-	merged := MergeFleetSnapshots(native, legacy)
-	if merged.ActiveCount != 2 {
-		t.Fatalf("merged active count = %d, want 2 (%+v)", merged.ActiveCount, merged.ActiveTasks)
-	}
-	if merged.LegacyStateDir != "/tmp/legacy-state" || merged.NativeStateDir != snap.StateDir {
-		t.Fatalf("state dirs not tracked: %+v", merged)
-	}
-	for _, task := range merged.ActiveTasks {
-		if task.TaskID == "legacy-1" && task.Source != "legacy" {
-			t.Fatalf("legacy source not marked: %+v", task)
-		}
-	}
-	if merged.Window24h.TotalRuns != 3 || merged.Window24h.DoneCount != 2 {
-		t.Fatalf("window merge = %+v", merged.Window24h)
-	}
-	if merged.Window24h.SuccessRate != 66.7 {
-		t.Fatalf("success rate = %v", merged.Window24h.SuccessRate)
+	if native.Guardian == nil {
+		t.Fatalf("expected Guardian snapshot to be populated")
 	}
 }

@@ -60,7 +60,7 @@ func TestGlobalMaxRunningTasksAndClamp(t *testing.T) {
 	}
 }
 
-func TestBatchSwarmResearchMaxConcurrentClampedTo15(t *testing.T) {
+func TestBatchSwarmMaxConcurrentClampedTo15(t *testing.T) {
 	proj := t.TempDir()
 	stateDir := t.TempDir()
 	mgr := NewManager(EngineConfig{
@@ -85,26 +85,10 @@ func TestBatchSwarmResearchMaxConcurrentClampedTo15(t *testing.T) {
 		t.Fatalf("Swarm Plan.MaxConcurrent = %d, want %d", st.Plan.MaxConcurrent, GeminiAppMaxRunningTasks)
 	}
 
-	// 2. Research batch builder with concurrency = 20 clamps to 15.
-	outDir := filepath.Join(proj, "research-out")
-	spec, _, err := BuildResearchBatch(ResearchOptions{
-		Topics:      []string{"topic-a"},
-		OutDir:      outDir,
-		Dir:         proj,
-		Concurrency: 20,
-	})
-	if err != nil {
-		t.Fatalf("BuildResearchBatch failed: %v", err)
-	}
-	if spec.MaxConcurrent != GeminiAppMaxRunningTasks {
-		t.Fatalf("Research BatchSpec.MaxConcurrent = %d, want %d", spec.MaxConcurrent, GeminiAppMaxRunningTasks)
-	}
-
-	// 3. Batch scheduler StartBatch clamps max_concurrent=32 to 15 in persisted manifest.
+	// 2. Batch scheduler StartBatch clamps max_concurrent=32 to 15 in persisted manifest.
 	batchSpec := BatchSpec{
 		BatchID:       "batch-clamp-test",
 		MaxConcurrent: 32,
-		AllowLegacy:   true,
 		Tasks: []BatchTaskSpec{
 			{Dir: proj, BriefText: "noop"},
 		},
@@ -315,5 +299,34 @@ func TestTaskLimitReachedDoesNotTripCircuitBreaker(t *testing.T) {
 	}
 	if paused, reason := eng.IsPaused(); paused {
 		t.Fatalf("engine should not be paused after task-limit-reached events, reason=%q", reason)
+	}
+}
+
+func TestCreateTaskDirUniqueAcrossConcurrentWorktrees(t *testing.T) {
+	const workers = 16
+	ids := make(chan string, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		dir := t.TempDir()
+		go func(d string) {
+			id, _, err := createTaskDir(d)
+			if err != nil {
+				errs <- err
+				return
+			}
+			ids <- id
+		}(dir)
+	}
+	seen := make(map[string]bool, workers)
+	for i := 0; i < workers; i++ {
+		select {
+		case err := <-errs:
+			t.Fatalf("createTaskDir failed: %v", err)
+		case id := <-ids:
+			if seen[id] {
+				t.Fatalf("duplicate task_id generated concurrently across worktrees: %q", id)
+			}
+			seen[id] = true
+		}
 	}
 }

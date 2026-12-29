@@ -16,7 +16,6 @@ func TestGeminiDockControlPlaneRoutesAndAuth(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.ListenAddr = "127.0.0.1:3778"
-	cfg.Colab.Enabled = false
 
 	stateDir := t.TempDir()
 	t.Setenv("GEMINI_APP_RUN_STATE_DIR", stateDir)
@@ -31,7 +30,7 @@ func TestGeminiDockControlPlaneRoutesAndAuth(t *testing.T) {
 
 	// 1. Native guardian status
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/guardian?refresh=1", nil, ""))
+	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/guardian?refresh=1", nil, tok))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/geminidock/guardian expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -50,7 +49,6 @@ func TestGeminiDockControlPlaneRoutesAndAuth(t *testing.T) {
 		"/api/geminidock/guardian/mode",
 		"/api/geminidock/guardian/approve-all",
 		"/api/geminidock/gc",
-		"/api/geminidock/nightshift/run",
 		"/api/geminidock/tasks/task-1/cancel",
 		"/api/geminidock/tasks/task-1/steer",
 	}
@@ -97,23 +95,6 @@ func TestGeminiDockControlPlaneRoutesAndAuth(t *testing.T) {
 		t.Fatalf("negative gc maxAgeHours expected 400, got %d", rec.Code)
 	}
 
-	// 5. Nightshift recipes & run
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/nightshift/recipes", nil, ""))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("nightshift recipes = %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodPost, "/api/geminidock/nightshift/run", []byte(`{"recipe":"sidebar-gc","dryRun":true}`), tok))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("nightshift run = %d: %s", rec.Code, rec.Body.String())
-	}
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodPost, "/api/geminidock/nightshift/run", []byte(`{"recipe":"../bad"}`), tok))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("invalid recipe expected 400, got %d", rec.Code)
-	}
-
 	// 6. Unknown task cancel/steer now returns 404 (legacy tasks must be migrated first)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, newLoopbackReq(http.MethodPost, "/api/geminidock/tasks/task_123/cancel", nil, tok))
@@ -136,7 +117,6 @@ func TestGeminiDockConversationsLedgerAndTraversalGuard(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.ListenAddr = "127.0.0.1:3778"
-	cfg.Colab.Enabled = false
 
 	stateDir := t.TempDir()
 	t.Setenv("GEMINI_APP_RUN_STATE_DIR", stateDir)
@@ -171,7 +151,7 @@ func TestGeminiDockConversationsLedgerAndTraversalGuard(t *testing.T) {
 	h := srv.Handler()
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/conversations", nil, ""))
+	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/conversations", nil, srv.AuthToken()))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/geminidock/conversations expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -202,7 +182,6 @@ func TestGeminiDockSkillsScan(t *testing.T) {
 	isolateHubTestEnv(t)
 	cfg := config.DefaultConfig()
 	cfg.ListenAddr = "127.0.0.1:3778"
-	cfg.Colab.Enabled = false
 
 	geminiDir := filepath.Join(t.TempDir(), "gemini-skills")
 	agentsDir := filepath.Join(t.TempDir(), "agents-skills")
@@ -227,7 +206,7 @@ func TestGeminiDockSkillsScan(t *testing.T) {
 	h := srv.Handler()
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/skills", nil, ""))
+	h.ServeHTTP(rec, newLoopbackReq(http.MethodGet, "/api/geminidock/skills", nil, srv.AuthToken()))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/geminidock/skills expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}

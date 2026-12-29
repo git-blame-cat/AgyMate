@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/realchendahuang/AgyMate/internal/config"
 )
@@ -192,5 +194,64 @@ func TestSendWebhookDetectsProviderHTTPError(t *testing.T) {
 	}
 	if err := cli.SendWebhook(context.Background(), ts.URL+"/dingtalk", "dingtalk", "", "t", "hi"); err == nil || !strings.Contains(err.Error(), "310000") {
 		t.Fatalf("expected dingtalk errcode error, got %v", err)
+	}
+}
+
+func TestSendWebhookRetriesOn5xxAndRespectsContext(t *testing.T) {
+	var attempts atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), "Retry Me") {
+			t.Errorf("missing body on attempt %d: %s", attempts.Load()+1, string(body))
+		}
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("bad gateway"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer ts.Close()
+
+	cli := NewClient()
+	cli.allowLoopback = true
+	cli.retryBackoff = 10 * time.Millisecond
+	if err := cli.SendWebhook(context.Background(), ts.URL, "generic", "sec", "Title", "<b>Retry Me</b>"); err != nil {
+		t.Fatalf("expected webhook retry to succeed on 2nd attempt, got %v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("expected 2 attempts, got %d", got)
+	}
+
+	// 4xx must not be retried.
+	var badAttempts atomic.Int32
+	ts400 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		badAttempts.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer ts400.Close()
+	if err := cli.SendWebhook(context.Background(), ts400.URL, "generic", "", "Title", "hi"); err == nil {
+		t.Fatal("expected 400 error")
+	}
+	if got := badAttempts.Load(); got != 1 {
+		t.Fatalf("expected 1 attempt on 400, got %d", got)
+	}
+
+	// Context cancellation aborts retry backoff.
+	var cancelAttempts atomic.Int32
+	ts503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		cancelAttempts.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer ts503.Close()
+	cli.retryBackoff = 5 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if err := cli.SendWebhook(ctx, ts503.URL, "generic", "", "Title", "hi"); err == nil {
+		t.Fatal("expected error when context cancels during backoff")
+	}
+	if got := cancelAttempts.Load(); got != 1 {
+		t.Fatalf("expected 1 attempt when ctx canceled, got %d", got)
 	}
 }

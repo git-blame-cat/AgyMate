@@ -1,7 +1,6 @@
 package dock
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -19,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/realchendahuang/AgyMate/internal/mcpproto"
 	"github.com/realchendahuang/AgyMate/internal/version"
 )
 
@@ -120,65 +120,16 @@ func (s *ShellMCPServer) ServeStdio(ctx context.Context) error {
 
 // ServeStream serves JSON-RPC 2.0 requests over arbitrary streams (used by stdio & tests).
 func (s *ShellMCPServer) ServeStream(ctx context.Context, r io.Reader, w io.Writer) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	defer s.bridge.Close()
-	reader := bufio.NewReaderSize(r, 1024*1024)
-	var writeMu sync.Mutex
-	writeResp := func(resp mcpResponse) error {
-		raw, err := json.Marshal(resp)
-		if err != nil {
-			return err
-		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		if _, err := w.Write(raw); err != nil {
-			return err
-		}
-		_, err = w.Write([]byte("\n"))
-		return err
-	}
-
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-		line, err := reader.ReadBytes('\n')
-		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-			if !bytes.HasPrefix(trimmed, []byte("{")) {
-				_ = writeResp(mcpResponse{
-					JSONRPC: "2.0",
-					ID:      json.RawMessage("null"),
-					Error:   &mcpError{Code: -32700, Message: "parse error"},
-				})
-			} else {
-				var req mcpRequest
-				if jerr := json.Unmarshal(trimmed, &req); jerr != nil {
-					_ = writeResp(mcpResponse{
-						JSONRPC: "2.0",
-						ID:      json.RawMessage("null"),
-						Error:   &mcpError{Code: -32700, Message: "parse error: " + jerr.Error()},
-					})
-				} else if resp, ok := s.handleRequest(ctx, req); ok {
-					if werr := writeResp(resp); werr != nil {
-						return werr
-					}
-				}
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
-		}
-	}
+	return (&mcpproto.StreamServer{
+		Handler:        mcpproto.HandlerFunc(s.handleRequest),
+		ShouldRunAsync: mcpproto.SyncOnly,
+	}).ServeStream(ctx, r, w)
 }
 
-func (s *ShellMCPServer) handleRequest(ctx context.Context, req mcpRequest) (mcpResponse, bool) {
-	if !mcpHasID(req.ID) {
-		return mcpResponse{}, false
+func (s *ShellMCPServer) handleRequest(ctx context.Context, req mcpproto.Request) (mcpproto.Response, bool) {
+	if !mcpproto.HasID(req.ID) {
+		return mcpproto.Response{}, false
 	}
 	switch req.Method {
 	case "initialize":
@@ -188,34 +139,26 @@ func (s *ShellMCPServer) handleRequest(ctx context.Context, req mcpRequest) (mcp
 		_ = json.Unmarshal(req.Params, &p)
 		proto := strings.TrimSpace(p.ProtocolVersion)
 		if proto == "" {
-			proto = mcpDefaultProtocolVersion
+			proto = mcpproto.DefaultProtocolVersion
 		}
 		ver := strings.TrimSpace(version.Version)
 		if ver == "" {
 			ver = "1.1.0"
 		}
-		return mcpResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"protocolVersion": proto,
-				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo": map[string]any{
-					"name":    shellMCPServerName,
-					"version": ver,
-				},
+		return mcpproto.SuccessResponse(req.ID, map[string]any{
+			"protocolVersion": proto,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo": map[string]any{
+				"name":    shellMCPServerName,
+				"version": ver,
 			},
-		}, true
+		}), true
 
 	case "ping":
-		return mcpResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, true
+		return mcpproto.SuccessResponse(req.ID, map[string]any{}), true
 
 	case "tools/list":
-		return mcpResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result:  map[string]any{"tools": shellMCPToolsList()},
-		}, true
+		return mcpproto.SuccessResponse(req.ID, map[string]any{"tools": shellMCPToolsList()}), true
 
 	case "tools/call":
 		var params struct {
@@ -223,11 +166,7 @@ func (s *ShellMCPServer) handleRequest(ctx context.Context, req mcpRequest) (mcp
 			Arguments map[string]any `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
-			return mcpResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error:   &mcpError{Code: -32602, Message: "invalid params: missing tool name"},
-			}, true
+			return mcpproto.ErrorResponse(req.ID, -32602, "invalid params: missing tool name"), true
 		}
 		if params.Arguments == nil {
 			params.Arguments = map[string]any{}
@@ -247,32 +186,20 @@ func (s *ShellMCPServer) handleRequest(ctx context.Context, req mcpRequest) (mcp
 			toolMetric, outcome, unknown = s.dispatchTool(ctx, params.Name, params.Arguments)
 		}
 		if unknown {
-			return mcpResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error:   &mcpError{Code: -32601, Message: "unknown tool: " + params.Name},
-			}, true
+			return mcpproto.ErrorResponse(req.ID, -32601, "unknown tool: "+params.Name), true
 		}
 		durMs := int(time.Since(start).Milliseconds())
 		if durMs < 0 {
 			durMs = 0
 		}
 		s.recordMetric(toolMetric, durMs, !outcome.IsError, outcome.ErrorKind, outcome.Items, len(outcome.Text))
-		return mcpResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"content": []map[string]any{{"type": "text", "text": outcome.Text}},
-				"isError": outcome.IsError,
-			},
-		}, true
+		return mcpproto.SuccessResponse(req.ID, mcpproto.ToolResult{
+			Content: []mcpproto.ContentItem{{Type: "text", Text: outcome.Text}},
+			IsError: outcome.IsError,
+		}), true
 
 	default:
-		return mcpResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Error:   &mcpError{Code: -32601, Message: "method not found: " + req.Method},
-		}, true
+		return mcpproto.ErrorResponse(req.ID, -32601, "method not found: "+req.Method), true
 	}
 }
 
@@ -385,7 +312,20 @@ func (s *ShellMCPServer) handleHostExec(ctx context.Context, toolName string, ar
 	}
 
 	rawOut, hardTrunc := buf.snapshot()
+	displayOut := rawOut
+	foldedBytes := 0
+	if NoiseFoldEnabled() && len(rawOut) > 0 {
+		cleaned, saved := CompactShellOutput(string(rawOut))
+		if saved > 0 {
+			displayOut = []byte(cleaned)
+			foldedBytes = saved
+		}
+	}
+
 	header := fmt.Sprintf("exit_code=%d | elapsed=%.2fs | cwd=%s", exitCode, elapsedSec, cwd)
+	if foldedBytes > 0 {
+		header += fmt.Sprintf(" | folded=-%dB", foldedBytes)
+	}
 	if timedOut {
 		header += fmt.Sprintf(" | TIMEOUT(%ds)", timeoutSec)
 	}
@@ -393,15 +333,14 @@ func (s *ShellMCPServer) handleHostExec(ctx context.Context, toolName string, ar
 		header += " | CAPTURE_CAPPED(20MB)"
 	}
 
-	textOut := string(rawOut)
-	body := textOut
-	if len(rawOut) > maxOut {
+	body := string(displayOut)
+	if len(displayOut) > maxOut {
 		logPath := s.saveCommandLog(rawOut)
 		headBytes := maxOut / 2
 		tailBytes := maxOut - headBytes
-		headStr := trimUTF8Prefix(rawOut, headBytes)
-		tailStr := trimUTF8Suffix(rawOut, tailBytes)
-		omitted := len(rawOut) - len(headStr) - len(tailStr)
+		headStr := trimUTF8Prefix(displayOut, headBytes)
+		tailStr := trimUTF8Suffix(displayOut, tailBytes)
+		omitted := len(displayOut) - len(headStr) - len(tailStr)
 		if omitted < 0 {
 			omitted = 0
 		}
@@ -948,6 +887,10 @@ type cappedBuffer struct {
 	buf       bytes.Buffer
 	limit     int
 	truncated bool
+}
+
+func newCappedBuffer(limit int) *cappedBuffer {
+	return &cappedBuffer{limit: limit}
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
