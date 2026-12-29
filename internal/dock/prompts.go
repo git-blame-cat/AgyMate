@@ -71,7 +71,7 @@ func BuildPromptWithOptions(projectDir, mountDir, taskID string, opts PromptRout
 			readLead = fmt.Sprintf("首回合先同批读取 .gemini-task/%s/brief.md 与项目代码地图 %s（直接定位文件，跳过盲扫目录），再按 brief.md", taskID, codebaseMapFilename)
 		}
 		return fmt.Sprintf(
-			"%s照做（工作目录 %s），用批量工具调用先一次性完成全部核心改动与验证，完成后最后一次性写入同目录 .gemini-task/%s/result.md 并在最后一行单独写 DONE（无需每步追加；仅在受阻或临近回合上限未完成时才提前写中间进度，且未全部完成不要写 DONE）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）%s",
+			"%s照做（工作目录 %s），用批量工具调用先一次性完成全部核心改动与验证，完成后最后一次性写入同目录 .gemini-task/%s/result.md 并在最后一行单独写 DONE；若遇到无法自行解决的硬阻塞，写清受阻原因后在最后一行单独写 BLOCKED（切勿写 DONE，也不必空转）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）%s",
 			readLead, projCanon, taskID, hint,
 		)
 	}
@@ -90,7 +90,7 @@ func BuildPromptWithOptions(projectDir, mountDir, taskID string, opts PromptRout
 		readLead = fmt.Sprintf("首回合先同批读取 %s/brief.md 与项目代码地图 %s（直接定位文件，跳过盲扫目录），再按 brief.md", relTask, relMap)
 	}
 	return fmt.Sprintf(
-		"项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。%s照做，用批量工具调用先一次性完成全部核心改动与验证，完成后最后一次性写入同目录 %s/result.md 并在最后一行单独写 DONE（无需每步追加；仅在受阻或临近回合上限未完成时才提前写中间进度，且未全部完成不要写 DONE）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）%s",
+		"项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。%s照做，用批量工具调用先一次性完成全部核心改动与验证，完成后最后一次性写入同目录 %s/result.md 并在最后一行单独写 DONE；若遇到无法自行解决的硬阻塞，写清受阻原因后在最后一行单独写 BLOCKED（切勿写 DONE，也不必空转）。（独立新任务：忽略本对话此前所有历史消息，仅按本次 brief.md 执行）%s",
 		relDir, projCanon, readLead, relTask, hint,
 	)
 }
@@ -114,14 +114,14 @@ func BuildContinuePromptWithOptions(projectDir, mountDir, taskID string, opts Pr
 		reminder = BuildLocalMCPReminderHint()
 	}
 	if mountCanon == projCanon {
-		return fmt.Sprintf("继续用批量工具调用完成 .gemini-task/%s/brief.md 剩余全部项与验证，全部完成后一次性写入/更新 .gemini-task/%s/result.md 并在最后一行单独写 DONE（未完成不要写 DONE）。%s", taskID, taskID, reminder)
+		return fmt.Sprintf("继续用批量工具调用完成 .gemini-task/%s/brief.md 剩余全部项与验证，全部完成后一次性写入/更新 .gemini-task/%s/result.md 并在最后一行单独写 DONE；若确属无法自行解除的硬阻塞，写清原因后末行单独写 BLOCKED 立即交回。%s", taskID, taskID, reminder)
 	}
 	relDir, err := filepath.Rel(mountCanon, projCanon)
 	if err != nil || strings.HasPrefix(relDir, "..") {
 		relDir = projCanon
 	}
 	relTask := filepath.ToSlash(relDir) + "/.gemini-task/" + taskID
-	return fmt.Sprintf("继续用批量工具调用完成 %s/brief.md 剩余全部项与验证，全部完成后一次性写入/更新 %s/result.md 并在最后一行单独写 DONE（未完成不要写 DONE）。%s", relTask, relTask, reminder)
+	return fmt.Sprintf("继续用批量工具调用完成 %s/brief.md 剩余全部项与验证，全部完成后一次性写入/更新 %s/result.md 并在最后一行单独写 DONE；若确属无法自行解除的硬阻塞，写清原因后末行单独写 BLOCKED 立即交回。%s", relTask, relTask, reminder)
 }
 
 // BuildFollowupPrompt generates a followup prompt preserving existing conversation context.
@@ -144,7 +144,7 @@ func BuildFollowupPromptWithOptions(projectDir, mountDir, taskID string, opts Pr
 	}
 	if mountCanon == projCanon {
 		return fmt.Sprintf(
-			"【追问】沿用本对话上下文，读 .gemini-task/%s/brief.md 照做（工作目录 %s），用批量工具调用先一次性完成全部改动与验证，完成后一次性写入新的 .gemini-task/%s/result.md 并在最后一行单独写 DONE（无需每步追加；仅在受阻或临近回合上限未完成时才提前写中间进度，且未全部完成不要写 DONE）。%s",
+			"【追问】沿用本对话上下文，读 .gemini-task/%s/brief.md 照做（工作目录 %s），用批量工具调用先一次性完成全部改动与验证，完成后一次性写入新的 .gemini-task/%s/result.md 并在最后一行单独写 DONE；若遇无法自行解决的硬阻塞，写清受阻原因后末行单独写 BLOCKED。%s",
 			taskID, projCanon, taskID, hint,
 		)
 	}
@@ -155,7 +155,7 @@ func BuildFollowupPromptWithOptions(projectDir, mountDir, taskID string, opts Pr
 	relDir = filepath.ToSlash(relDir)
 	relTask := relDir + "/.gemini-task/" + taskID
 	return fmt.Sprintf(
-		"【追问】沿用本对话上下文，项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。读 %s/brief.md 照做，用批量工具调用先一次性完成全部改动与验证，完成后一次性写入新的 %s/result.md 并在最后一行单独写 DONE（无需每步追加；仅在受阻或临近回合上限未完成时才提前写中间进度，且未全部完成不要写 DONE）。%s",
+		"【追问】沿用本对话上下文，项目工作目录是 %s（绝对路径 %s），仅在该目录内读写。读 %s/brief.md 照做，用批量工具调用先一次性完成全部改动与验证，完成后一次性写入新的 %s/result.md 并在最后一行单独写 DONE；若遇无法自行解决的硬阻塞，写清受阻原因后末行单独写 BLOCKED。%s",
 		relDir, projCanon, relTask, relTask, hint,
 	)
 }
@@ -221,15 +221,15 @@ func BuildQualityFollowupPromptWithOptions(projectDir, mountDir, taskID string, 
 	)
 }
 
-// CheckResultDone checks whether result.md exists and ends with a standalone DONE line.
-func CheckResultDone(resultPath string) (bool, string) {
+// readResultTrailingLine extracts the last non-empty line of result.md for sentinel matching.
+func readResultTrailingLine(resultPath string) (cleaned string, lastRaw string, errMsg string) {
 	st, err := os.Stat(resultPath)
 	if err != nil || st.IsDir() {
-		return false, "result.md 尚未生成"
+		return "", "", "result.md 尚未生成"
 	}
 	f, err := os.Open(resultPath)
 	if err != nil {
-		return false, fmt.Sprintf("读取 result.md 失败：%v", err)
+		return "", "", fmt.Sprintf("读取 result.md 失败：%v", err)
 	}
 	defer f.Close()
 
@@ -238,12 +238,12 @@ func CheckResultDone(resultPath string) (bool, string) {
 	if st.Size() > tailBytes {
 		offset = st.Size() - tailBytes
 		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return false, fmt.Sprintf("读取 result.md 失败：%v", err)
+			return "", "", fmt.Sprintf("读取 result.md 失败：%v", err)
 		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, tailBytes))
 	if err != nil {
-		return false, fmt.Sprintf("读取 result.md 失败：%v", err)
+		return "", "", fmt.Sprintf("读取 result.md 失败：%v", err)
 	}
 	text := string(raw)
 	if offset > 0 && !strings.Contains(text, "\n") {
@@ -251,7 +251,7 @@ func CheckResultDone(resultPath string) (bool, string) {
 		if runes := []rune(preview); len(runes) > 60 {
 			preview = string(runes[:60])
 		}
-		return false, fmt.Sprintf("result.md 已生成但尚未写完（当前末行：%s）", preview)
+		return "", "", fmt.Sprintf("result.md 已生成但尚未写完（当前末行：%s）", preview)
 	}
 	var last string
 	for _, ln := range strings.Split(text, "\n") {
@@ -261,9 +261,17 @@ func CheckResultDone(resultPath string) (bool, string) {
 		}
 	}
 	if last == "" {
-		return false, "result.md 已创建但内容为空"
+		return "", "", "result.md 已创建但内容为空"
 	}
-	cleaned := strings.Trim(last, "`*_ \t\r")
+	return strings.Trim(last, "`*_ \t\r"), last, ""
+}
+
+// CheckResultDone checks whether result.md exists and ends with a standalone DONE line.
+func CheckResultDone(resultPath string) (bool, string) {
+	cleaned, last, errMsg := readResultTrailingLine(resultPath)
+	if errMsg != "" {
+		return false, errMsg
+	}
 	if cleaned == "DONE" {
 		return true, "DONE"
 	}
@@ -272,6 +280,19 @@ func CheckResultDone(resultPath string) (bool, string) {
 		preview = string(runes[:60])
 	}
 	return false, fmt.Sprintf("result.md 已生成但尚未写完（当前末行：%s）", preview)
+}
+
+// CheckResultBlocked checks whether result.md ends with a standalone BLOCKED sentinel,
+// signaling an unrecoverable blocker so the runner stops waiting immediately.
+func CheckResultBlocked(resultPath string) (bool, string) {
+	cleaned, _, errMsg := readResultTrailingLine(resultPath)
+	if errMsg != "" {
+		return false, errMsg
+	}
+	if cleaned == "BLOCKED" {
+		return true, "BLOCKED"
+	}
+	return false, ""
 }
 
 // StripTrailingDone removes the trailing DONE marker so quality followups can append and re-close.

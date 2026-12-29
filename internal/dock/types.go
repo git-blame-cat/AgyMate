@@ -70,6 +70,7 @@ const (
 	ExitNeedsAttention    = 17
 	ExitConvUnhealthy     = 18
 	ExitConvLost          = 19
+	ExitBlocked           = 20
 	ExitTimeout           = 124
 	ExitInterrupted       = 130
 )

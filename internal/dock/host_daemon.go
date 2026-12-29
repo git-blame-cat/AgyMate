@@ -1,0 +1,275 @@
+package dock
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	hostDaemonFilename      = "host-daemon.json"
+	hostDaemonLabel         = "io.agymate.host-daemon"
+	hostDaemonDialTimeout   = 500 * time.Millisecond
+	hostDaemonCallTimeout   = 630 * time.Second
+	hostDaemonHealthTimeout = 1500 * time.Millisecond
+)
+
+// HostDaemonInfo records the loopback address and bearer token of the unsandboxed host daemon.
+type HostDaemonInfo struct {
+	Addr      string `json:"addr"`
+	Token     string `json:"token"`
+	PID       int    `json:"pid"`
+	StartedAt string `json:"started_at"`
+}
+
+type hostDaemonCallRequest struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
+}
+
+type hostDaemonCallResponse struct {
+	ToolMetric string `json:"tool_metric"`
+	Text       string `json:"text"`
+	IsError    bool   `json:"is_error"`
+	ErrorKind  string `json:"error_kind,omitempty"`
+	Items      int    `json:"items,omitempty"`
+	Unknown    bool   `json:"unknown,omitempty"`
+}
+
+// HostDaemonInfoPath returns ~/.local/share/agymate/dock/host-daemon.json.
+func HostDaemonInfoPath() string {
+	home := hostHome()
+	if home == "" {
+		return filepath.Join(os.TempDir(), hostDaemonFilename)
+	}
+	return filepath.Join(home, ".local", "share", "agymate", "dock", hostDaemonFilename)
+}
+
+// HostDaemonLaunchAgentLabel returns the macOS LaunchAgent label for the host daemon.
+func HostDaemonLaunchAgentLabel() string {
+	return hostDaemonLabel
+}
+
+// ReadHostDaemonInfo loads the active host daemon endpoint and token from disk.
+func ReadHostDaemonInfo() (HostDaemonInfo, error) {
+	raw, err := os.ReadFile(HostDaemonInfoPath())
+	if err != nil {
+		return HostDaemonInfo{}, err
+	}
+	var info HostDaemonInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return HostDaemonInfo{}, err
+	}
+	info.Addr = strings.TrimSpace(info.Addr)
+	info.Token = strings.TrimSpace(info.Token)
+	if info.Addr == "" || info.Token == "" {
+		return HostDaemonInfo{}, errors.New("invalid host-daemon.json")
+	}
+	return info, nil
+}
+
+// ProbeHostDaemon verifies that the local unsandboxed host daemon is alive and authenticated.
+func ProbeHostDaemon(ctx context.Context) (HostDaemonInfo, bool) {
+	info, err := ReadHostDaemonInfo()
+	if err != nil {
+		return HostDaemonInfo{}, false
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, hostDaemonHealthTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+info.Addr+"/health", nil)
+	if err != nil {
+		return info, false
+	}
+	req.Header.Set("Authorization", "Bearer "+info.Token)
+	resp, err := hostDaemonHTTPClient(hostDaemonHealthTimeout).Do(req)
+	if err != nil {
+		return info, false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return info, resp.StatusCode == http.StatusOK
+}
+
+// ServeHostDaemon runs the unsandboxed local HTTP tool execution daemon on 127.0.0.1.
+// Sandboxed Gemini.app gemini-shell-mcp instances forward tools/call here so host_exec
+// and mcp_call execute with full macOS user-session privileges (Keychain, certs, gh, git).
+func ServeHostDaemon(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tokenBytes := make([]byte, 32)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return fmt.Errorf("生成守护随机令牌失败：%w", err)
+	}
+	token := hex.EncodeToString(tokenBytes)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("监听 127.0.0.1 失败：%w", err)
+	}
+	defer ln.Close()
+
+	// 宿主机守护内禁用二次代理，直接在本进程执行全部工具并全局复用 MCP 连接池
+	srvLogic := NewHostDaemonShellMCPServer()
+	defer srvLogic.bridge.Close()
+
+	checkAuth := func(r *http.Request) bool {
+		got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if len(got) != len(token) {
+			return false
+		}
+		return subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !checkAuth(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": os.Getpid()})
+	})
+	mux.HandleFunc("/tools/call", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !checkAuth(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req hostDaemonCallRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4*1024*1024)).Decode(&req); err != nil {
+			http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.Arguments == nil {
+			req.Arguments = map[string]any{}
+		}
+		metric, outcome, unknown := srvLogic.dispatchTool(r.Context(), req.Name, req.Arguments)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(hostDaemonCallResponse{
+			ToolMetric: metric,
+			Text:       outcome.Text,
+			IsError:    outcome.IsError,
+			ErrorKind:  outcome.ErrorKind,
+			Items:      outcome.Items,
+			Unknown:    unknown,
+		})
+	})
+
+	info := HostDaemonInfo{
+		Addr:      ln.Addr().String(),
+		Token:     token,
+		PID:       os.Getpid(),
+		StartedAt: time.Now().Format(time.RFC3339),
+	}
+	infoPath := HostDaemonInfoPath()
+	rawInfo, err := json.MarshalIndent(info, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(infoPath), 0o700); err != nil {
+		return fmt.Errorf("创建守护状态目录失败：%w", err)
+	}
+	if err := AtomicWriteFile(infoPath, append(rawInfo, '\n'), 0o600); err != nil {
+		return fmt.Errorf("写入 %s 失败：%w", infoPath, err)
+	}
+	defer func() {
+		// 仅当磁盘记录仍指向本进程时才清理，避免重启竞态误删新守护的配置
+		if cur, rerr := ReadHostDaemonInfo(); rerr == nil && cur.PID == info.PID {
+			_ = os.Remove(infoPath)
+		}
+	}()
+
+	httpSrv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		if serr := httpSrv.Serve(ln); serr != nil && !errors.Is(serr, http.ErrServerClosed) {
+			errCh <- serr
+			return
+		}
+		errCh <- nil
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutCtx)
+		return nil
+	case serr := <-errCh:
+		return serr
+	}
+}
+
+// tryForwardToolCallToHostDaemon forwards a tool call to the unsandboxed local host daemon.
+// Returns handled=false when the daemon is unavailable so caller seamlessly falls back to local execution.
+func tryForwardToolCallToHostDaemon(ctx context.Context, name string, args map[string]any) (string, shellMCPOutcome, bool, bool) {
+	info, err := ReadHostDaemonInfo()
+	if err != nil {
+		return "", shellMCPOutcome{}, false, false
+	}
+	payload, err := json.Marshal(hostDaemonCallRequest{Name: name, Arguments: args})
+	if err != nil {
+		return "", shellMCPOutcome{}, false, false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+info.Addr+"/tools/call", bytes.NewReader(payload))
+	if err != nil {
+		return "", shellMCPOutcome{}, false, false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+info.Token)
+
+	resp, err := hostDaemonHTTPClient(hostDaemonCallTimeout).Do(req)
+	if err != nil {
+		return "", shellMCPOutcome{}, false, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", shellMCPOutcome{}, false, false
+	}
+	var out hostDaemonCallResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 24*1024*1024)).Decode(&out); err != nil {
+		return "", shellMCPOutcome{}, false, false
+	}
+	return out.ToolMetric, shellMCPOutcome{
+		Text:      out.Text,
+		IsError:   out.IsError,
+		ErrorKind: out.ErrorKind,
+		Items:     out.Items,
+	}, out.Unknown, true
+}
+
+func hostDaemonHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy: nil, // 本机 loopback 直连，绕开系统 HTTP_PROXY/HTTPS_PROXY 避免被 Clash 劫持
+			DialContext: (&net.Dialer{
+				Timeout:   hostDaemonDialTimeout,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+		},
+	}
+}

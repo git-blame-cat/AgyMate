@@ -54,11 +54,12 @@ type shellMCPOutcome struct {
 // local host tools (`host_exec`, `read_log`, `read_files`, `edit_file`, `rg_search`)
 // for Gemini.app Task mode.
 type ShellMCPServer struct {
-	logRoot     string
-	metricsPath string
-	logSeq      atomic.Int64
-	metricsMu   sync.Mutex
-	bridge      *mcpBridgeHub
+	logRoot          string
+	metricsPath      string
+	logSeq           atomic.Int64
+	metricsMu        sync.Mutex
+	bridge           *mcpBridgeHub
+	disableHostProxy bool
 }
 
 // NewShellMCPServer creates a ShellMCPServer configured from standard environment variables.
@@ -69,6 +70,14 @@ func NewShellMCPServer() *ShellMCPServer {
 		bridge:      newMCPBridgeHub(),
 	}
 	s.pruneOldLogs()
+	return s
+}
+
+// NewHostDaemonShellMCPServer creates a ShellMCPServer for the unsandboxed host daemon
+// with local proxy forwarding disabled to avoid self-recursion.
+func NewHostDaemonShellMCPServer() *ShellMCPServer {
+	s := NewShellMCPServer()
+	s.disableHostProxy = true
 	return s
 }
 
@@ -224,7 +233,19 @@ func (s *ShellMCPServer) handleRequest(ctx context.Context, req mcpRequest) (mcp
 			params.Arguments = map[string]any{}
 		}
 		start := time.Now()
-		toolMetric, outcome, unknown := s.dispatchTool(ctx, params.Name, params.Arguments)
+		var (
+			toolMetric string
+			outcome    shellMCPOutcome
+			unknown    bool
+			forwarded  bool
+		)
+		// 优先转发至非沙箱宿主机守护执行（拥有完整 macOS Keychain / 系统证书 / 宿主权限）；守护离线时自动回退本地执行
+		if !s.disableHostProxy {
+			toolMetric, outcome, unknown, forwarded = tryForwardToolCallToHostDaemon(ctx, params.Name, params.Arguments)
+		}
+		if !forwarded {
+			toolMetric, outcome, unknown = s.dispatchTool(ctx, params.Name, params.Arguments)
+		}
 		if unknown {
 			return mcpResponse{
 				JSONRPC: "2.0",

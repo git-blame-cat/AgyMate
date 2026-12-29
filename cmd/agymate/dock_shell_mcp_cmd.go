@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -136,4 +138,101 @@ func smokeTestShellMCPWrapper(wrapperPath string) error {
 		}
 	}
 	return nil
+}
+
+func cmdDockHostDaemon() *cobra.Command {
+	return &cobra.Command{
+		Use:   "host-daemon",
+		Short: "运行非沙箱宿主机工具执行守护（供沙箱内 gemini-shell-mcp 转发 host_exec / mcp_call）",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			return dock.ServeHostDaemon(ctx)
+		},
+	}
+}
+
+func cmdDockInstallHostDaemon() *cobra.Command {
+	var nativeBin string
+	cmd := &cobra.Command{
+		Use:   "install-host-daemon",
+		Short: "安装并启动 macOS LaunchAgent 宿主机脱沙箱守护（拥有完整 Keychain 与系统证书权限）",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if runtime.GOOS != "darwin" {
+				return fmt.Errorf("install-host-daemon 仅支持 macOS")
+			}
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(nativeBin) == "" {
+				nativeBin = filepath.Join(home, ".local", "bin", "agymate")
+				if _, statErr := os.Stat(nativeBin); statErr != nil {
+					if exe, exeErr := os.Executable(); exeErr == nil {
+						nativeBin = exe
+					}
+				}
+			}
+			label := dock.HostDaemonLaunchAgentLabel()
+			agentsDir := filepath.Join(home, "Library", "LaunchAgents")
+			logDir := filepath.Join(home, ".local", "share", "agymate", "dock", "state")
+			if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+				return err
+			}
+			if err := os.MkdirAll(logDir, 0o700); err != nil {
+				return err
+			}
+			plistPath := filepath.Join(agentsDir, label+".plist")
+			logPath := filepath.Join(logDir, "host-daemon.log")
+			plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>%s</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>%s</string>
+		<string>dock</string>
+		<string>host-daemon</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>StandardOutPath</key>
+	<string>%s</string>
+	<key>StandardErrorPath</key>
+	<string>%s</string>
+</dict>
+</plist>
+`, label, nativeBin, logPath, logPath)
+			if err := dock.AtomicWriteFile(plistPath, []byte(plist), 0o644); err != nil {
+				return fmt.Errorf("写入 %s 失败：%w", plistPath, err)
+			}
+			guiDomain := "gui/" + strconv.Itoa(os.Getuid())
+			// 先卸载旧实例（若不存在则忽略），再重新加载以应用最新二进制
+			_ = exec.Command("launchctl", "bootout", guiDomain+"/"+label).Run()
+			if out, err := exec.Command("launchctl", "bootstrap", guiDomain, plistPath).CombinedOutput(); err != nil {
+				return fmt.Errorf("launchctl bootstrap 失败：%w (%s)", err, strings.TrimSpace(string(out)))
+			}
+			_ = exec.Command("launchctl", "kickstart", "-k", guiDomain+"/"+label).Run()
+
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if info, ok := dock.ProbeHostDaemon(context.Background()); ok {
+					fmt.Printf("✓ 宿主机脱沙箱守护已就绪：%s（PID=%d，addr=%s）\n", label, info.PID, info.Addr)
+					return nil
+				}
+				time.Sleep(150 * time.Millisecond)
+			}
+			return fmt.Errorf("宿主机守护已加载但健康检查超时，请查看日志：%s", logPath)
+		},
+	}
+	cmd.Flags().StringVar(&nativeBin, "native-bin", "", "agymate 可执行文件路径（默认 ~/.local/bin/agymate）")
+	return cmd
 }

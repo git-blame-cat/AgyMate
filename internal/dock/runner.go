@@ -1784,6 +1784,63 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 			}
 		}
 
+		// 检测到末行 BLOCKED 硬阻塞哨兵时立即提前交卷，不再空等超时或无意义续跑催促
+		if blocked, _ := CheckResultBlocked(resultPath); blocked {
+			if !sleepCtx(ctx, time.Duration(DoneRecheckDelaySec*float64(time.Second))) {
+				continue
+			}
+			if blocked2, _ := CheckResultBlocked(resultPath); blocked2 {
+				fVal := false
+				leaseLastDone = &fVal
+				leaseLastOutcome = "blocked"
+				blockedTime := time.Now()
+				el := round2(blockedTime.Sub(startedTime).Seconds())
+				rc := ExitBlocked
+				reason := fmt.Sprintf("任务 %s 报告硬阻塞（BLOCKED），已提前结束等待并交回受阻报告", taskID)
+				state.Status = "failed"
+				state.AppState = "blocked"
+				state.AppCheckedAt = blockedTime.Format("2006-01-02T15:04:05")
+				state.FinishedAt = state.AppCheckedAt
+				state.Error = reason
+				state.ElapsedSec = &el
+				state.GenerateSeconds = el
+				state.ContinueCount = continueCount
+				state.RedispatchCount = redispatchCount
+				state.Steered = steeredCount
+				state.Extended = extendedCount
+				state.ExitCode = &rc
+				saveTaskState(stateFile, state)
+				e.RegisterOutcome(taskID, "blocked")
+				resText, _ := os.ReadFile(resultPath)
+				e.logf("任务 %s 检测到末行 BLOCKED，提前交卷（耗时 %s）。", taskID, FormatDuration(el))
+				e.emit(Event{
+					Kind:       EventTaskFailed,
+					Timestamp:  blockedTime,
+					TaskID:     taskID,
+					ConvID:     activeConvID,
+					Dir:        projectDir,
+					ResultPath: resultPath,
+					Title:      firstNonEmptyStr(convTitle, filepath.Base(projectDir)),
+					Message:    reason,
+					ElapsedSec: el,
+					ExitCode:   rc,
+				})
+				return RunResult{
+					ExitCode:   rc,
+					TaskID:     taskID,
+					ConvID:     activeConvID,
+					ResultPath: resultPath,
+					ResultText: string(resText),
+					Status:     "failed",
+					AppState:   "blocked",
+					MountDir:   actualMount,
+					ElapsedSec: el,
+					Error:      reason,
+					StateFile:  stateFile,
+				}
+			}
+		}
+
 		// Consume mid-flight steer file if present
 		if steerFilePath != "" && activeConvID != "" {
 			if st, serr := os.Stat(steerFilePath); serr == nil && !st.IsDir() {
@@ -2091,6 +2148,10 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 						saveTaskState(stateFile, state)
 						continue
 					}
+					if blockedNow, _ := CheckResultBlocked(resultPath); blockedNow {
+						saveTaskState(stateFile, state)
+						continue
+					}
 					if nowTS-needsAttentionSince >= needsAttentionFailSec {
 						fVal := false
 						leaseLastDone = &fVal
@@ -2131,6 +2192,10 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 					state.NeedsAttentionSince = ""
 					doneNow, detailNow := CheckResultDone(resultPath)
 					if doneNow {
+						saveTaskState(stateFile, state)
+						continue
+					}
+					if blockedNow, _ := CheckResultBlocked(resultPath); blockedNow {
 						saveTaskState(stateFile, state)
 						continue
 					}

@@ -209,6 +209,7 @@ install-dock: build
 		mv -f "$$TMP_CLI" "$$HOME/.local/bin/$(BINARY)" || (rm -f "$$TMP_CLI"; exit 1)
 	@"$$HOME/.local/bin/$(BINARY)" dock install-shim >/dev/null
 	@"$$HOME/.local/bin/$(BINARY)" dock build-helper
+	@"$$HOME/.local/bin/$(BINARY)" dock install-host-daemon
 	@"$$HOME/.local/bin/$(BINARY)" dock check
 
 clean:
