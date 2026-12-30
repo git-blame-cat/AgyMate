@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -814,6 +815,48 @@ func (s *ShellMCPServer) recordMetric(tool string, durationMs int, ok bool, errK
 	_, _ = f.Write(append(raw, '\n'))
 }
 
+var (
+	loginShellPathOnce   sync.Once
+	cachedLoginShellPath []string
+)
+
+// resolveLoginShellPath 在非 Windows 环境下一次性探测用户登录 shell 的 PATH，
+// 解决 macOS LaunchAgent（host-daemon）缺失 Homebrew Android SDK / Volta / JDK 等用户 PATH 的问题。
+func resolveLoginShellPath() []string {
+	loginShellPathOnce.Do(func() {
+		if runtime.GOOS == "windows" {
+			return
+		}
+		shell := strings.TrimSpace(os.Getenv("SHELL"))
+		if shell == "" {
+			shell = "/bin/zsh"
+		}
+		if _, err := os.Stat(shell); err != nil {
+			shell = "/bin/zsh"
+		}
+		const marker = "__AGYMATE_PATH__"
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, shell, "-lc", `printf '`+marker+`%s`+marker+`' "$PATH"`)
+		out, err := cmd.Output()
+		if err != nil {
+			return
+		}
+		s := string(out)
+		start := strings.Index(s, marker)
+		if start < 0 {
+			return
+		}
+		rest := s[start+len(marker):]
+		end := strings.Index(rest, marker)
+		if end <= 0 {
+			return
+		}
+		cachedLoginShellPath = filepath.SplitList(rest[:end])
+	})
+	return cachedLoginShellPath
+}
+
 func buildShellMCPEnv() []string {
 	envMap := map[string]string{}
 	for _, kv := range os.Environ() {
@@ -844,7 +887,11 @@ func buildShellMCPEnv() []string {
 	}
 	seen := map[string]bool{}
 	var merged []string
-	for _, p := range append(preferred, filepath.SplitList(envMap["PATH"])...) {
+	allParts := make([]string, 0, len(preferred)+len(cachedLoginShellPath)+16)
+	allParts = append(allParts, resolveLoginShellPath()...)
+	allParts = append(allParts, preferred...)
+	allParts = append(allParts, filepath.SplitList(envMap["PATH"])...)
+	for _, p := range allParts {
 		p = strings.TrimSpace(p)
 		if p == "" || seen[p] {
 			continue
