@@ -453,7 +453,7 @@ func restorePreviousNonGeminiApp(_ prevApp: NSRunningApplication, geminiPID: pid
     return prevApp.activate(options: NSApplication.ActivationOptions(rawValue: 2))
 }
 
-/// 操作结束后立刻退居后台并恢复桌面原状（目标打断 < 1s）：退后/恢复 Gemini + 切回原非 Gemini 应用并恢复键盘焦点。
+/// 操作结束后立刻退居后台并恢复桌面原状（目标打断 < 1s）：退后/恢复 Gemini + 仅在 Gemini 确实抢占前台时切回原非 Gemini 应用与键盘焦点。
 func restoreDesktopAfterFolderMenu(
     snapshot: DesktopSnapshot,
     app: NSRunningApplication,
@@ -467,28 +467,37 @@ func restoreDesktopAfterFolderMenu(
         hasPrevFocus: snapshot.prevFocusedElement != nil,
         alwaysBackground: alwaysBackground
     )
+    // 必须在 hide_gemini 之前快照当前前台：仅当此刻前台真的变成了 Gemini.app，才归还原 App 与焦点；
+    // 避免纯后台 reuse/continue-conv 结束时把几秒前的旧 App/旧输入框强行拉回前台打断用户。
+    let frontNow = NSWorkspace.shared.frontmostApplication
+    let geminiStoleFocus = (frontNow?.bundleIdentifier == kGeminiBundleID || frontNow?.processIdentifier == app.processIdentifier)
     var executed: [String] = []
     for step in planned {
         switch step {
         case "minimize_gemini":
-            if let mw = getMainWindow(axApp) {
+            if let mw = getMainWindow(axApp), axBool(mw, kAXMinimizedAttribute) != true {
                 if AXUIElementSetAttributeValue(mw, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
                     executed.append(step)
                 }
             }
         case "hide_gemini":
+            // 已处于隐藏态时幂等跳过，避免无意义重复触发系统窗口事件
+            if app.isHidden {
+                continue
+            }
             let axHidden = AXUIElementSetAttributeValue(axApp, kAXHiddenAttribute as CFString, kCFBooleanTrue) == .success
             let appHidden = app.hide()
             if axHidden || appHidden {
                 executed.append(step)
             }
         case "reactivate_prev_app":
-            if let prevApp = snapshot.prevNonGeminiApp,
+            if geminiStoleFocus,
+               let prevApp = snapshot.prevNonGeminiApp,
                restorePreviousNonGeminiApp(prevApp, geminiPID: app.processIdentifier) {
                 executed.append(step)
             }
         case "restore_prev_focus":
-            if let focusedEl = snapshot.prevFocusedElement {
+            if geminiStoleFocus, let focusedEl = snapshot.prevFocusedElement {
                 if AXUIElementSetAttributeValue(focusedEl, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
                     executed.append(step)
                 }
@@ -498,7 +507,7 @@ func restoreDesktopAfterFolderMenu(
         }
     }
     let elapsed = (Date().timeIntervalSince(t0) * 1000.0).rounded() / 1000.0
-    return (!executed.isEmpty || planned.isEmpty, executed, elapsed)
+    return (!executed.isEmpty || planned.isEmpty || !geminiStoleFocus, executed, elapsed)
 }
 
 /// 仅用于显式一次性 prepare-pool 建槽或显式传 --allow-folder-menu。
