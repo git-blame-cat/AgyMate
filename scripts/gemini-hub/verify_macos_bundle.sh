@@ -2,7 +2,7 @@
 set -euo pipefail
 
 APP_PATH="${1:?Usage: verify_macos_bundle.sh <path/to/Gemini Hub.app>}"
-EXPECTED_AUTHORITY="${GEMINI_HUB_SIGNING_IDENTITY:-Mac Development: git-blame-cat Self-Signed}"
+EXPECTED_AUTHORITY="${GEMINI_HUB_SIGNING_IDENTITY:-macOS Release}"
 
 if [[ ! -d "${APP_PATH}" ]]; then
   echo "Error: 未找到 ${APP_PATH}" >&2

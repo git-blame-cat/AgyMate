@@ -71,7 +71,7 @@ build-app: build-desktop
 		'<key>NSHighResolutionCapable</key><true/>' \
 		'<key>NSPrincipalClass</key><string>NSApplication</string>' \
 		'</dict></plist>' > bin/AgyMate.app/Contents/Info.plist
-	@SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:-Mac Development: git-blame-cat Self-Signed}"; \
+	@SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:-macOS Release}"; \
 		if [ "$$SIGN_ID" != "-" ] && ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$$SIGN_ID"; then \
 			echo "error: 未在钥匙串找到固定代码签名证书 '$$SIGN_ID'，拒绝静默回退到 ad-hoc 签名（如需临时 ad-hoc 请显式传 AGYMATE_CODESIGN_IDENTITY=-）" >&2; exit 1; \
 		fi; \
@@ -99,7 +99,7 @@ install-app: build build-app
 		fi
 	@mkdir -p "$$HOME/.local/bin"
 	@TMP_CLI="$$HOME/.local/bin/.$(BINARY).new.$$$$"; \
-		SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:-Mac Development: git-blame-cat Self-Signed}"; \
+		SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:-macOS Release}"; \
 		if [ "$$SIGN_ID" != "-" ] && ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$$SIGN_ID"; then \
 			echo "error: 未在钥匙串找到固定代码签名证书 '$$SIGN_ID'，拒绝静默回退到 ad-hoc 签名（如需临时 ad-hoc 请显式传 AGYMATE_CODESIGN_IDENTITY=-）" >&2; exit 1; \
 		fi; \
@@ -214,7 +214,7 @@ install:
 install-dock: build
 	@mkdir -p "$$HOME/.local/bin"
 	@TMP_CLI="$$HOME/.local/bin/.$(BINARY).new.$$$$"; \
-		SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:-Mac Development: git-blame-cat Self-Signed}"; \
+		SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:-macOS Release}"; \
 		if [ "$$SIGN_ID" != "-" ] && ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$$SIGN_ID"; then \
 			echo "error: 未在钥匙串找到固定代码签名证书 '$$SIGN_ID'，拒绝静默回退到 ad-hoc 签名（如需临时 ad-hoc 请显式传 AGYMATE_CODESIGN_IDENTITY=-）" >&2; exit 1; \
 		fi; \

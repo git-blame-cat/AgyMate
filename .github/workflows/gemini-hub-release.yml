@@ -65,7 +65,7 @@ jobs:
         run: |
           if [ -n "$MACOS_CERTIFICATE_P12" ] && [ -n "$MACOS_CERTIFICATE_PASSWORD" ]; then
             bash scripts/gemini-hub/trust_macos_release_certificate.sh
-            SIGN_ID="${MACOS_SIGN_IDENTITY:-Mac Development: git-blame-cat Self-Signed}"
+            SIGN_ID="${MACOS_SIGN_IDENTITY:-macOS Release}"
             echo "GEMINI_HUB_SIGNING_IDENTITY=${SIGN_ID}" >> "$GITHUB_ENV"
           else
             echo "Notice: MACOS_CERTIFICATE_P12 not set; falling back to ad-hoc signing."

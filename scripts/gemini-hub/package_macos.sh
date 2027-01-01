@@ -7,7 +7,7 @@ VER_DEFAULT="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([^"]*\)
 VERSION="${GEMINI_HUB_VERSION:-${VER_DEFAULT:-0.1.0}}"
 OUT_DIR="${GEMINI_HUB_OUT_DIR:-${ROOT_DIR}/dist/gemini-hub}"
 APP_DIR="${OUT_DIR}/GeminiHub.app"
-SIGNING_IDENTITY="${GEMINI_HUB_SIGNING_IDENTITY:-${AGYMATE_CODESIGN_IDENTITY:-Mac Development: git-blame-cat Self-Signed}}"
+SIGNING_IDENTITY="${GEMINI_HUB_SIGNING_IDENTITY:-${AGYMATE_CODESIGN_IDENTITY:-macOS Release}}"
 SKIP_DMG="${GEMINI_HUB_SKIP_DMG:-0}"
 
 if [[ "${ARCH}" == "arm64" ]]; then
