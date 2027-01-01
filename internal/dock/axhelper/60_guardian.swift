@@ -52,7 +52,6 @@ final class GuardianController {
         kAXWindowCreatedNotification,
         kAXSheetCreatedNotification,
         kAXFocusedUIElementChangedNotification,
-        kAXLayoutChangedNotification,
         kAXTitleChangedNotification,
         kAXMainWindowChangedNotification,
     ]

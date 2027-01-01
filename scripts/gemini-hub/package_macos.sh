@@ -63,28 +63,12 @@ swiftc -O \
   "${ROOT_DIR}"/internal/dock/axhelper/*.swift \
   -o "${APP_DIR}/Contents/MacOS/gemini-ax-helper"
 
-# 提供无参数原生 MCP 入口，供 Gemini.app 本地 MCP 直接指向 App 包内二进制
-SHELL_MCP_SRC="$(mktemp /tmp/gemini-shell-mcp-launcher.XXXXXX.swift)"
-cat > "${SHELL_MCP_SRC}" << 'SWIFT_EOF'
-import Foundation
-let selfURL = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-let serverPath = selfURL.deletingLastPathComponent().appendingPathComponent("gemini-hub-server").path
-var argv: [UnsafeMutablePointer<CChar>?] = [strdup(serverPath), strdup("shell-mcp")]
-for arg in CommandLine.arguments.dropFirst() {
-    argv.append(strdup(arg))
-}
-argv.append(nil)
-execv(serverPath, &argv)
-fputs("failed to exec \(serverPath): \(String(cString: strerror(errno)))\n", stderr)
-exit(127)
-SWIFT_EOF
-swiftc -O -target "${SWIFT_TARGET}" -framework Foundation -o "${APP_DIR}/Contents/MacOS/gemini-shell-mcp" "${SHELL_MCP_SRC}"
-rm -f "${SHELL_MCP_SRC}"
+# 通过同目录软链复用 gemini-hub-server（其会按 argv[0] 自动进入 shell-mcp 模式），避免多编译签名一个小壳
+ln -sfn gemini-hub-server "${APP_DIR}/Contents/MacOS/gemini-shell-mcp"
 
 chmod 755 \
   "${APP_DIR}/Contents/MacOS/Gemini Hub" \
-  "${APP_DIR}/Contents/MacOS/gemini-ax-helper" \
-  "${APP_DIR}/Contents/MacOS/gemini-shell-mcp"
+  "${APP_DIR}/Contents/MacOS/gemini-ax-helper"
 
 ICON_PNG="${ROOT_DIR}/internal/gui/icon-1024.png"
 if [[ -f "${ICON_PNG}" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
@@ -130,7 +114,6 @@ if [[ "${SIGNING_IDENTITY}" != "-" ]]; then
   fi
   codesign --force "${SIGN_ARGS[@]}" --identifier io.agymate.cli --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/agymate"
   codesign --force "${SIGN_ARGS[@]}" --identifier io.agymate.dock.ax-helper --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/gemini-ax-helper"
-  codesign --force "${SIGN_ARGS[@]}" --identifier io.geminihub.shell-mcp --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/gemini-shell-mcp"
   codesign --force "${SIGN_ARGS[@]}" --identifier io.geminihub.server --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/gemini-hub-server"
   codesign --force "${SIGN_ARGS[@]}" --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/Gemini Hub"
   codesign --force "${SIGN_ARGS[@]}" --sign "${SIGN_TARGET}" "${APP_DIR}"

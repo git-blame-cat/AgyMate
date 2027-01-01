@@ -212,8 +212,23 @@ func cmdDockInstallHostDaemon() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var programArgs []string
 			if strings.TrimSpace(nativeBin) == "" {
-				nativeBin = config.ResolveCLIBinary(home, "")
+				serverCand := "/Applications/GeminiHub.app/Contents/MacOS/gemini-hub-server"
+				if st, err := os.Stat(serverCand); err == nil && !st.IsDir() {
+					programArgs = []string{serverCand, "host-daemon"}
+				} else {
+					nativeBin = config.ResolveCLIBinary(home, "")
+					programArgs = []string{nativeBin, "dock", "host-daemon"}
+				}
+			} else if filepath.Base(nativeBin) == "gemini-hub-server" {
+				programArgs = []string{nativeBin, "host-daemon"}
+			} else {
+				programArgs = []string{nativeBin, "dock", "host-daemon"}
+			}
+			var argsXML strings.Builder
+			for _, a := range programArgs {
+				argsXML.WriteString("\n\t\t<string>" + a + "</string>")
 			}
 			label := dock.HostDaemonLaunchAgentLabel()
 			agentsDir := filepath.Join(home, "Library", "LaunchAgents")
@@ -233,10 +248,7 @@ func cmdDockInstallHostDaemon() *cobra.Command {
 	<key>Label</key>
 	<string>%s</string>
 	<key>ProgramArguments</key>
-	<array>
-		<string>%s</string>
-		<string>dock</string>
-		<string>host-daemon</string>
+	<array>%s
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -252,7 +264,7 @@ func cmdDockInstallHostDaemon() *cobra.Command {
 	<string>%s</string>
 </dict>
 </plist>
-`, label, nativeBin, logPath, logPath)
+`, label, argsXML.String(), logPath, logPath)
 			if err := dock.AtomicWriteFile(plistPath, []byte(plist), 0o644); err != nil {
 				return fmt.Errorf("写入 %s 失败：%w", plistPath, err)
 			}

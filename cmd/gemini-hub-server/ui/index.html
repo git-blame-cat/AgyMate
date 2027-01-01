@@ -151,7 +151,7 @@
       <div id="globalDot" class="brand-dot"></div>
       <h1>Gemini Hub</h1>
       <span id="verBadge" class="ver">v--</span>
-      <span id="updateBadge" class="badge neutral" style="display:none"></span>
+      <button id="updateBadge" class="badge warn" style="display:none;border:none;cursor:pointer" onclick="applyUpdate()"></button>
     </div>
     <div class="toolbar">
       <span id="lastSync" class="meta mono">同步中…</span>
@@ -301,7 +301,8 @@ function render(s) {
   if (s.update && s.update.hasUpdate) {
     ub.style.display = 'inline-flex';
     ub.className = 'badge warn';
-    ub.textContent = '发现新版 v' + s.update.latest;
+    ub.textContent = s.update.canInstall ? ('立即更新 v' + s.update.latest) : ('发现新版 v' + s.update.latest);
+    ub.disabled = !s.update.canInstall;
   } else {
     ub.style.display = 'none';
   }
@@ -509,6 +510,20 @@ async function runGC() {
     await fetchStatus(false);
   } catch (e) { toast('清理失败: ' + e.message); }
   finally { btn.disabled = false; btn.textContent = '清理旧任务 (GC)'; }
+}
+
+async function applyUpdate() {
+  const btn = document.getElementById('updateBadge');
+  if (!btn || btn.disabled) return;
+  const oldTxt = btn.textContent;
+  btn.disabled = true; btn.textContent = '更新中…';
+  try {
+    const res = await api('/api/action/update', { method: 'POST' });
+    toast(`已更新至 v${res.version || ''}，正在重启面板…`);
+  } catch (e) {
+    toast('更新失败: ' + e.message);
+    btn.disabled = false; btn.textContent = oldTxt;
+  }
 }
 
 fetchStatus(false);
