@@ -2,6 +2,8 @@ name: Gemini Hub Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "gemini-hub-v*"
   workflow_dispatch:
@@ -10,6 +12,10 @@ on:
         description: "Release version without prefix (e.g. 0.1.0); defaults to internal/version/version.go"
         required: false
         type: string
+
+concurrency:
+  group: gemini-hub-release-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -59,7 +65,7 @@ jobs:
             echo "GEMINI_HUB_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
           fi
 
-      - name: Build and verify Gemini Hub.app (arm64 & x64)
+      - name: Build and verify GeminiHub.app (arm64 & x64)
         run: |
           GEMINI_HUB_ARCH=arm64 GEMINI_HUB_VERSION="${RELEASE_VER}" bash scripts/gemini-hub/package_macos.sh
           GEMINI_HUB_ARCH=amd64 GEMINI_HUB_VERSION="${RELEASE_VER}" bash scripts/gemini-hub/package_macos.sh
