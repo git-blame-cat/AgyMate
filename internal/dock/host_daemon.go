@@ -148,6 +148,7 @@ func ServeHostDaemon(ctx context.Context) error {
 	// 宿主机守护内禁用二次代理，直接在本进程执行全部工具并全局复用 MCP 连接池
 	srvLogic := NewHostDaemonShellMCPServer()
 	defer srvLogic.bridge.Close()
+	go srvLogic.WarmupMCPToolCache(ctx)
 
 	checkAuth := func(r *http.Request) bool {
 		got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))

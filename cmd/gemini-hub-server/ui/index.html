@@ -143,6 +143,16 @@
   .toast.show { opacity: 0.94; }
   .empty { color: var(--muted); padding: 12px 4px; font-size: 12px; }
   .dir-cell { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prefill-row {
+    margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--card-border);
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted);
+  }
+  .prefill-row input[type="text"] {
+    flex: 1; min-width: 120px; padding: 3px 6px; border-radius: 6px;
+    border: 1px solid var(--card-border); background: var(--bg); color: var(--text);
+    font-family: var(--mono); font-size: 11.5px;
+  }
+  .prefill-row button { padding: 3px 8px; font-size: 11px; }
 </style>
 </head>
 <body>
@@ -210,6 +220,14 @@
         <button id="btnModeAll" class="subtle" onclick="setGuardianMode('all')">all</button>
         <button id="btnModePause" class="subtle" onclick="setGuardianMode('pause')">pause</button>
       </div>
+      <div class="prefill-row">
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer">
+          <input id="prefillToggle" type="checkbox" checked onchange="savePrefill()" />
+          <span>新会话预填</span>
+        </label>
+        <input id="prefillText" type="text" value="@gemini-shell-mcp " placeholder="@gemini-shell-mcp " />
+        <button class="subtle" onclick="savePrefill()">保存</button>
+      </div>
     </div>
   </section>
 
@@ -236,7 +254,10 @@
     <div class="card">
       <div class="card-title">
         <span>MCP 工具调用 (24h)</span>
-        <span id="mcpBadge" class="badge neutral">--</span>
+        <div style="display:flex;align-items:center;gap:6px">
+          <button id="btnRefreshMcpCache" class="subtle" style="padding:3px 8px;font-size:11px" onclick="refreshMcpCache()">刷新缓存</button>
+          <span id="mcpBadge" class="badge neutral">--</span>
+        </div>
       </div>
       <div id="mcpMeta" class="meta" style="margin-bottom:4px">--</div>
       <div id="mcpPills" class="pills"></div>
@@ -248,6 +269,21 @@
           <tbody id="mcpBody"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
         </table>
       </div>
+    </div>
+  </section>
+
+  <section class="card" style="margin-bottom:14px">
+    <div class="card-title">
+      <span>最近审批记录 (24h)</span>
+      <span id="approvalsSummary" class="meta mono">--</span>
+    </div>
+    <div class="scroll-box" style="max-height:190px">
+      <table>
+        <thead>
+          <tr><th>时间</th><th>决策</th><th>卡片 / 对象</th><th>分类</th></tr>
+        </thead>
+        <tbody id="approvalsBody"><tr><td colspan="4" class="empty">暂无审批记录</td></tr></tbody>
+      </table>
     </div>
   </section>
 
@@ -330,9 +366,10 @@ function render(s) {
   // Host Daemon
   const hd = s.hostDaemon || {};
   if (hd.healthy) {
-    setBadge('hdBadge', '正常', 'ok');
+    setBadge('hdBadge', hd.embedded ? '内置正常' : '正常', 'ok');
     document.getElementById('hdKpi').textContent = 'PID ' + hd.pid;
-    document.getElementById('hdMeta').innerHTML = `<span class="mono">${esc(hd.addr)}</span> · 运行 ${esc(hd.uptime || '<1分钟')}`;
+    const modePrefix = hd.embedded ? '内置于 GeminiHub.app · ' : '';
+    document.getElementById('hdMeta').innerHTML = `${modePrefix}<span class="mono">${esc(hd.addr)}</span> · 运行 ${esc(hd.uptime || '<1分钟')}`;
   } else {
     setBadge('hdBadge', '离线', 'err');
     document.getElementById('hdKpi').textContent = '未连接';
@@ -353,11 +390,12 @@ function render(s) {
 
   // Guardian
   const gd = s.guardian || {};
-  const gInstalled = !!gd.launchAgentInstalled;
-  latestGuardian = Object.assign({}, gd, { installed: gInstalled });
+  const gEmbedded = !!s.guardianEmbedded;
+  const gInstalled = gEmbedded || !!gd.launchAgentInstalled;
+  latestGuardian = Object.assign({}, gd, { installed: gInstalled, embedded: gEmbedded });
   const gRunning = !!(gd.running || (gInstalled && (gd.state === 'running' || gd.state === 'active' || gd.state === 'idle')));
   if (gInstalled && gRunning && gd.trusted !== false) {
-    setBadge('guardBadge', '常驻运行', 'ok');
+    setBadge('guardBadge', gEmbedded ? '内置运行' : '常驻运行', 'ok');
     document.getElementById('guardKpi').textContent = '模式 ' + (gd.mode || 'managed') + (gd.pid ? (' · PID ' + gd.pid) : '');
   } else if (gInstalled) {
     setBadge('guardBadge', gd.trusted === false ? '待授辅助功能' : (gd.state || '启动中'), 'warn');
@@ -370,7 +408,7 @@ function render(s) {
     document.getElementById('guardKpi').textContent = '按需模式';
   }
   document.getElementById('guardMeta').textContent = gInstalled
-    ? `常驻守护已安装 · 已审批 ${gd.approvedCount || 0} 次`
+    ? `${gEmbedded ? '内置于 GeminiHub.app' : '常驻守护已安装'} · 已审批 ${gd.approvedCount || 0} 次`
     : '未装常驻守护，仅 dock 派发任务时临时审批';
   const tBtn = document.getElementById('btnGuardToggle');
   tBtn.textContent = gInstalled ? '停止常驻' : '开启常驻';
@@ -379,6 +417,34 @@ function render(s) {
     const el = document.getElementById('btnMode' + m.charAt(0).toUpperCase() + m.slice(1));
     el.className = (gd.mode === m) ? 'active' : 'subtle';
   });
+  const pol = gd.policy || {};
+  const pfToggle = document.getElementById('prefillToggle');
+  const pfText = document.getElementById('prefillText');
+  const pfEnabled = (pol.prefill_new_chat_mcp !== undefined) ? !!pol.prefill_new_chat_mcp : true;
+  const pfVal = (typeof pol.prefill_new_chat_text === 'string') ? pol.prefill_new_chat_text : '@gemini-shell-mcp ';
+  if (pfToggle && document.activeElement !== pfToggle) pfToggle.checked = pfEnabled;
+  if (pfText && document.activeElement !== pfText) pfText.value = pfVal;
+
+  const approvals = gd.recentApprovals || [];
+  document.getElementById('approvalsSummary').textContent = `已审批 ${gd.approvedCount || 0} · 拦截 ${gd.blockedCount || 0}`;
+  setHTMLIfChanged('approvalsBody', approvals.length ? approvals.slice(0, 15).map(a => {
+    const dec = a.decision || '-';
+    const decCls = dec === 'approved' ? 'ok' : (dec === 'blocked' ? 'err' : 'warn');
+    let tm = '-';
+    if (typeof a.isoTimestamp === 'string' && a.isoTimestamp) {
+      tm = a.isoTimestamp.replace(/^.*T/, '').replace(/(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/, '');
+    } else if (typeof a.timestamp === 'number' && a.timestamp > 0) {
+      tm = new Date(a.timestamp * 1000).toTimeString().slice(0, 8);
+    }
+    const subj = a.title || a.tool || a.reason || '-';
+    const cat = [a.category, a.tool].filter(Boolean).join(' · ') || '-';
+    return `<tr>
+      <td class="mono">${esc(tm)}</td>
+      <td><span class="badge ${decCls}">${esc(dec)}</span></td>
+      <td class="dir-cell" title="${esc(subj)}">${esc(subj)}</td>
+      <td class="mono">${esc(cat)}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="4" class="empty">暂无审批记录</td></tr>');
 
   // Pool & Tasks（仅在内容变化时更新，避免无谓重绘与打断滚动）
   const pool = s.convPool || [];
@@ -498,6 +564,30 @@ async function toggleGuardian() {
     await fetchStatus(false);
   } catch (e) { toast('操作失败: ' + e.message); }
   finally { btn.disabled = false; }
+}
+
+async function savePrefill() {
+  const enabled = !!document.getElementById('prefillToggle')?.checked;
+  const text = document.getElementById('prefillText')?.value ?? '';
+  try {
+    await api('/api/action/guardian-prefill', {
+      method: 'POST',
+      body: JSON.stringify({ enabled, text }),
+    });
+    toast(enabled ? '新会话预填已保存' : '已关闭新会话预填');
+    await fetchStatus(false);
+  } catch (e) { toast('保存失败: ' + e.message); }
+}
+
+async function refreshMcpCache() {
+  const btn = document.getElementById('btnRefreshMcpCache');
+  btn.disabled = true; btn.textContent = '刷新中…';
+  try {
+    const res = await api('/api/action/refresh-mcp-cache', { method: 'POST' });
+    const failCount = (res.failed || []).length;
+    toast(`已刷新 ${res.refreshed || 0} 个外部 MCP 缓存` + (failCount ? `（失败 ${failCount} 个）` : ''));
+  } catch (e) { toast('刷新失败: ' + e.message); }
+  finally { btn.disabled = false; btn.textContent = '刷新缓存'; }
 }
 
 async function runGC() {

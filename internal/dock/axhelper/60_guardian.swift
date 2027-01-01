@@ -46,6 +46,9 @@ final class GuardianController {
     var clickHistory: [String: [TimeInterval]] = [:]
     var trippedUntil: [String: TimeInterval] = [:]
     var convBackoffUntil: [String: TimeInterval] = [:]
+    // 仅在新会话首次出现时自动预填一次 @gemini-shell-mcp ，用户手动清空后绝不反复回填
+    var prefilledCurrentNewChat: Bool = false
+    var lastPrefilledTextAreaHash: CFHashCode? = nil
 
     static let observedNotifications: [String] = [
         kAXCreatedNotification,
@@ -374,6 +377,43 @@ final class GuardianController {
         debounceTimer = timer
     }
 
+    func prefillNewChatMCPPrefixIfNeeded(window mw: AXUIElement, sidebarItems: [SidebarConvItem], curCid: String?) {
+        if curCid != nil {
+            prefilledCurrentNewChat = false
+            lastPrefilledTextAreaHash = nil
+            return
+        }
+        guard policy.prefill_new_chat_mcp else { return }
+        let prefix = policy.prefill_new_chat_text
+        guard !prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !sidebarItems.isEmpty else { return }
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == kGeminiBundleID else { return }
+        let sinceKey = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        if sinceKey >= 0 && sinceKey < 0.35 { return }
+        guard let ta = findComposerTextArea(mw) else { return }
+        let taHash = CFHash(ta)
+        if let prevHash = lastPrefilledTextAreaHash, prevHash != taHash {
+            // SwiftUI 重建了新的空白会话输入框，允许再次预填
+            prefilledCurrentNewChat = false
+        }
+        guard !prefilledCurrentNewChat else { return }
+        if let enabled = axBool(ta, kAXEnabledAttribute), !enabled { return }
+        let curVal = axString(ta, kAXValueAttribute)
+        if !curVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            prefilledCurrentNewChat = true
+            lastPrefilledTextAreaHash = taHash
+            return
+        }
+        if AXUIElementSetAttributeValue(ta, kAXValueAttribute as CFString, prefix as CFTypeRef) == .success {
+            var range = CFRange(location: (prefix as NSString).length, length: 0)
+            if let axRange = AXValueCreate(.cfRange, &range) {
+                _ = AXUIElementSetAttributeValue(ta, kAXSelectedTextRangeAttribute as CFString, axRange)
+            }
+            prefilledCurrentNewChat = true
+            lastPrefilledTextAreaHash = taHash
+        }
+    }
+
     func runVisibleCheck() {
         refreshPolicyIfNeeded()
         isTrusted = checkAccessibilityTrustedForGemini()
@@ -384,9 +424,8 @@ final class GuardianController {
         let mode = effectiveMode()
         if mode == "pause" { return }
         if readScreenLockSleepSnapshot().isPasswordRequiredFailSafe { return }
-        // 用户正在滚动页面时跳过本次 AX 树遍历，避免卡顿或抢占滚动状态
-        let sinceScroll = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .scrollWheel)
-        if sinceScroll >= 0 && sinceScroll < 1.5 { return }
+        // 用户正在滚动、拖滚动条或按住左键交互时跳过本次 AX 树遍历，避免卡顿或抢占滚动状态
+        if isUserScrollingOrDragging() { return }
         guard let app = getGeminiApp() else { return }
 
         let executed: Bool? = withNonBlockingDispatchLock(stateDir: stateDir) {
@@ -401,6 +440,7 @@ final class GuardianController {
                     break
                 }
             }
+            prefillNewChatMCPPrefixIfNeeded(window: mw, sidebarItems: sidebarItems, curCid: curCid)
             let managedIds: Set<String>? = (mode == "managed") ? loadManagedConversationIds(stateDir: stateDir) : nil
             let visibleAllowedByScope: Bool = {
                 guard let allowSet = managedIds else { return true }
@@ -449,18 +489,18 @@ final class GuardianController {
                 if let allowSet = managedIds, !allowSet.contains(it.id) { return false }
                 return !isConvInBackoff(it.id)
             }
-            if hasActionableBgAttention &&
-               !isUserActivelyUsingGeminiForeground(idleThresholdSec: policy.respect_foreground_idle_sec) {
+            if hasActionableBgAttention {
                 let res = sweepAndApproveConversations(
                     axApp: axApp,
                     policy: policy,
                     scope: mode == "managed" ? "managed" : "all",
                     explicitConvIds: nil,
                     dryRun: dryRun,
-                    respectForeground: true,
+                    respectForeground: false,
                     source: "guardian-event-sidebar",
                     stateDir: stateDir,
                     modeOverride: cliModeOverride,
+                    prefetchedSidebarItems: sidebarItems,
                     shouldSkip: { [weak self] cid, title in
                         guard let self = self else { return false }
                         if title == "__sidebar__" {
@@ -507,9 +547,8 @@ final class GuardianController {
             writeStatusFile()
             return
         }
-        // 用户正在滚动页面时跳过周期性全量 AX 遍历，避免卡顿或抢占滚动状态
-        let sinceScroll = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .scrollWheel)
-        if sinceScroll >= 0 && sinceScroll < 1.5 {
+        // 用户正在滚动、拖滚动条或按住左键交互时跳过周期性全量 AX 遍历，避免卡顿或抢占滚动状态
+        if isUserScrollingOrDragging() {
             writeStatusFile()
             return
         }
@@ -520,16 +559,31 @@ final class GuardianController {
 
         _ = withNonBlockingDispatchLock(stateDir: stateDir) {
             let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            var prefetchedSidebar: [SidebarConvItem]? = nil
+            if let mw = getMainWindow(axApp) {
+                let sidebarItems = listSidebarConversations(mw)
+                prefetchedSidebar = sidebarItems
+                var curCid: String? = nil
+                for it in sidebarItems {
+                    let sel = isElementOrRowSelected(it.element)
+                    if sel.btnSelected || sel.btnValueSelected || sel.parentRowSelected {
+                        curCid = it.id
+                        break
+                    }
+                }
+                prefillNewChatMCPPrefixIfNeeded(window: mw, sidebarItems: sidebarItems, curCid: curCid)
+            }
             _ = sweepAndApproveConversations(
                 axApp: axApp,
                 policy: policy,
                 scope: mode == "managed" ? "managed" : "all",
                 explicitConvIds: nil,
                 dryRun: dryRun,
-                respectForeground: true,
+                respectForeground: false,
                 source: "guardian-sweep",
                 stateDir: stateDir,
                 modeOverride: cliModeOverride,
+                prefetchedSidebarItems: prefetchedSidebar,
                 shouldSkip: { [weak self] cid, title in
                     guard let self = self else { return false }
                     if title == "__sidebar__" {
@@ -547,6 +601,11 @@ final class GuardianController {
 
     func rescheduleSweepTimer() {
         sweepTimer?.invalidate()
+        sweepTimer = nil
+        // Gemini.app 未运行且当前已授权时暂停 2s 周期扫描，做到零空转唤醒；待应用启动通知再自动恢复
+        if getGeminiApp() == nil && isTrusted {
+            return
+        }
         sweepTimer = Timer.scheduledTimer(withTimeInterval: currentSweepInterval, repeats: true) { [weak self] _ in
             self?.runPeriodicSweep()
         }
@@ -578,6 +637,7 @@ final class GuardianController {
                app.bundleIdentifier == kGeminiBundleID {
                 guard let self = self else { return }
                 self.attachObserverIfNeeded()
+                self.rescheduleSweepTimer()
                 self.launchReattachTimer?.invalidate()
                 let timer = Timer(timeInterval: 0.6, repeats: false) { [weak self] _ in
                     guard let self = self else { return }
@@ -593,6 +653,10 @@ final class GuardianController {
             if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                app.bundleIdentifier == kGeminiBundleID {
                 self?.detachObserver()
+                self?.sweepTimer?.invalidate()
+                self?.sweepTimer = nil
+                self?.prefilledCurrentNewChat = false
+                self?.lastPrefilledTextAreaHash = nil
                 self?.writeStatusFile()
             }
         }

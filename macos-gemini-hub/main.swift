@@ -1,17 +1,36 @@
 import AppKit
 import Foundation
+import ServiceManagement
 import WebKit
 
-final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
   private var statusItem: NSStatusItem?
+  private var launchAtLoginItem: NSMenuItem?
+  private var guardianPauseItem: NSMenuItem?
+  private var currentGuardianMode: String = "all"
+  private var lastActiveGuardianMode: String = "all"
   private var window: NSWindow?
   private var webView: WKWebView?
   private var serverProcess: Process?
   private var serverURL: URL?
+  private var serverAddr: String?
+  private var serverToken: String?
+  private var healthPollTimer: Timer?
+  private var restartTimestamps: [Date] = []
   private var isTerminating = false
-  private let startHidden = CommandLine.arguments.contains("--background")
+  private var startHidden = CommandLine.arguments.contains("--background")
+
+  private static func isLaunchedAsLoginItem() -> Bool {
+    guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+    guard event.eventID == AEEventID(kAEOpenApplication) else { return false }
+    guard let prop = event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData)) else { return false }
+    return prop.enumCodeValue == DescType(keyAELaunchedAsLogInItem)
+  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    if Self.isLaunchedAsLoginItem() {
+      startHidden = true
+    }
     NSApp.setActivationPolicy(.accessory)
     setupMainMenu()
     setupStatusItem()
@@ -25,6 +44,8 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 
   func applicationWillTerminate(_ notification: Notification) {
     isTerminating = true
+    healthPollTimer?.invalidate()
+    healthPollTimer = nil
     if let proc = serverProcess, proc.isRunning {
       proc.terminate()
     }
@@ -63,6 +84,7 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     }
 
     let menu = NSMenu()
+    menu.delegate = self
     let openItem = NSMenuItem(title: "打开 Gemini Hub 状态页", action: #selector(showMainWindowAction), keyEquivalent: "")
     openItem.target = self
     menu.addItem(openItem)
@@ -70,6 +92,17 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     let reloadItem = NSMenuItem(title: "刷新状态", action: #selector(reloadWebViewAction), keyEquivalent: "")
     reloadItem.target = self
     menu.addItem(reloadItem)
+
+    let pauseItem = NSMenuItem(title: "暂停自动审批", action: #selector(toggleGuardianPause), keyEquivalent: "")
+    pauseItem.target = self
+    menu.addItem(pauseItem)
+    self.guardianPauseItem = pauseItem
+
+    let loginItem = NSMenuItem(title: "开机静默启动", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+    loginItem.target = self
+    menu.addItem(loginItem)
+    self.launchAtLoginItem = loginItem
+    refreshLaunchAtLoginItemState()
 
     menu.addItem(.separator())
 
@@ -95,7 +128,7 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     self.statusItem = item
   }
 
-  private func startBackendAndShowWindow() {
+  private func startBackendAndShowWindow(isAutoRestart: Bool = false) {
     guard let exeDir = Bundle.main.executableURL?.deletingLastPathComponent() else {
       showError("无法定位应用目录。")
       return
@@ -120,7 +153,18 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     proc.terminationHandler = { [weak self] p in
       DispatchQueue.main.async {
         guard let self, !self.isTerminating else { return }
-        self.showError("本地状态服务意外退出（退出码 \(p.terminationStatus)）。")
+        self.updateTrayIcon(healthy: false, tooltip: "Gemini Hub · 后端意外退出，正在尝试恢复…")
+        let now = Date()
+        self.restartTimestamps = self.restartTimestamps.filter { now.timeIntervalSince($0) < 60.0 }
+        if self.restartTimestamps.count < 3 {
+          self.restartTimestamps.append(now)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, !self.isTerminating else { return }
+            self.startBackendAndShowWindow(isAutoRestart: true)
+          }
+          return
+        }
+        self.showError("本地状态服务连续异常退出（退出码 \(p.terminationStatus)）。")
       }
     }
 
@@ -137,6 +181,8 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
       var buf = Data()
       let deadline = Date().addingTimeInterval(8.0)
       var parsedURL: URL?
+      var parsedAddr: String?
+      var parsedToken: String?
 
       while Date() < deadline {
         let chunk = fh.availableData
@@ -148,6 +194,8 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
              let urlStr = obj["url"] as? String,
              let u = URL(string: urlStr) {
             parsedURL = u
+            parsedAddr = obj["addr"] as? String
+            parsedToken = obj["token"] as? String
           }
           break
         }
@@ -157,14 +205,86 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         guard let self else { return }
         if let u = parsedURL {
           self.serverURL = u
-          if !self.startHidden {
+          self.serverAddr = parsedAddr
+          self.serverToken = parsedToken
+          self.startHealthPolling()
+          if isAutoRestart {
+            if let win = self.window, win.isVisible, let wv = self.webView {
+              wv.load(URLRequest(url: u))
+            }
+          } else if !self.startHidden {
             self.showMainWindow()
           }
         } else {
-          self.showError("等待本地状态服务就绪超时。")
+          self.updateTrayIcon(healthy: false, tooltip: "Gemini Hub · 等待本地状态服务就绪超时")
+          if !isAutoRestart {
+            self.showError("等待本地状态服务就绪超时。")
+          }
         }
       }
     }
+  }
+
+  private func updateTrayIcon(healthy: Bool, tooltip: String) {
+    guard let button = statusItem?.button else { return }
+    let symbolName = healthy ? "sparkles" : "exclamationmark.triangle"
+    if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Gemini Hub") {
+      img.isTemplate = true
+      button.image = img
+    }
+    button.toolTip = tooltip
+  }
+
+  private func startHealthPolling() {
+    healthPollTimer?.invalidate()
+    pollHealthOnce()
+    healthPollTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
+      self?.pollHealthOnce()
+    }
+  }
+
+  private func pollHealthOnce() {
+    guard let addr = serverAddr, let token = serverToken,
+          let url = URL(string: "http://\(addr)/api/status") else { return }
+    var req = URLRequest(url: url)
+    req.timeoutInterval = 3.0
+    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+      DispatchQueue.main.async {
+        guard let self, !self.isTerminating else { return }
+        guard err == nil, let data = data,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+          self.updateTrayIcon(healthy: false, tooltip: "Gemini Hub · 状态探测失败")
+          return
+        }
+        var issues: [String] = []
+        if let hd = obj["hostDaemon"] as? [String: Any], (hd["healthy"] as? Bool) != true {
+          issues.append("守护离线")
+        }
+        if let sec = obj["security"] as? [String: Any], (sec["fullDiskAccess"] as? String) != "granted" {
+          issues.append("待授完全磁盘访问")
+        }
+        let gEmbedded = (obj["guardianEmbedded"] as? Bool) == true
+        if let gd = obj["guardian"] as? [String: Any] {
+          if let mode = gd["mode"] as? String, !mode.isEmpty {
+            self.currentGuardianMode = mode
+            if mode != "pause" {
+              self.lastActiveGuardianMode = mode
+            }
+            self.updateGuardianPauseMenuTitle()
+          }
+          if (gEmbedded || (gd["launchAgentInstalled"] as? Bool) == true),
+             (gd["trusted"] as? Bool) == false {
+            issues.append("Guardian 待授辅助功能")
+          }
+        }
+        if issues.isEmpty {
+          self.updateTrayIcon(healthy: true, tooltip: "Gemini Hub · 运行正常")
+        } else {
+          self.updateTrayIcon(healthy: false, tooltip: "Gemini Hub · 注意：" + issues.joined(separator: " / "))
+        }
+      }
+    }.resume()
   }
 
   private func ensureWindow() {
@@ -223,6 +343,78 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     } else {
       showMainWindow()
     }
+  }
+
+  func menuWillOpen(_ menu: NSMenu) {
+    refreshLaunchAtLoginItemState()
+    updateGuardianPauseMenuTitle()
+  }
+
+  private func updateGuardianPauseMenuTitle() {
+    if currentGuardianMode == "pause" {
+      guardianPauseItem?.title = "恢复自动审批（当前已暂停）"
+    } else {
+      guardianPauseItem?.title = "暂停自动审批（当前 \(currentGuardianMode)）"
+    }
+  }
+
+  @objc private func toggleGuardianPause() {
+    guard let addr = serverAddr, let token = serverToken,
+          let url = URL(string: "http://\(addr)/api/action/guardian-mode") else { return }
+    let nextMode = (currentGuardianMode == "pause") ? lastActiveGuardianMode : "pause"
+    var req = URLRequest(url: url)
+    req.httpMethod = "POST"
+    req.timeoutInterval = 3.0
+    req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.httpBody = try? JSONSerialization.data(withJSONObject: ["mode": nextMode])
+    URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.currentGuardianMode = nextMode
+        if nextMode != "pause" {
+          self.lastActiveGuardianMode = nextMode
+        }
+        self.updateGuardianPauseMenuTitle()
+        self.pollHealthOnce()
+        if let win = self.window, win.isVisible, let wv = self.webView {
+          wv.reload()
+        }
+      }
+    }.resume()
+  }
+
+  private func refreshLaunchAtLoginItemState() {
+    guard #available(macOS 13.0, *) else { return }
+    launchAtLoginItem?.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
+  }
+
+  @objc private func toggleLaunchAtLogin() {
+    guard #available(macOS 13.0, *) else { return }
+    do {
+      if SMAppService.mainApp.status == .enabled {
+        try SMAppService.mainApp.unregister()
+      } else {
+        try SMAppService.mainApp.register()
+        if SMAppService.mainApp.status == .requiresApproval {
+          showNotice("请在「系统设置 → 通用 → 登录项」中允许 Gemini Hub 开机启动。")
+          SMAppService.openSystemSettingsLoginItems()
+        }
+      }
+    } catch {
+      showError("设置开机启动失败：\(error.localizedDescription)")
+    }
+    refreshLaunchAtLoginItemState()
+  }
+
+  private func showNotice(_ msg: String) {
+    NSApp.activate(ignoringOtherApps: true)
+    let alert = NSAlert()
+    alert.alertStyle = .informational
+    alert.messageText = "需要系统批准"
+    alert.informativeText = msg
+    alert.addButton(withTitle: "知道了")
+    alert.runModal()
   }
 
   @objc private func openFDASettings() {

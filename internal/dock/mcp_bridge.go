@@ -778,7 +778,16 @@ func (s *ShellMCPServer) handleMCPDescribe(ctx context.Context, args map[string]
 		return shellMCPOutcome{Text: "ERROR: " + err.Error(), IsError: true, ErrorKind: "config_error"}
 	}
 	serverName := strings.TrimSpace(anyString(args["server"]))
+	refresh, _ := args["refresh"].(bool)
 	if serverName == "" || serverName == "*" {
+		if refresh {
+			refreshed, failed := s.RefreshMCPToolCache(ctx, "")
+			msg := fmt.Sprintf("已强制刷新 %d 个外部 MCP 服务的本地工具缓存", refreshed)
+			if len(failed) > 0 {
+				msg += fmt.Sprintf("（失败 %d 个：%s）", len(failed), strings.Join(failed, ", "))
+			}
+			return shellMCPOutcome{Text: msg, Items: refreshed}
+		}
 		names := make([]string, 0, len(servers))
 		for n := range servers {
 			names = append(names, n)
@@ -819,28 +828,32 @@ func (s *ShellMCPServer) handleMCPDescribe(ctx context.Context, args map[string]
 		}
 	}
 
-	// 优先 0ms 读取 Antigravity 本地缓存的 Schema 与 instructions.md
+	// 优先 0ms 读取 Antigravity 本地缓存的 Schema 与 instructions.md（refresh=true 时跳过缓存强制直连刷新）
 	cacheDir := filepath.Join(antigravityMCPCacheRoot(), serverName)
 	if len(wantTools) > 0 {
 		var out strings.Builder
 		missing := make([]string, 0)
-		for _, t := range wantTools {
-			safeName := filepath.Base(t)
-			p := filepath.Join(cacheDir, safeName+".json")
-			if raw, rerr := os.ReadFile(p); rerr == nil && len(bytes.TrimSpace(raw)) > 0 {
-				if out.Len() > 0 {
-					out.WriteString("\n\n")
+		if refresh {
+			missing = append(missing, wantTools...)
+		} else {
+			for _, t := range wantTools {
+				safeName := filepath.Base(t)
+				p := filepath.Join(cacheDir, safeName+".json")
+				if raw, rerr := os.ReadFile(p); rerr == nil && len(bytes.TrimSpace(raw)) > 0 {
+					if out.Len() > 0 {
+						out.WriteString("\n\n")
+					}
+					out.WriteString(fmt.Sprintf("=== %s:%s ===\n%s", serverName, t, strings.TrimSpace(string(raw))))
+				} else {
+					missing = append(missing, t)
 				}
-				out.WriteString(fmt.Sprintf("=== %s:%s ===\n%s", serverName, t, strings.TrimSpace(string(raw))))
-			} else {
-				missing = append(missing, t)
 			}
 		}
 		if len(missing) == 0 {
 			return shellMCPOutcome{Text: out.String(), Items: len(wantTools)}
 		}
-		// 缓存未命中的工具实时连接对应 server 拉取 tools/list
-		liveTools, _, lerr := s.liveListServerTools(ctx, serverName, sc)
+		// 缓存未命中或强制刷新时实时连接对应 server 拉取 tools/list 并回写缓存
+		liveTools, inst, lerr := s.liveListServerTools(ctx, serverName, sc)
 		if lerr != nil {
 			if out.Len() > 0 {
 				out.WriteString("\n\n")
@@ -848,6 +861,7 @@ func (s *ShellMCPServer) handleMCPDescribe(ctx context.Context, args map[string]
 			out.WriteString(fmt.Sprintf("ERROR: 实时拉取 %s 工具定义失败：%v", serverName, lerr))
 			return shellMCPOutcome{Text: out.String(), IsError: out.Len() == 0, ErrorKind: "bridge_error", Items: len(wantTools)}
 		}
+		writeServerToolCache(serverName, liveTools, inst)
 		byName := make(map[string]map[string]any, len(liveTools))
 		for _, lt := range liveTools {
 			if n, ok := lt["name"].(string); ok {
@@ -870,29 +884,32 @@ func (s *ShellMCPServer) handleMCPDescribe(ctx context.Context, args map[string]
 
 	// 未指定具体 tool：返回 instructions.md + 全部工具名称与一句话描述
 	var out strings.Builder
-	if instRaw, err := os.ReadFile(filepath.Join(cacheDir, "instructions.md")); err == nil {
-		if inst := strings.TrimSpace(string(instRaw)); inst != "" {
-			out.WriteString(fmt.Sprintf("# %s 使用说明\n%s\n\n", serverName, inst))
-		}
-	}
-	cachedNames := listCachedMCPToolNames(serverName)
-	if len(cachedNames) > 0 {
-		out.WriteString(fmt.Sprintf("## 工具清单（%d 个，调用前用 mcp_describe(server=%q, tool=...) 查参数）\n", len(cachedNames), serverName))
-		for _, tn := range cachedNames {
-			desc := readCachedMCPToolBriefDesc(filepath.Join(cacheDir, tn+".json"))
-			if desc != "" {
-				out.WriteString(fmt.Sprintf("- %s: %s\n", tn, desc))
-			} else {
-				out.WriteString(fmt.Sprintf("- %s\n", tn))
+	if !refresh {
+		if instRaw, err := os.ReadFile(filepath.Join(cacheDir, "instructions.md")); err == nil {
+			if inst := strings.TrimSpace(string(instRaw)); inst != "" {
+				out.WriteString(fmt.Sprintf("# %s 使用说明\n%s\n\n", serverName, inst))
 			}
 		}
-		return shellMCPOutcome{Text: strings.TrimSpace(out.String()), Items: len(cachedNames)}
+		cachedNames := listCachedMCPToolNames(serverName)
+		if len(cachedNames) > 0 {
+			out.WriteString(fmt.Sprintf("## 工具清单（%d 个，调用前用 mcp_describe(server=%q, tool=...) 查参数）\n", len(cachedNames), serverName))
+			for _, tn := range cachedNames {
+				desc := readCachedMCPToolBriefDesc(filepath.Join(cacheDir, tn+".json"))
+				if desc != "" {
+					out.WriteString(fmt.Sprintf("- %s: %s\n", tn, desc))
+				} else {
+					out.WriteString(fmt.Sprintf("- %s\n", tn))
+				}
+			}
+			return shellMCPOutcome{Text: strings.TrimSpace(out.String()), Items: len(cachedNames)}
+		}
 	}
 
 	liveTools, inst, lerr := s.liveListServerTools(ctx, serverName, sc)
 	if lerr != nil {
 		return shellMCPOutcome{Text: fmt.Sprintf("ERROR: 拉取 %s 工具列表失败：%v", serverName, lerr), IsError: true, ErrorKind: "bridge_error"}
 	}
+	writeServerToolCache(serverName, liveTools, inst)
 	if inst != "" && out.Len() == 0 {
 		out.WriteString(fmt.Sprintf("# %s 使用说明\n%s\n\n", serverName, inst))
 	}
@@ -922,6 +939,131 @@ func (s *ShellMCPServer) liveListServerTools(ctx context.Context, serverName str
 		return nil, "", err
 	}
 	return tools, inst, nil
+}
+
+func writeServerToolCache(serverName string, tools []map[string]any, inst string) {
+	if len(tools) == 0 && inst == "" {
+		return
+	}
+	cacheDir := filepath.Join(antigravityMCPCacheRoot(), serverName)
+	if os.MkdirAll(cacheDir, 0o700) != nil {
+		return
+	}
+	if inst != "" {
+		_ = AtomicWriteFile(filepath.Join(cacheDir, "instructions.md"), []byte(inst), 0o600)
+	}
+	for _, lt := range tools {
+		tn := strings.TrimSpace(anyString(lt["name"]))
+		if tn == "" {
+			continue
+		}
+		safeName := strings.NewReplacer("/", "_", "\\", "_", "..", "_").Replace(tn)
+		if raw, merr := json.MarshalIndent(lt, "", "  "); merr == nil {
+			_ = AtomicWriteFile(filepath.Join(cacheDir, safeName+".json"), append(raw, '\n'), 0o600)
+		}
+	}
+}
+
+// RefreshMCPToolCache forces live tools/list refresh for one server (or all servers when targetServer is empty).
+func (s *ShellMCPServer) RefreshMCPToolCache(ctx context.Context, targetServer string) (int, []string) {
+	servers, err := loadAntigravityMCPServers()
+	if err != nil || len(servers) == 0 {
+		return 0, nil
+	}
+	targets := make([]string, 0, len(servers))
+	if targetServer != "" {
+		if _, ok := servers[targetServer]; ok {
+			targets = append(targets, targetServer)
+		}
+	} else {
+		for n := range servers {
+			targets = append(targets, n)
+		}
+		sort.Strings(targets)
+	}
+	sem := make(chan struct{}, 3)
+	var (
+		wg        sync.WaitGroup
+		mu        sync.Mutex
+		refreshed int
+		failed    []string
+	)
+	for _, name := range targets {
+		sc := servers[name]
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func(serverName string, cfg antigravityMCPServerConfig) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			wctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			tools, inst, lerr := s.liveListServerTools(wctx, serverName, cfg)
+			if lerr != nil || len(tools) == 0 {
+				mu.Lock()
+				failed = append(failed, serverName)
+				mu.Unlock()
+				return
+			}
+			writeServerToolCache(serverName, tools, inst)
+			mu.Lock()
+			refreshed++
+			mu.Unlock()
+		}(name, sc)
+	}
+	wg.Wait()
+	sort.Strings(failed)
+	return refreshed, failed
+}
+
+// RefreshAllMCPToolCaches is a convenience wrapper for callers outside ShellMCPServer (e.g. Gemini Hub UI).
+func RefreshAllMCPToolCaches(ctx context.Context) (int, []string) {
+	srv := NewHostDaemonShellMCPServer()
+	defer srv.bridge.Close()
+	return srv.RefreshMCPToolCache(ctx, "")
+}
+
+// WarmupMCPToolCache asynchronously populates missing local tool schema caches for configured
+// Antigravity MCP servers so antigravity_bootstrap can list their tools immediately on first turn.
+func (s *ShellMCPServer) WarmupMCPToolCache(ctx context.Context) {
+	servers, err := loadAntigravityMCPServers()
+	if err != nil || len(servers) == 0 {
+		return
+	}
+	sem := make(chan struct{}, 3)
+	var wg sync.WaitGroup
+	for name, sc := range servers {
+		if len(listCachedMCPToolNames(name)) > 0 {
+			continue
+		}
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func(serverName string, cfg antigravityMCPServerConfig) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			wctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			tools, inst, lerr := s.liveListServerTools(wctx, serverName, cfg)
+			if lerr != nil || len(tools) == 0 {
+				return
+			}
+			writeServerToolCache(serverName, tools, inst)
+		}(name, sc)
+	}
+	wg.Wait()
 }
 
 func (s *ShellMCPServer) handleMCPCall(ctx context.Context, args map[string]any) shellMCPOutcome {

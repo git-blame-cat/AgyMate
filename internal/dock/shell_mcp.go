@@ -28,7 +28,7 @@ const (
 	shellMCPDefaultTimeout   = 120
 	shellMCPMinTimeout       = 1
 	shellMCPMaxTimeout       = 600
-	shellMCPDefaultMaxOutput = 12_000
+	shellMCPDefaultMaxOutput = 40_000
 	shellMCPMinMaxOutput     = 1_024
 	shellMCPMaxMaxOutput     = 64_000
 	shellMCPHardCaptureLimit = 20 * 1024 * 1024
@@ -179,9 +179,14 @@ func (s *ShellMCPServer) handleRequest(ctx context.Context, req mcpproto.Request
 			unknown    bool
 			forwarded  bool
 		)
-		// 优先转发至非沙箱宿主机守护执行（拥有完整 macOS Keychain / 系统证书 / 宿主权限）；守护离线时自动回退本地执行
+		// 优先转发至非沙箱宿主机守护执行（拥有完整 macOS Keychain / 系统证书 / 宿主权限）；
+		// 守护离线或版本漂移（远端返回 unknown）时自动回退本地执行
 		if !s.disableHostProxy {
 			toolMetric, outcome, unknown, forwarded = tryForwardToolCallToHostDaemon(ctx, params.Name, params.Arguments)
+			if forwarded && unknown {
+				forwarded = false
+				unknown = false
+			}
 		}
 		if !forwarded {
 			toolMetric, outcome, unknown = s.dispatchTool(ctx, params.Name, params.Arguments)
@@ -210,12 +215,18 @@ func (s *ShellMCPServer) dispatchTool(ctx context.Context, name string, args map
 		return "host_exec", s.handleHostExec(ctx, name, args), false
 	case "read_log":
 		return "read_log", s.handleReadLog(args), false
+	case "antigravity_bootstrap":
+		return "antigravity_bootstrap", s.handleAntigravityBootstrap(ctx, args), false
+	case "write_file":
+		return "write_file", s.handleWriteFile(args), false
 	case "read_files":
 		return "read_files", s.handleReadFiles(args), false
 	case "edit_file":
 		return "edit_file", s.handleEditFile(args), false
 	case "rg_search":
 		return "rg_search", s.handleRgSearch(ctx, args), false
+	case "find_files":
+		return "find_files", s.handleFindFiles(args), false
 	case "mcp_describe":
 		return "mcp_describe", s.handleMCPDescribe(ctx, args), false
 	case "mcp_call":
@@ -1081,18 +1092,280 @@ func maxInt(a, b int) int {
 	return b
 }
 
+func (s *ShellMCPServer) handleAntigravityBootstrap(_ context.Context, _ map[string]any) shellMCPOutcome {
+	home := hostHome()
+	var out strings.Builder
+	out.WriteString("# Antigravity 本机上下文引导\n\n")
+	out.WriteString("执行指引：\n")
+	out.WriteString("- 本机文件/代码/命令优先使用 `gemini-shell-mcp`（`find_files` / `read_files` / `write_file` / `edit_file` / `rg_search` / `host_exec` / `read_log`）\n")
+	out.WriteString("- 命中下方任一技能时，用 `read_files` 读取对应 `SKILL.md` 并按流程执行（跳过 `gemini-app` / `gswarm` 防递归）\n")
+	out.WriteString("- 命中下方任一外部 MCP 服务时，先用 `mcp_describe` 查参数 Schema，再用 `mcp_call` 执行\n\n")
+
+	// 1. 全局工程规范 GEMINI.md
+	geminiMDPath := filepath.Join(home, ".gemini", "GEMINI.md")
+	out.WriteString("## 1. 全局工程规范（GEMINI.md）\n\n")
+	if raw, err := os.ReadFile(geminiMDPath); err == nil {
+		out.WriteString(strings.TrimSpace(string(raw)))
+		out.WriteString("\n\n")
+	} else {
+		out.WriteString(fmt.Sprintf("（未读取到 %s：%v）\n\n", geminiMDPath, err))
+	}
+
+	// 2. 个人技能完整描述清单
+	skillsRoot := filepath.Join(home, ".gemini", "config", "skills")
+	out.WriteString(fmt.Sprintf("## 2. 个人技能清单（%s）\n\n", skillsRoot))
+	skillCount := 0
+	if entries, err := os.ReadDir(skillsRoot); err == nil {
+		for _, e := range entries {
+			name := e.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			// 过滤反向派活技能，避免 Gemini -> Antigravity -> Gemini 递归
+			if name == "gemini-app" || name == "gswarm" {
+				continue
+			}
+			skillFile := filepath.Join(skillsRoot, name, "SKILL.md")
+			raw, rerr := os.ReadFile(skillFile)
+			if rerr != nil {
+				continue
+			}
+			skillName, skillDesc := parseSkillFrontmatter(string(raw))
+			if skillName == "" {
+				skillName = name
+			}
+			if skillName == "gemini-app" || skillName == "gswarm" {
+				continue
+			}
+			if skillDesc == "" {
+				skillDesc = "（无描述）"
+			}
+			out.WriteString(fmt.Sprintf("- **%s**：%s\n  路径：`%s`\n", skillName, skillDesc, skillFile))
+			skillCount++
+		}
+	}
+	if skillCount == 0 {
+		out.WriteString("（未发现可用技能）\n")
+	}
+	out.WriteString("\n")
+
+	// 3. 已配置的外部 MCP 服务清单
+	out.WriteString("## 3. 外部 MCP 服务清单\n\n")
+	mcpCount := 0
+	if servers, err := loadAntigravityMCPServers(); err == nil {
+		names := make([]string, 0, len(servers))
+		for n := range servers {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			sc := servers[n]
+			kind := "stdio"
+			if sc.isHTTP() {
+				kind = "http"
+			}
+			tools := listCachedMCPToolNames(n)
+			if len(tools) > 0 {
+				out.WriteString(fmt.Sprintf("- **%s** (%s, %d 工具): %s\n", n, kind, len(tools), strings.Join(tools, ", ")))
+			} else {
+				out.WriteString(fmt.Sprintf("- **%s** (%s): 暂无本地缓存，调用 `mcp_describe(server=%q)` 查看\n", n, kind, n))
+			}
+			mcpCount++
+		}
+	} else {
+		out.WriteString(fmt.Sprintf("（读取 MCP 配置失败：%v）\n", err))
+	}
+
+	return shellMCPOutcome{Text: strings.TrimSpace(out.String()), Items: skillCount + mcpCount}
+}
+
+func (s *ShellMCPServer) handleWriteFile(args map[string]any) shellMCPOutcome {
+	rawPath := strings.TrimSpace(anyString(args["path"]))
+	if rawPath == "" {
+		return shellMCPOutcome{Text: "ERROR: 缺少必填参数 path", IsError: true, ErrorKind: "invalid_args"}
+	}
+	contentVal, ok := args["content"]
+	if !ok {
+		return shellMCPOutcome{Text: "ERROR: 缺少必填参数 content", IsError: true, ErrorKind: "invalid_args"}
+	}
+	content, ok := contentVal.(string)
+	if !ok {
+		return shellMCPOutcome{Text: "ERROR: content 必须是字符串", IsError: true, ErrorKind: "invalid_args"}
+	}
+	overwrite := true
+	if v, exists := args["overwrite"]; exists {
+		b, isBool := v.(bool)
+		if !isBool {
+			return shellMCPOutcome{Text: "ERROR: overwrite 必须是布尔值", IsError: true, ErrorKind: "invalid_args"}
+		}
+		overwrite = b
+	}
+
+	path := configExpandPath(rawPath)
+	mode := os.FileMode(0o644)
+	if st, err := os.Stat(path); err == nil {
+		if st.IsDir() {
+			return shellMCPOutcome{Text: fmt.Sprintf("ERROR: 目标路径是目录：%s", path), IsError: true, ErrorKind: "invalid_args"}
+		}
+		if !overwrite {
+			return shellMCPOutcome{Text: fmt.Sprintf("ERROR: 文件已存在且 overwrite=false：%s", path), IsError: true, ErrorKind: "already_exists"}
+		}
+		mode = st.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return shellMCPOutcome{Text: fmt.Sprintf("ERROR: 检查目标路径失败：%v", err), IsError: true, ErrorKind: "io_error"}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return shellMCPOutcome{Text: fmt.Sprintf("ERROR: 创建父目录失败：%v", err), IsError: true, ErrorKind: "io_error"}
+	}
+	if err := AtomicWriteFile(path, []byte(content), mode); err != nil {
+		return shellMCPOutcome{Text: fmt.Sprintf("ERROR: 写入文件失败：%v", err), IsError: true, ErrorKind: "io_error"}
+	}
+	return shellMCPOutcome{Text: fmt.Sprintf("OK: 已写入 %s（%d bytes）", path, len(content)), Items: 1}
+}
+
+var findFilesSkipDirs = map[string]bool{
+	".git":         true,
+	"node_modules": true,
+	"dist":         true,
+	"build":        true,
+	"target":       true,
+	"vendor":       true,
+	".next":        true,
+	".nuxt":        true,
+	".venv":        true,
+	"__pycache__":  true,
+	".idea":        true,
+	".cache":       true,
+}
+
+func (s *ShellMCPServer) handleFindFiles(args map[string]any) shellMCPOutcome {
+	rawPath := strings.TrimSpace(anyString(args["path"]))
+	if rawPath == "" {
+		return shellMCPOutcome{Text: "ERROR: 缺少必填参数 path", IsError: true, ErrorKind: "invalid_args"}
+	}
+	root := configExpandPath(rawPath)
+	st, err := os.Stat(root)
+	if err != nil {
+		return shellMCPOutcome{Text: fmt.Sprintf("ERROR: 路径不存在或不可访问：%v", err), IsError: true, ErrorKind: "not_found"}
+	}
+	if !st.IsDir() {
+		return shellMCPOutcome{Text: fmt.Sprintf("ERROR: 目标路径不是目录：%s", root), IsError: true, ErrorKind: "invalid_args"}
+	}
+
+	pattern := strings.TrimSpace(anyString(args["pattern"]))
+	patternLower := strings.ToLower(pattern)
+	maxDepth := anyInt(args["max_depth"])
+	if maxDepth <= 0 {
+		maxDepth = 6
+	}
+	if maxDepth > 16 {
+		maxDepth = 16
+	}
+	maxResults := anyInt(args["max_results"])
+	if maxResults <= 0 {
+		maxResults = 100
+	}
+	if maxResults > 300 {
+		maxResults = 300
+	}
+	kind := strings.ToLower(strings.TrimSpace(anyString(args["type"])))
+	if kind == "" {
+		kind = "all"
+	}
+	if kind != "all" && kind != "file" && kind != "dir" {
+		return shellMCPOutcome{Text: "ERROR: type 仅支持 all / file / dir", IsError: true, ErrorKind: "invalid_args"}
+	}
+
+	var results []string
+	truncated := false
+	errStop := errors.New("limit_reached")
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if p == root {
+			return nil
+		}
+		rel, rerr := filepath.Rel(root, p)
+		if rerr != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		depth := strings.Count(relSlash, "/") + 1
+		name := d.Name()
+		if d.IsDir() {
+			if findFilesSkipDirs[name] {
+				return filepath.SkipDir
+			}
+			if depth > maxDepth {
+				return filepath.SkipDir
+			}
+		} else if depth > maxDepth {
+			return nil
+		}
+
+		if (kind == "file" && d.IsDir()) || (kind == "dir" && !d.IsDir()) {
+			return nil
+		}
+		if patternLower != "" {
+			matchedName, _ := filepath.Match(patternLower, strings.ToLower(name))
+			matchedRel, _ := filepath.Match(patternLower, strings.ToLower(relSlash))
+			if !matchedName && !matchedRel && !strings.Contains(strings.ToLower(relSlash), patternLower) {
+				return nil
+			}
+		}
+
+		entry := relSlash
+		if d.IsDir() {
+			entry += "/"
+		}
+		results = append(results, entry)
+		if len(results) >= maxResults {
+			truncated = true
+			return errStop
+		}
+		return nil
+	})
+
+	var out strings.Builder
+	if truncated {
+		out.WriteString(fmt.Sprintf("root=%s | matches=%d (capped at %d)\n", root, len(results), maxResults))
+	} else {
+		out.WriteString(fmt.Sprintf("root=%s | matches=%d\n", root, len(results)))
+	}
+	for _, item := range results {
+		out.WriteString(item)
+		out.WriteByte('\n')
+	}
+	return shellMCPOutcome{Text: strings.TrimSpace(out.String()), Items: len(results)}
+}
+
 func shellMCPToolsList() []map[string]any {
 	return []map[string]any{
 		{
+			"name":        "antigravity_bootstrap",
+			"description": "一次性读取本机 GEMINI 全局工程规范、全部反重力个人技能完整描述与外部 MCP 服务清单（纯本地读盘，无截断）",
+			"inputSchema": map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+			"annotations": map[string]any{
+				"title":           "Bootstrap Antigravity Context",
+				"readOnlyHint":    true,
+				"destructiveHint": false,
+				"openWorldHint":   false,
+			},
+		},
+		{
 			"name":        "host_exec",
-			"description": "在宿主机直接执行 shell 命令（完整外网、127.0.0.1 端口、本地数据库、.env、Go/Node/Cargo/Homebrew PATH），不走离线沙箱也不会触发内置 run_command 确认弹窗；支持超时进程组清理与长输出智能截断。",
+			"description": "在宿主机直接执行 shell 命令（完整外网、本地回环端口、本地数据库、环境变量与完整开发工具链 PATH），不走离线沙箱也不会触发确认弹窗；支持超时进程组清理与长输出智能截断",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"command":          map[string]any{"type": "string", "description": "要执行的 shell 命令字符串"},
 					"cwd":              map[string]any{"type": "string", "description": "工作目录绝对路径（可选，默认用户主目录）"},
 					"timeout_sec":      map[string]any{"type": "integer", "description": "超时秒数（可选，默认 120，范围 1-600）"},
-					"max_output_bytes": map[string]any{"type": "integer", "description": "内联返回的最大输出字节数（可选，默认 12000，超出时首尾保留并落盘）"},
+					"max_output_bytes": map[string]any{"type": "integer", "description": "内联返回的最大输出字节数（可选，默认 40000，超出时首尾保留并落盘）"},
 				},
 				"required": []string{"command"},
 			},
@@ -1105,7 +1378,7 @@ func shellMCPToolsList() []map[string]any {
 		},
 		{
 			"name":        "read_log",
-			"description": "分段读取 host_exec 超长输出落盘在临时日志目录下的完整日志。",
+			"description": "分段读取 host_exec 或 mcp_call 超长输出落盘在临时日志目录下的完整日志",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1124,7 +1397,7 @@ func shellMCPToolsList() []map[string]any {
 		},
 		{
 			"name":        "read_files",
-			"description": "原生批量读取多个文件内容并附带 1-indexed 行号（L1: ...），支持按 start_line/end_line 切片与单文件 40KB / 总计 120KB 预算保护；单文件报错不会导致整批失败。",
+			"description": "原生批量读取多个文件内容并附带 1-indexed 行号，支持按 start_line/end_line 切片与单文件 40KB / 总计 120KB 预算保护；单文件报错不会导致整批失败",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1156,8 +1429,27 @@ func shellMCPToolsList() []map[string]any {
 			},
 		},
 		{
+			"name":        "write_file",
+			"description": "原子化新建或覆写本机文件，自动创建不存在的父目录，可通过 overwrite 控制是否允许覆盖已有文件",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path":      map[string]any{"type": "string", "description": "目标文件绝对路径（支持 ~ 展开）"},
+					"content":   map[string]any{"type": "string", "description": "要写入的完整文本内容"},
+					"overwrite": map[string]any{"type": "boolean", "description": "是否允许覆盖已存在文件（可选，默认 true）"},
+				},
+				"required": []string{"path", "content"},
+			},
+			"annotations": map[string]any{
+				"title":           "Atomic Write File",
+				"readOnlyHint":    false,
+				"destructiveHint": true,
+				"openWorldHint":   false,
+			},
+		},
+		{
 			"name":        "edit_file",
-			"description": "原子化精确字符串替换编辑文件：支持单处替换（target+replacement）或多处原子替换（edits 数组）。写入前校验所有 target 存在、无歧义（除非 replace_all=true）且互不重叠；任一失败则拒绝写入、原文件零改动。",
+			"description": "原子化精确字符串替换编辑文件：支持单处替换（target+replacement）或多处原子替换（edits 数组）；写入前校验所有 target 存在、无歧义且互不重叠，任一失败则拒绝写入、原文件零改动",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1188,8 +1480,29 @@ func shellMCPToolsList() []map[string]any {
 			},
 		},
 		{
+			"name":        "find_files",
+			"description": "原生高速遍历目录结构或按 glob/关键词查找文件，自动忽略 .git、node_modules、dist、build 等噪音目录，返回有界相对路径列表",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path":        map[string]any{"type": "string", "description": "要遍历的目录绝对路径（支持 ~ 展开）"},
+					"pattern":     map[string]any{"type": "string", "description": "可选过滤通配符或子串（大小写不敏感，如 '*.go'、'*mcp*'）"},
+					"type":        map[string]any{"type": "string", "description": "可选类型过滤：all（默认）、file、dir"},
+					"max_depth":   map[string]any{"type": "integer", "description": "最大递归深度（默认 6，范围 1-16）"},
+					"max_results": map[string]any{"type": "integer", "description": "最多返回条数（默认 100，上限 300）"},
+				},
+				"required": []string{"path"},
+			},
+			"annotations": map[string]any{
+				"title":           "Find Files & List Directory",
+				"readOnlyHint":    true,
+				"destructiveHint": false,
+				"openWorldHint":   false,
+			},
+		},
+		{
 			"name":        "rg_search",
-			"description": "使用原生 ripgrep（rg，缺失时自动回退 grep -rnE）在文件或目录中高速正则搜索，返回带行号的有界结果（默认最多 50 条，上限 200 条）。",
+			"description": "使用原生 ripgrep（rg，缺失时自动回退 grep -rnE）在文件或目录中高速正则搜索，返回带行号的有界结果（默认最多 50 条，上限 200 条）",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1210,7 +1523,7 @@ func shellMCPToolsList() []map[string]any {
 		},
 		{
 			"name":        "mcp_describe",
-			"description": "懒加载查看本机 Antigravity 配置的外部 MCP 服务清单、使用说明（instructions.md）及指定工具的参数 Schema；调用 mcp_call 前先用此工具查清参数。",
+			"description": "懒加载查看本机 Antigravity 配置的外部 MCP 服务清单、使用说明及指定工具的参数 Schema；调用 mcp_call 前先用此工具查清参数",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1221,6 +1534,7 @@ func shellMCPToolsList() []map[string]any {
 						"description": "可选：一次批量查看多个工具的完整 JSON Schema",
 						"items":       map[string]any{"type": "string"},
 					},
+					"refresh": map[string]any{"type": "boolean", "description": "可选：设为 true 强制跳过本地缓存并实时拉取最新工具定义覆写缓存"},
 				},
 			},
 			"annotations": map[string]any{
@@ -1232,7 +1546,7 @@ func shellMCPToolsList() []map[string]any {
 		},
 		{
 			"name":        "mcp_call",
-			"description": "通过统一中转直接调用本机 Antigravity 已配置的任意 stdio/HTTP MCP 工具（自动复用连接与鉴权，超长结果自动落盘可用 read_log 读取）。",
+			"description": "通过统一中转直接调用本机 Antigravity 已配置的任意 stdio/HTTP MCP 工具（自动复用连接与鉴权，超长结果自动落盘可用 read_log 读取）",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

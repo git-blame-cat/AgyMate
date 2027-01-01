@@ -27,6 +27,8 @@ struct ApprovalPolicy: Codable {
     var circuit_breaker_limit: Int = 3 // 依据: 同会话同卡片 30s 内最多连点 3 次，防止 UI 异常时陷入死循环
     var circuit_breaker_window_sec: Double = 30.0 // 依据: 熔断滑动时间窗 30s
     var circuit_breaker_cooldown_sec: Double = 120.0 // 依据: 触发熔断后冷却 120s 不再重压该卡片
+    var prefill_new_chat_mcp: Bool = true // 依据: 新建空白会话时自动预填本地 MCP 触发前缀，避免每开新会话手打 @
+    var prefill_new_chat_text: String = "@gemini-shell-mcp " // 依据: Gemini.app mentionScanText 识别的本地终端 MCP 触发前缀
 }
 
 struct ApprovalButtonCandidate {
@@ -95,6 +97,8 @@ func loadApprovalPolicy(path overridePath: String? = nil) -> ApprovalPolicy {
     if let n = raw["circuit_breaker_limit"] as? NSNumber, n.intValue >= 1 { p.circuit_breaker_limit = n.intValue }
     if let n = raw["circuit_breaker_window_sec"] as? NSNumber, n.doubleValue >= 5 { p.circuit_breaker_window_sec = n.doubleValue }
     if let n = raw["circuit_breaker_cooldown_sec"] as? NSNumber, n.doubleValue >= 10 { p.circuit_breaker_cooldown_sec = n.doubleValue }
+    if let b = raw["prefill_new_chat_mcp"] as? Bool { p.prefill_new_chat_mcp = b }
+    if let s = raw["prefill_new_chat_text"] as? String { p.prefill_new_chat_text = s }
     return p
 }
 
@@ -925,6 +929,24 @@ func isUserActivelyUsingGeminiForeground(idleThresholdSec: Double) -> Bool {
     return userHidIdleSeconds() < idleThresholdSec
 }
 
+func isUserScrollingOrDragging() -> Bool {
+    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == kGeminiBundleID else {
+        return false
+    }
+    if CGEventSource.buttonState(.combinedSessionState, button: .left) {
+        return true
+    }
+    let sinceScroll = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .scrollWheel)
+    if sinceScroll >= 0 && sinceScroll < 1.5 {
+        return true
+    }
+    let sinceDrag = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDragged)
+    if sinceDrag >= 0 && sinceDrag < 1.0 {
+        return true
+    }
+    return false
+}
+
 func loadManagedConversationIds(stateDir: String) -> Set<String> {
     var ids = Set<String>()
     // 1) conv_pool.json
@@ -980,6 +1002,7 @@ func sweepAndApproveConversations(
     source: String,
     stateDir: String,
     modeOverride: String? = nil,
+    prefetchedSidebarItems: [SidebarConvItem]? = nil,
     shouldSkip: ((String, String) -> Bool)? = nil,
     onEvent: ((ApprovalEventResult) -> Void)? = nil
 ) -> (events: [ApprovalEventResult], skippedCount: Int) {
@@ -995,23 +1018,27 @@ func sweepAndApproveConversations(
 
     guard let mw0 = getMainWindow(axApp) else { return (events, skipped) }
     // 单次遍历侧边栏同时拿到当前选中会话与全量列表，避免重复扫描
-    let sidebarItems = listSidebarConversations(mw0)
+    let sidebarItems = prefetchedSidebarItems ?? listSidebarConversations(mw0)
     var origSelectedId: String? = nil
+    var origSelectedItem: SidebarConvItem? = nil
     for it in sidebarItems {
         let sel = isElementOrRowSelected(it.element)
         if sel.btnSelected || sel.btnValueSelected || sel.parentRowSelected {
             origSelectedId = it.id
+            origSelectedItem = it
             break
         }
     }
+    let wasOnNewChat = (origSelectedId == nil && !sidebarItems.isEmpty)
 
-    // Step 1: 优先处理当前可见窗口中的备份上限卡与确认卡（不切侧边栏；managed 模式下仅放行受管会话）
+    // Step 1: 优先处理当前可见窗口中的备份上限卡与确认卡（不切侧边栏；仅在会话处于进行中/需要注意或侧栏收起时扫描内容区，避免空闲阅读时遍历 ScrollView）
     let visibleAllowedByScope: Bool = {
         guard let allowSet = managedIds else { return true }
         guard let cid = origSelectedId else { return false }
         return allowSet.contains(cid)
     }()
-    if visibleAllowedByScope {
+    let visibleNeedsScan = (origSelectedItem == nil) || isSidebarItemBusyOrNeedsAttention(origSelectedItem!.desc)
+    if visibleAllowedByScope && visibleNeedsScan {
         let keyCid = origSelectedId ?? "__visible__"
         let act0 = discoverWindowActionables(mw0)
         if let backupBtn = act0.backupContinueButton {
@@ -1053,6 +1080,14 @@ func sweepAndApproveConversations(
     }
 
     // Step 3: 后台扫描侧边栏所有「需要注意 / needs attention」的会话
+    // 若用户正在新建空白会话且输入框已输入非预填草稿，跳过切会话避免丢失未发送内容
+    if wasOnNewChat, let ta = findComposerTextArea(mw0) {
+        let curVal = axString(ta, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefillTrimmed = policy.prefill_new_chat_text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !curVal.isEmpty && curVal != prefillTrimmed {
+            return (events, skipped)
+        }
+    }
     let attentionItems = sidebarItems.filter { isSidebarItemNeedsAttention($0.desc) }
     if attentionItems.isEmpty {
         return (events, skipped)
@@ -1144,14 +1179,41 @@ func sweepAndApproveConversations(
         }
     }
 
-    // Step 4: 还原用户原本选中的会话与侧栏滚动位置（若用户中途切回前台操作则不再强切）
+    // Step 4: 还原用户原本选中的会话（或空白新会话）与侧栏滚动位置（若用户中途切回前台操作则不再强切）
     if didSwitch && !userInterruptedForeground,
-       !(respectForeground && isUserActivelyUsingGeminiForeground(idleThresholdSec: policy.respect_foreground_idle_sec)),
-       let origId = origSelectedId,
-       let mwRestore = getMainWindow(axApp),
-       let origItem = findSidebarConversationById(mwRestore, convId: origId) {
-        _ = axPress(origItem.element)
-        _ = restoreSidebarScrollPosition(axApp, scrollBefore: scrollBefore, didScroll: true)
+       !(respectForeground && isUserActivelyUsingGeminiForeground(idleThresholdSec: policy.respect_foreground_idle_sec)) {
+        if let origId = origSelectedId,
+           let mwRestore = getMainWindow(axApp),
+           let origItem = findSidebarConversationById(mwRestore, convId: origId) {
+            _ = axPress(origItem.element)
+            if let origPos = scrollBefore,
+               let wAfter = getMainWindow(axApp),
+               let curPos = readSidebarScrollPos(wAfter),
+               abs(curPos - origPos) > 0.005 {
+                _ = restoreSidebarScrollPosition(axApp, scrollBefore: scrollBefore, didScroll: true)
+            }
+        } else if wasOnNewChat, let mwRestore = getMainWindow(axApp) {
+            var restoredNewChat = false
+            if let btn = axFind(mwRestore, maxDepth: 12, pred: { el in
+                guard axString(el, kAXRoleAttribute) == "AXButton" else { return false }
+                let d = axString(el, kAXDescriptionAttribute)
+                return d == "发起新对话" || d == "New chat" || d == "New Chat"
+            }) {
+                restoredNewChat = (axPress(btn) == .success)
+            }
+            if !restoredNewChat, let mb = axElementAttr(axApp, kAXMenuBarAttribute) {
+                let titles = Set(["发起新对话", "New Chat", "New chat"])
+                if let item = axFind(mb, maxDepth: 4, pred: { titles.contains(axString($0, kAXTitleAttribute)) }) {
+                    _ = axPress(item)
+                }
+            }
+            if let origPos = scrollBefore,
+               let wAfter = getMainWindow(axApp),
+               let curPos = readSidebarScrollPos(wAfter),
+               abs(curPos - origPos) > 0.005 {
+                _ = restoreSidebarScrollPosition(axApp, scrollBefore: scrollBefore, didScroll: true)
+            }
+        }
     }
 
     return (events, skipped)

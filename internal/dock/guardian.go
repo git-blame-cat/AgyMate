@@ -455,6 +455,31 @@ func SetGuardianMode(mode string) (string, error) {
 	return path, nil
 }
 
+// SetGuardianPrefill updates the new-chat MCP auto-prefill settings in approve-policy.json.
+func SetGuardianPrefill(enabled bool, text string) (string, error) {
+	path := GuardianPolicyPath()
+	policy := map[string]any{
+		"mode":               "all",
+		"sweep_interval_sec": 2.0,
+		"debounce_ms":        50,
+	}
+	if raw, err := os.ReadFile(path); err == nil {
+		var existing map[string]any
+		if json.Unmarshal(raw, &existing) == nil && existing != nil {
+			policy = existing
+		}
+	}
+	policy["prefill_new_chat_mcp"] = enabled
+	if text != "" {
+		policy["prefill_new_chat_text"] = text
+	}
+	raw, _ := json.MarshalIndent(policy, "", "  ")
+	if err := AtomicWriteFile(path, append(raw, '\n'), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 // SetGuardianAuto toggles full-auto approval. When enabled the helper skips
 // every redline, hard-deny and ask-human branch and always clicks Allow.
 // The setting is an explicit local opt-in; fresh installs keep it false.

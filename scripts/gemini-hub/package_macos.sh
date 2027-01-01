@@ -50,6 +50,7 @@ echo "==> Building Gemini Hub Swift shell, gemini-ax-helper & gemini-shell-mcp (
 swiftc -O \
   -target "${SWIFT_TARGET}" \
   -framework AppKit \
+  -framework ServiceManagement \
   -framework WebKit \
   -framework Foundation \
   -o "${APP_DIR}/Contents/MacOS/Gemini Hub" \

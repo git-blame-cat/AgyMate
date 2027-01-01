@@ -50,8 +50,9 @@ type statusSnapshot struct {
 	GeminiApp  geminiAppStatus             `json:"geminiApp"`
 	HostDaemon hostDaemonStatus            `json:"hostDaemon"`
 	Security   securityStatus              `json:"security"`
-	Guardian   *dock.FleetGuardianSnapshot `json:"guardian"`
-	MCPMetrics mcpMetricsSummary           `json:"mcpMetrics"`
+	Guardian         *dock.FleetGuardianSnapshot `json:"guardian"`
+	GuardianEmbedded bool                        `json:"guardianEmbedded"`
+	MCPMetrics       mcpMetricsSummary           `json:"mcpMetrics"`
 	ConvPool   []convPoolItem              `json:"convPool"`
 	RecentTask []convLedgerItem            `json:"recentTasks"`
 	LastAX     *axCheckResult              `json:"lastAx,omitempty"`
@@ -73,6 +74,7 @@ type geminiAppStatus struct {
 type hostDaemonStatus struct {
 	Running     bool   `json:"running"`
 	Healthy     bool   `json:"healthy"`
+	Embedded    bool   `json:"embedded"`
 	PID         int    `json:"pid,omitempty"`
 	Addr        string `json:"addr,omitempty"`
 	StartedAt   string `json:"startedAt,omitempty"`
@@ -182,6 +184,9 @@ type hubApp struct {
 	daemonMu     sync.Mutex
 	daemonParent context.Context
 	daemonCancel context.CancelFunc
+	guardMu      sync.Mutex
+	guardCancel  context.CancelFunc
+	guardRunning bool
 }
 
 func (a *hubApp) startEmbeddedHostDaemon() {
@@ -202,6 +207,120 @@ func (a *hubApp) startEmbeddedHostDaemon() {
 			fmt.Fprintf(os.Stderr, "embedded host-daemon error: %v\n", err)
 		}
 	}()
+}
+
+func (a *hubApp) resolveAXHelperPath() string {
+	if selfExe, err := os.Executable(); err == nil {
+		cand := filepath.Join(filepath.Dir(selfExe), "gemini-ax-helper")
+		if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	if a.cliPath != "" {
+		cand := filepath.Join(filepath.Dir(a.cliPath), "gemini-ax-helper")
+		if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+func (a *hubApp) isEmbeddedGuardianRunning() bool {
+	a.guardMu.Lock()
+	defer a.guardMu.Unlock()
+	return a.guardRunning
+}
+
+func (a *hubApp) stopEmbeddedGuardian() {
+	a.guardMu.Lock()
+	cancel := a.guardCancel
+	a.guardCancel = nil
+	a.guardRunning = false
+	a.guardMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *hubApp) startEmbeddedGuardian() error {
+	if runtime.GOOS != "darwin" {
+		return fmt.Errorf("内置 Guardian 仅支持 macOS")
+	}
+	helperPath := a.resolveAXHelperPath()
+	if helperPath == "" {
+		return fmt.Errorf("未找到内置 gemini-ax-helper 可执行文件")
+	}
+	// 卸载遗留的独立 LaunchAgent，避免双 guardian 竞争锁与 TCC 权限分裂
+	_ = dock.UninstallGuardianLaunchAgent()
+
+	a.stopEmbeddedGuardian()
+
+	parent := a.daemonParent
+	if parent == nil {
+		parent = context.Background()
+	}
+	gctx, cancel := context.WithCancel(parent)
+	a.guardMu.Lock()
+	a.guardCancel = cancel
+	a.guardRunning = true
+	a.guardMu.Unlock()
+
+	policyPath := dock.GuardianPolicyPath()
+	stateDir := dock.DefaultStateDir("")
+	go func() {
+		defer func() {
+			a.guardMu.Lock()
+			if a.guardCancel != nil {
+				a.guardRunning = false
+			}
+			a.guardMu.Unlock()
+		}()
+		for {
+			if gctx.Err() != nil {
+				return
+			}
+			cmd := exec.Command(helperPath, "guardian", "--policy", policyPath, "--state-dir", stateDir, "--sweep-sec", "2")
+			if err := cmd.Start(); err != nil {
+				fmt.Fprintf(os.Stderr, "embedded guardian start error: %v\n", err)
+				select {
+				case <-gctx.Done():
+					return
+				case <-time.After(3 * time.Second):
+					continue
+				}
+			}
+			waitCh := make(chan error, 1)
+			go func() { waitCh <- cmd.Wait() }()
+			select {
+			case <-gctx.Done():
+				if cmd.Process != nil {
+					_ = cmd.Process.Signal(syscall.SIGTERM)
+				}
+				select {
+				case <-waitCh:
+				case <-time.After(1500 * time.Millisecond):
+					if cmd.Process != nil {
+						_ = cmd.Process.Kill()
+					}
+					<-waitCh
+				}
+				return
+			case err := <-waitCh:
+				if gctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "embedded guardian exited: %v\n", err)
+				}
+				select {
+				case <-gctx.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+			}
+		}
+	}()
+	return nil
 }
 
 func main() {
@@ -331,6 +450,8 @@ func main() {
 	mux.HandleFunc("/api/action/open-logs", app.requireAuth(app.handleOpenLogs))
 	mux.HandleFunc("/api/action/guardian-mode", app.requireAuth(app.handleGuardianMode))
 	mux.HandleFunc("/api/action/guardian-toggle", app.requireAuth(app.handleGuardianToggle))
+	mux.HandleFunc("/api/action/guardian-prefill", app.requireAuth(app.handleGuardianPrefill))
+	mux.HandleFunc("/api/action/refresh-mcp-cache", app.requireAuth(app.handleRefreshMCPCache))
 	mux.HandleFunc("/api/action/gc", app.requireAuth(app.handleGC))
 	mux.HandleFunc("/api/action/check-update", app.requireAuth(app.handleCheckUpdate))
 	mux.HandleFunc("/api/action/update", app.requireAuth(app.handleApplyUpdate))
@@ -343,9 +464,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// 在 GeminiHub.app 进程树内直接内置启动 host-daemon，使所有 host_exec 子进程原生继承 io.geminihub.app 的 TCC 与本地网络权限
+	// 在 GeminiHub.app 进程树内直接内置启动 host-daemon 与 guardian，统一继承 io.geminihub.app 签名与 TCC 权限
 	app.daemonParent = ctx
 	app.startEmbeddedHostDaemon()
+	if runtime.GOOS == "darwin" && app.resolveAXHelperPath() != "" {
+		if err := app.startEmbeddedGuardian(); err != nil {
+			fmt.Fprintf(os.Stderr, "auto start embedded guardian skipped: %v\n", err)
+		}
+	}
 
 	go func() {
 		<-ctx.Done()
@@ -517,16 +643,19 @@ func (a *hubApp) handleGuardianToggle(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if _, err := dock.InstallGuardianLaunchAgent("4s", mode); err != nil {
+		if a.resolveAXHelperPath() != "" {
+			if err := a.startEmbeddedGuardian(); err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		} else if _, err := dock.InstallGuardianLaunchAgent("4s", mode); err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 	} else {
-		if err := dock.UninstallGuardianLaunchAgent(); err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		// launchctl bootout 异步发 SIGTERM，短暂等待 guardian 退出并清理 guardian.json，避免前端立刻读到旧 PID
+		a.stopEmbeddedGuardian()
+		_ = dock.UninstallGuardianLaunchAgent()
+		// 短暂等待 guardian 退出并清理 guardian.json，避免前端立刻读到旧 PID
 		deadline := time.Now().Add(1500 * time.Millisecond)
 		for time.Now().Before(deadline) {
 			if !dock.GuardianStatusSnapshot().Running {
@@ -535,7 +664,44 @@ func (a *hubApp) handleGuardianToggle(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "guardian": dock.GuardianStatusSnapshot(), "guardianEmbedded": a.isEmbeddedGuardianRunning()})
+}
+
+func (a *hubApp) handleGuardianPrefill(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Enabled bool   `json:"enabled"`
+		Text    string `json:"text"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if req.Enabled && strings.TrimSpace(req.Text) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "预填前缀不能为空"})
+		return
+	}
+	if _, err := dock.SetGuardianPrefill(req.Enabled, req.Text); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "guardian": dock.GuardianStatusSnapshot()})
+}
+
+func (a *hubApp) handleRefreshMCPCache(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	refreshed, failed := dock.RefreshAllMCPToolCaches(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"refreshed": refreshed,
+		"failed":    failed,
+	})
 }
 
 func (a *hubApp) handleGC(w http.ResponseWriter, r *http.Request) {
@@ -583,14 +749,15 @@ func (a *hubApp) collectStatus(ctx context.Context) statusSnapshot {
 	tasks := collectRecentLedger(filepath.Join(a.stateDir, "conv_ledger.jsonl"), 25)
 
 	return statusSnapshot{
-		Timestamp:  time.Now().Format("15:04:05"),
-		AppVersion: version.Version,
-		GoVersion:  runtime.Version(),
-		GeminiApp:  gem,
-		HostDaemon: hd,
-		Security:   sec,
-		Guardian:   guard,
-		MCPMetrics: metrics,
+		Timestamp:        time.Now().Format("15:04:05"),
+		AppVersion:       version.Version,
+		GoVersion:        runtime.Version(),
+		GeminiApp:        gem,
+		HostDaemon:       hd,
+		Security:         sec,
+		Guardian:         guard,
+		GuardianEmbedded: a.isEmbeddedGuardianRunning(),
+		MCPMetrics:       metrics,
 		ConvPool:   pool,
 		RecentTask: tasks,
 		LastAX:     lastAX,
@@ -652,6 +819,7 @@ func collectHostDaemonStatus(ctx context.Context, cliPath string) hostDaemonStat
 	info, healthy := dock.ProbeHostDaemon(ctx)
 	if info.PID > 0 {
 		st.PID = info.PID
+		st.Embedded = info.PID == os.Getpid()
 		st.Addr = info.Addr
 		st.StartedAt = info.StartedAt
 		st.Running = true
