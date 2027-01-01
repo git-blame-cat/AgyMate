@@ -185,7 +185,7 @@ func splitCompoundShellCommands(line string) []string {
 // expandShimTokens mirrors cmd/agymate/dock_shim.go routing for grun/geminidock/gswarm.
 func expandShimTokens(bin string, args []string) []string {
 	switch bin {
-	case "agymate", "~/.local/bin/agymate":
+	case "agymate", "~/.local/bin/agymate", "/Applications/GeminiHub.app/Contents/MacOS/agymate":
 		return args
 	case "gswarm":
 		return append([]string{"swarm"}, args...)
@@ -236,7 +236,7 @@ func validateSkillCLISegment(root *cobra.Command, seg string) (bool, error) {
 	}
 	bin := rawTokens[0]
 	switch bin {
-	case "agymate", "~/.local/bin/agymate", "grun", "geminidock", "gswarm":
+	case "agymate", "~/.local/bin/agymate", "/Applications/GeminiHub.app/Contents/MacOS/agymate", "grun", "geminidock", "gswarm":
 	default:
 		return false, nil
 	}

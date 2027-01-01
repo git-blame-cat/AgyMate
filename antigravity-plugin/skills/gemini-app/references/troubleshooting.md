@@ -49,7 +49,7 @@ agymate dock install-shell-mcp
 # 2. 在 Gemini.app UI 一次性绑定：
 #    Gemini.app -> 自定义 -> 关联应用（连接器）-> 自定义 -> 本地 MCP
 #    名称：gemini-shell-mcp
-#    路径：~/.local/share/agymate/dock/gemini-shell-mcp
+#    路径：/Applications/GeminiHub.app/Contents/MacOS/gemini-shell-mcp
 ```
 
 绑定后，`agymate dock` 会自动识别已注册的本地 MCP，并在每个任务书与开场提示词中注入 `@gemini-shell-mcp` 路由指令，引导 Worker 全部走高速 `read_files` / `edit_file` / `rg_search` / `host_exec`，彻底绕过慢速沙箱与弹窗。
