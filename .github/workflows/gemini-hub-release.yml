@@ -26,6 +26,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
@@ -43,7 +45,12 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
             VER="${TAG#gemini-hub-v}"
           else
-            VER="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' internal/version/version.go | head -n 1)"
+            COMMIT_COUNT="$(git rev-list --count HEAD -- cmd/gemini-hub-server internal macos-gemini-hub scripts/gemini-hub)"
+            PATCH=$(( COMMIT_COUNT - 95 ))
+            if [ "$PATCH" -lt 1 ]; then
+              PATCH=1
+            fi
+            VER="0.17.${PATCH}"
             TAG="gemini-hub-v${VER}"
           fi
           echo "RELEASE_VER=${VER}" >> "$GITHUB_ENV"
