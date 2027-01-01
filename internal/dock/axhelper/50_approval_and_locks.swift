@@ -324,7 +324,6 @@ func evaluateApprovalCard(
     modeOverride: String? = nil
 ) -> ApprovalDecisionEval {
     let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-    let combinedHeader = (cleanTitle + " " + allButtonLabels.joined(separator: " ")).lowercased()
 
     // 1. 识别卡片类型
     let cardKind: String

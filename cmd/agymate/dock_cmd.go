@@ -638,7 +638,7 @@ func formatDockCheckRemediation(plat dock.PlatformInfo, code int, resp dock.Help
 			hints = append(hints, "未检测到 /Applications/Gemini.app，请先安装 macOS 官方 Gemini 客户端（Apple Silicon macOS 15+）后再运行：agymate dock check")
 		}
 		if (resp.Trusted != nil && !*resp.Trusted) || strings.Contains(errLower, "辅助功能") || strings.Contains(errLower, "accessibility") || strings.Contains(errLower, "tcc") {
-			hints = append(hints, "缺少 macOS 辅助功能权限：执行 open \"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\"，勾选当前终端及 ~/.local/share/agymate/dock/gemini-ax-helper 后重跑：agymate dock check")
+			hints = append(hints, "缺少 macOS 辅助功能权限：执行 open \"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\"，勾选 Gemini Hub.app 后重跑：agymate dock check")
 		}
 		if len(hints) == 0 {
 			hints = append(hints, "可先重建内置助手并复查：agymate dock build-helper && agymate dock check")

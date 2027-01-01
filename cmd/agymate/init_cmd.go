@@ -328,7 +328,7 @@ func buildInitNextSteps(goos string, plat dock.PlatformInfo, cfgExists, hubRunni
 		} else {
 			mcpHint := shellMCPPath
 			if mcpHint == "" {
-				mcpHint = "~/.local/share/agymate/dock/gemini-shell-mcp"
+				mcpHint = "/Applications/GeminiHub.app/Contents/MacOS/gemini-shell-mcp"
 			}
 			if alreadyBound {
 				steps = append(steps, "确认 macOS 辅助功能权限（open \"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility\"），随后运行 `agymate dock check` 完成收口")

@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/realchendahuang/AgyMate/internal/config"
 	"github.com/realchendahuang/AgyMate/internal/dock"
 )
 
@@ -139,8 +140,8 @@ func cmdDockInstallShellMCP() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&outPath, "out", "", "生成的包装脚本路径（默认 ~/.local/share/agymate/dock/gemini-shell-mcp[.cmd]）")
-	cmd.Flags().StringVar(&nativeBin, "native-bin", "", "agymate 可执行文件路径（默认 ~/.local/bin/agymate）")
+	cmd.Flags().StringVar(&outPath, "out", "", "生成的包装脚本路径（默认 macOS 为 ~/Library/Application Support/Gemini Hub/gemini-shell-mcp）")
+	cmd.Flags().StringVar(&nativeBin, "native-bin", "", "agymate 可执行文件路径（默认自动解析当前 CLI 或 /Applications/GeminiHub.app/Contents/MacOS/agymate）")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "仅预览将写入的路径")
 	cmd.Flags().BoolVar(&noTest, "no-test", false, "跳过 stdio 握手自检")
 	return cmd
@@ -212,12 +213,7 @@ func cmdDockInstallHostDaemon() *cobra.Command {
 				return err
 			}
 			if strings.TrimSpace(nativeBin) == "" {
-				nativeBin = filepath.Join(home, ".local", "bin", "agymate")
-				if _, statErr := os.Stat(nativeBin); statErr != nil {
-					if exe, exeErr := os.Executable(); exeErr == nil {
-						nativeBin = exe
-					}
-				}
+				nativeBin = config.ResolveCLIBinary(home, "")
 			}
 			label := dock.HostDaemonLaunchAgentLabel()
 			agentsDir := filepath.Join(home, "Library", "LaunchAgents")
@@ -297,6 +293,6 @@ func cmdDockInstallHostDaemon() *cobra.Command {
 			return fmt.Errorf("宿主机守护已加载但健康检查超时，请查看日志：%s", logPath)
 		},
 	}
-	cmd.Flags().StringVar(&nativeBin, "native-bin", "", "agymate 可执行文件路径（默认 ~/.local/bin/agymate）")
+	cmd.Flags().StringVar(&nativeBin, "native-bin", "", "agymate 可执行文件路径（默认自动解析当前 CLI 或 /Applications/GeminiHub.app/Contents/MacOS/agymate）")
 	return cmd
 }

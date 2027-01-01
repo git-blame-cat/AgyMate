@@ -355,12 +355,15 @@ function render(s) {
   const gInstalled = !!gd.launchAgentInstalled;
   latestGuardian = Object.assign({}, gd, { installed: gInstalled });
   const gRunning = !!(gd.running || (gInstalled && (gd.state === 'running' || gd.state === 'active' || gd.state === 'idle')));
-  if (gRunning && gd.trusted !== false) {
+  if (gInstalled && gRunning && gd.trusted !== false) {
     setBadge('guardBadge', '常驻运行', 'ok');
     document.getElementById('guardKpi').textContent = '模式 ' + (gd.mode || 'managed') + (gd.pid ? (' · PID ' + gd.pid) : '');
   } else if (gInstalled) {
     setBadge('guardBadge', gd.trusted === false ? '待授辅助功能' : (gd.state || '启动中'), 'warn');
     document.getElementById('guardKpi').textContent = '模式 ' + (gd.mode || 'managed');
+  } else if (gd.running) {
+    setBadge('guardBadge', '停止中', 'warn');
+    document.getElementById('guardKpi').textContent = '按需模式';
   } else {
     setBadge('guardBadge', '未常驻', 'neutral');
     document.getElementById('guardKpi').textContent = '按需模式';

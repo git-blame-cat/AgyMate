@@ -11,6 +11,7 @@ resolve_bin() {
     return 0
   fi
   for cand in \
+    "/Applications/GeminiHub.app/Contents/MacOS/agymate" \
     "${HOME}/.local/bin/agymate" \
     "/opt/homebrew/bin/agymate" \
     "/usr/local/bin/agymate" \

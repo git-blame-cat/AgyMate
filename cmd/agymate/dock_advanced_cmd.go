@@ -351,7 +351,7 @@ func cmdDockGuardian() *cobra.Command {
 		},
 	}
 	approve.Flags().StringVar(&scope, "scope", "managed", "all / managed / pause")
-	approve.Flags().StringVar(&policy, "policy", "", "策略文件（默认 ~/.config/agymate/approve-policy.json）")
+	approve.Flags().StringVar(&policy, "policy", "", "策略文件（默认自动解析 approve-policy.json，macOS 位于 ~/Library/Application Support/Gemini Hub/）")
 	approve.Flags().BoolVar(&dryRun, "dry-run", false, "只预览不点击")
 	approve.Flags().BoolVar(&asJSON, "json", false, "以 JSON 输出")
 

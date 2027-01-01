@@ -1,5 +1,5 @@
 // Command gemini-hub-server is the lightweight local status backend (and optional
-// host-daemon/shell-mcp runner) embedded inside Gemini Hub.app.
+// host-daemon/shell-mcp runner) embedded inside GeminiHub.app.
 package main
 
 import (
@@ -203,7 +203,7 @@ func main() {
 
 	addrFlag := flag.String("addr", "127.0.0.1:0", "listen address")
 	tokenFlag := flag.String("token", "", "optional auth token (random if empty)")
-	appPathFlag := flag.String("app-path", "", "path to enclosing Gemini Hub.app bundle")
+	appPathFlag := flag.String("app-path", "", "path to enclosing GeminiHub.app bundle")
 	readyFileFlag := flag.String("ready-file", "", "optional file path to write JSON {addr,token,url}")
 	flag.Parse()
 
@@ -221,7 +221,7 @@ func main() {
 	appPath := strings.TrimSpace(*appPathFlag)
 	if appPath == "" {
 		if exe, err := os.Executable(); err == nil {
-			// .../Gemini Hub.app/Contents/MacOS/gemini-hub-server -> .../Gemini Hub.app
+			// .../GeminiHub.app/Contents/MacOS/gemini-hub-server -> .../GeminiHub.app
 			cand := filepath.Dir(filepath.Dir(filepath.Dir(exe)))
 			if strings.HasSuffix(cand, ".app") {
 				appPath = cand
@@ -474,6 +474,14 @@ func (a *hubApp) handleGuardianToggle(w http.ResponseWriter, r *http.Request) {
 		if err := dock.UninstallGuardianLaunchAgent(); err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 			return
+		}
+		// launchctl bootout 异步发 SIGTERM，短暂等待 guardian 退出并清理 guardian.json，避免前端立刻读到旧 PID
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if !dock.GuardianStatusSnapshot().Running {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "guardian": dock.GuardianStatusSnapshot()})

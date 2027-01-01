@@ -50,7 +50,7 @@ func cmdDockInstallShim() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&binDir, "bin-dir", "", "安装目录（默认 ~/.local/bin）")
-	cmd.Flags().StringVar(&nativeBin, "native-bin", "", "agymate 可执行文件路径（默认 ~/.local/bin/agymate）")
+	cmd.Flags().StringVar(&nativeBin, "native-bin", "", "agymate 可执行文件路径（默认自动解析当前 CLI 或 /Applications/GeminiHub.app/Contents/MacOS/agymate）")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只打印将要执行的动作")
 	cmd.Flags().BoolVar(&uninstall, "uninstall", false, "移除 shim 并恢复原 geminidock/grun 备份")
 	return cmd

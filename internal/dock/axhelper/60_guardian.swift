@@ -508,6 +508,12 @@ final class GuardianController {
             writeStatusFile()
             return
         }
+        // 用户正在滚动页面时跳过周期性全量 AX 遍历，避免卡顿或抢占滚动状态
+        let sinceScroll = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .scrollWheel)
+        if sinceScroll >= 0 && sinceScroll < 1.5 {
+            writeStatusFile()
+            return
+        }
         guard let app = getGeminiApp() else {
             writeStatusFile()
             return
