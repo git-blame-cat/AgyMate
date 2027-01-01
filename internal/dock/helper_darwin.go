@@ -190,7 +190,7 @@ func ProbePlatform(helperBinOverride string) PlatformInfo {
 	}
 	info.HelperPath = hp
 	if st, err := os.Stat(hp); err == nil && !st.IsDir() && st.Mode().Perm()&0o111 != 0 {
-		if isExplicit {
+		if isExplicit || strings.Contains(hp, ".app/Contents/MacOS/") {
 			info.HelperBuilt = true
 		} else if curSum, rerr := os.ReadFile(hp + ".sha256"); rerr == nil && strings.TrimSpace(string(curSum)) == embeddedHelperSum {
 			info.HelperBuilt = true
@@ -332,6 +332,10 @@ func (e *Engine) EnsureHelperBinary() (string, error) {
 	}
 	if env := strings.TrimSpace(os.Getenv("GEMINI_APP_RUN_HELPER_BIN")); env != "" {
 		return env, nil
+	}
+	// 优先直接使用 Gemini Hub.app 内已随包签名的 gemini-ax-helper，避免在外部散落缓存副本
+	if bundled := BundledHelperPath(); bundled != "" && helperMatchesHostArch(bundled) && !helperIsQuarantined(bundled) {
+		return bundled, nil
 	}
 
 	helperPath := DefaultHelperCachePath()

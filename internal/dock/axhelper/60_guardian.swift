@@ -352,9 +352,9 @@ final class GuardianController {
 
     func scheduleDebouncedVisibleCheck() {
         let now = CFAbsoluteTimeGetCurrent()
-        let delaySec = max(0.02, Double(cliDebounceOverride ?? policy.debounce_ms) / 1000.0)
-        // 上限封顶在 max(delaySec * 1.8, 0.09)s（默认 50ms -> 90ms），防止 SwiftUI 持续流式布局事件导致防抖饿死
-        let maxWaitSec = max(delaySec * 1.8, 0.09)
+        let delaySec = max(0.05, Double(cliDebounceOverride ?? policy.debounce_ms) / 1000.0)
+        // 上限封顶在 max(delaySec * 2.5, 0.35)s，避免 SwiftUI 流式输出或滚动时高频遍历 AX 树导致卡顿
+        let maxWaitSec = max(delaySec * 2.5, 0.35)
         if debounceBurstStartedAt == nil {
             debounceBurstStartedAt = now
         }
@@ -385,6 +385,9 @@ final class GuardianController {
         let mode = effectiveMode()
         if mode == "pause" { return }
         if readScreenLockSleepSnapshot().isPasswordRequiredFailSafe { return }
+        // 用户正在滚动页面时跳过本次 AX 树遍历，避免卡顿或抢占滚动状态
+        let sinceScroll = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .scrollWheel)
+        if sinceScroll >= 0 && sinceScroll < 1.5 { return }
         guard let app = getGeminiApp() else { return }
 
         let executed: Bool? = withNonBlockingDispatchLock(stateDir: stateDir) {

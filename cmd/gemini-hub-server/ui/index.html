@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gemini Hub · 统一控制中心</title>
+<style>
+  :root {
+    --bg: #f5f5f7;
+    --card: #ffffff;
+    --card-border: rgba(0, 0, 0, 0.08);
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --accent: #0071e3;
+    --ok: #1f9d55;
+    --ok-bg: rgba(31, 157, 85, 0.12);
+    --warn: #d97706;
+    --warn-bg: rgba(217, 119, 6, 0.14);
+    --err: #dc2626;
+    --err-bg: rgba(220, 38, 38, 0.12);
+    --pill-bg: rgba(0, 0, 0, 0.05);
+    --row-hover: rgba(0, 0, 0, 0.025);
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111215;
+      --card: #1b1d22;
+      --card-border: rgba(255, 255, 255, 0.09);
+      --text: #f5f5f7;
+      --muted: #9a9aa2;
+      --accent: #3b9eff;
+      --ok: #34d399;
+      --ok-bg: rgba(52, 211, 153, 0.14);
+      --warn: #fbbf24;
+      --warn-bg: rgba(251, 191, 36, 0.14);
+      --err: #f87171;
+      --err-bg: rgba(248, 113, 113, 0.14);
+      --pill-bg: rgba(255, 255, 255, 0.07);
+      --row-hover: rgba(255, 255, 255, 0.035);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 18px 22px 26px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--ok); box-shadow: 0 0 0 4px var(--ok-bg);
+  }
+  .brand-dot.bad { background: var(--err); box-shadow: 0 0 0 4px var(--err-bg); }
+  h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -0.02em; }
+  .ver {
+    font-family: var(--mono); font-size: 11px; padding: 2px 7px;
+    border-radius: 999px; background: var(--pill-bg); color: var(--muted);
+  }
+  .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  button {
+    appearance: none;
+    border: 1px solid var(--card-border);
+    background: var(--card);
+    color: var(--text);
+    padding: 5px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity .15s, border-color .15s, background .15s;
+  }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  button.subtle { background: var(--pill-bg); border-color: transparent; }
+  button.active { background: var(--accent); color: #fff; border-color: transparent; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  @media (max-width: 920px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 13px 15px;
+  }
+  .card-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 8px;
+  }
+  .kpi { font-size: 19px; font-weight: 650; letter-spacing: -0.02em; margin-bottom: 4px; }
+  .meta { font-size: 12px; color: var(--muted); word-break: break-word; }
+  .mono { font-family: var(--mono); font-size: 11.5px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  }
+  .badge.ok { background: var(--ok-bg); color: var(--ok); }
+  .badge.warn { background: var(--warn-bg); color: var(--warn); }
+  .badge.err { background: var(--err-bg); color: var(--err); }
+  .badge.neutral { background: var(--pill-bg); color: var(--muted); }
+  .card-actions { margin-top: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .card-actions button { padding: 4px 8px; font-size: 11.5px; }
+  .two-col {
+    display: grid; grid-template-columns: 1.15fr 1fr; gap: 12px; margin-bottom: 14px;
+  }
+  @media (max-width: 920px) { .two-col { grid-template-columns: 1fr; } }
+  .pills { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 8px; }
+  .pill { background: var(--pill-bg); padding: 2px 8px; border-radius: 6px; font-size: 11px; font-family: var(--mono); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td {
+    text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--card-border);
+    vertical-align: middle;
+  }
+  th { font-size: 11px; font-weight: 600; color: var(--muted); }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--row-hover); }
+  .scroll-box { max-height: 290px; overflow-y: auto; }
+  .toast {
+    position: fixed; right: 18px; bottom: 16px;
+    background: var(--text); color: var(--bg);
+    padding: 8px 14px; border-radius: 8px; font-size: 12px;
+    opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .toast.show { opacity: 0.94; }
+  .empty { color: var(--muted); padding: 12px 4px; font-size: 12px; }
+  .dir-cell { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div id="globalDot" class="brand-dot"></div>
+      <h1>Gemini Hub</h1>
+      <span id="verBadge" class="ver">v--</span>
+      <span id="updateBadge" class="badge neutral" style="display:none"></span>
+    </div>
+    <div class="toolbar">
+      <span id="lastSync" class="meta mono">同步中…</span>
+      <button id="btnAxCheck" class="primary" onclick="runAxCheck()">检测 Gemini AX</button>
+      <button onclick="openLogs()">日志目录</button>
+      <button onclick="fetchStatus(true)">刷新</button>
+    </div>
+  </header>
+
+  <section class="grid">
+    <div class="card">
+      <div class="card-title">
+        <span>Gemini.app</span>
+        <span id="gemBadge" class="badge neutral">--</span>
+      </div>
+      <div id="gemKpi" class="kpi">--</div>
+      <div id="gemMeta" class="meta">--</div>
+      <div id="gemFolders" class="meta" style="margin-top:6px"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Host Daemon (MCP)</span>
+        <span id="hdBadge" class="badge neutral">--</span>
+      </div>
+      <div id="hdKpi" class="kpi">--</div>
+      <div id="hdMeta" class="meta">--</div>
+      <div class="card-actions">
+        <button onclick="restartDaemon()">重启守护</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>macOS 权限与签名</span>
+        <span id="secBadge" class="badge neutral">--</span>
+      </div>
+      <div id="secKpi" class="kpi">--</div>
+      <div id="secMeta" class="meta">--</div>
+      <div class="card-actions">
+        <button onclick="openSettings('fda')">完全磁盘访问</button>
+        <button onclick="openSettings('accessibility')">辅助功能</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Guardian 自动审批</span>
+        <span id="guardBadge" class="badge neutral">--</span>
+      </div>
+      <div id="guardKpi" class="kpi">--</div>
+      <div id="guardMeta" class="meta">--</div>
+      <div class="card-actions">
+        <button id="btnGuardToggle" class="primary" onclick="toggleGuardian()">开启常驻</button>
+        <button id="btnModeManaged" class="subtle" onclick="setGuardianMode('managed')">managed</button>
+        <button id="btnModeAll" class="subtle" onclick="setGuardianMode('all')">all</button>
+        <button id="btnModePause" class="subtle" onclick="setGuardianMode('pause')">pause</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="two-col">
+    <div class="card">
+      <div class="card-title">
+        <span>最近任务 & 会话池</span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span id="poolSummary" class="meta mono"></span>
+          <button id="btnGC" class="subtle" style="padding:3px 8px;font-size:11px" onclick="runGC()">清理旧任务 (GC)</button>
+        </div>
+      </div>
+      <div id="poolPills" class="pills"></div>
+      <div class="scroll-box">
+        <table>
+          <thead>
+            <tr><th>时间</th><th>状态</th><th>模型</th><th>工作目录</th></tr>
+          </thead>
+          <tbody id="tasksBody"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>MCP 工具调用 (24h)</span>
+        <span id="mcpBadge" class="badge neutral">--</span>
+      </div>
+      <div id="mcpMeta" class="meta" style="margin-bottom:4px">--</div>
+      <div id="mcpPills" class="pills"></div>
+      <div class="scroll-box">
+        <table>
+          <thead>
+            <tr><th>时间</th><th>工具</th><th>结果</th><th>耗时</th></tr>
+          </thead>
+          <tbody id="mcpBody"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <div id="toast" class="toast"></div>
+
+<script>
+const params = new URLSearchParams(location.search);
+const TOKEN = params.get('token') || '';
+let latestGuardian = { installed: false, mode: 'managed', state: 'stopped' };
+
+function api(path, opts = {}) {
+  const headers = Object.assign({ 'Authorization': 'Bearer ' + TOKEN }, opts.headers || {});
+  if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  return fetch(path, Object.assign({}, opts, { headers })).then(async r => {
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+    return data;
+  });
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function shortDir(p) {
+  return p ? p.replace(/^\/Users\/[^/]+/, '~') : '-';
+}
+
+function setBadge(id, text, cls) {
+  const el = document.getElementById(id);
+  el.textContent = text;
+  el.className = 'badge ' + cls;
+}
+
+function render(s) {
+  document.getElementById('verBadge').textContent = 'v' + (s.appVersion || '--');
+  document.getElementById('lastSync').textContent = '更新于 ' + (s.timestamp || '--');
+
+  const dot = document.getElementById('globalDot');
+  dot.className = 'brand-dot' + (s.hostDaemon?.healthy ? '' : ' bad');
+
+  const ub = document.getElementById('updateBadge');
+  if (s.update && s.update.hasUpdate) {
+    ub.style.display = 'inline-flex';
+    ub.className = 'badge warn';
+    ub.textContent = '发现新版 v' + s.update.latest;
+  } else {
+    ub.style.display = 'none';
+  }
+
+  // Gemini.app
+  const g = s.geminiApp || {};
+  if (g.running) {
+    setBadge('gemBadge', '运行中', 'ok');
+    document.getElementById('gemKpi').textContent = 'PID ' + g.pid;
+  } else if (g.installed) {
+    setBadge('gemBadge', '未启动', 'warn');
+    document.getElementById('gemKpi').textContent = '已安装';
+  } else {
+    setBadge('gemBadge', '未安装', 'err');
+    document.getElementById('gemKpi').textContent = '未找到';
+  }
+  const gemParts = [];
+  if (g.version) gemParts.push('版本 ' + g.version);
+  if (s.lastAx?.model) gemParts.push(s.lastAx.model);
+  if (g.healthPaused) gemParts.push('健康熔断');
+  document.getElementById('gemMeta').textContent = gemParts.join(' · ') || '点击“检测 Gemini AX”查看连接目录';
+  const folders = g.connectedFolders || [];
+  document.getElementById('gemFolders').textContent = folders.length ? ('已关联：' + folders.map(shortDir).join(', ')) : '';
+
+  // Host Daemon
+  const hd = s.hostDaemon || {};
+  if (hd.healthy) {
+    setBadge('hdBadge', '正常', 'ok');
+    document.getElementById('hdKpi').textContent = 'PID ' + hd.pid;
+    document.getElementById('hdMeta').innerHTML = `<span class="mono">${esc(hd.addr)}</span> · 运行 ${esc(hd.uptime || '<1分钟')}`;
+  } else {
+    setBadge('hdBadge', '离线', 'err');
+    document.getElementById('hdKpi').textContent = '未连接';
+    document.getElementById('hdMeta').textContent = hd.error || '请重启守护进程';
+  }
+
+  // Security & Codesign
+  const sec = s.security || {};
+  const fdaOk = sec.fullDiskAccess === 'granted';
+  const appCertOk = sec.appCodesign?.signed && !sec.appCodesign?.adHoc;
+  if (fdaOk && appCertOk) setBadge('secBadge', '权限稳定', 'ok');
+  else if (appCertOk) setBadge('secBadge', '待授完全磁盘', 'warn');
+  else setBadge('secBadge', '未固定签名', 'err');
+  document.getElementById('secKpi').textContent = fdaOk ? '完全磁盘已授权' : '完全磁盘未授权';
+  const axTxt = sec.accessibility === 'granted' ? '辅助功能✓' : (sec.accessibility === 'denied' ? '辅助功能✗' : '辅助功能待测');
+  const certTxt = sec.appCodesign?.authority || 'ad-hoc';
+  document.getElementById('secMeta').textContent = `${axTxt} · ${certTxt}`;
+
+  // Guardian
+  const gd = s.guardian || {};
+  const gInstalled = !!gd.launchAgentInstalled;
+  latestGuardian = Object.assign({}, gd, { installed: gInstalled });
+  const gRunning = !!(gd.running || (gInstalled && (gd.state === 'running' || gd.state === 'active' || gd.state === 'idle')));
+  if (gRunning && gd.trusted !== false) {
+    setBadge('guardBadge', '常驻运行', 'ok');
+    document.getElementById('guardKpi').textContent = '模式 ' + (gd.mode || 'managed') + (gd.pid ? (' · PID ' + gd.pid) : '');
+  } else if (gInstalled) {
+    setBadge('guardBadge', gd.trusted === false ? '待授辅助功能' : (gd.state || '启动中'), 'warn');
+    document.getElementById('guardKpi').textContent = '模式 ' + (gd.mode || 'managed');
+  } else {
+    setBadge('guardBadge', '未常驻', 'neutral');
+    document.getElementById('guardKpi').textContent = '按需模式';
+  }
+  document.getElementById('guardMeta').textContent = gInstalled
+    ? `常驻守护已安装 · 已审批 ${gd.approvedCount || 0} 次`
+    : '未装常驻守护，仅 dock 派发任务时临时审批';
+  const tBtn = document.getElementById('btnGuardToggle');
+  tBtn.textContent = gInstalled ? '停止常驻' : '开启常驻';
+  tBtn.className = gInstalled ? 'subtle' : 'primary';
+  ['managed', 'all', 'pause'].forEach(m => {
+    const el = document.getElementById('btnMode' + m.charAt(0).toUpperCase() + m.slice(1));
+    el.className = (gd.mode === m) ? 'active' : 'subtle';
+  });
+
+  // Pool & Tasks（仅在内容变化时更新，避免无谓重绘与打断滚动）
+  const pool = s.convPool || [];
+  document.getElementById('poolSummary').textContent = `会话池 ${pool.length} 个`;
+  setHTMLIfChanged('poolPills', pool.map(p =>
+    `<span class="pill" title="${esc(p.mountDir)}">${esc((p.convId || '').replace(/^sidebar\.conversation\./, '').slice(0, 10))} · ${esc(shortDir(p.mountDir))} (${p.turns || 0})</span>`
+  ).join(''));
+
+  const tasks = s.recentTasks || [];
+  setHTMLIfChanged('tasksBody', tasks.length ? tasks.map(t => {
+    const stCls = t.status === 'done' ? 'ok' : (t.status === 'running' ? 'warn' : 'err');
+    const tm = (t.createdAt || '').replace(/^.*T/, '');
+    return `<tr>
+      <td class="mono">${esc(tm || '-')}</td>
+      <td><span class="badge ${stCls}">${esc(t.status || '-')}</span></td>
+      <td class="mono">${esc(t.model || '-')}</td>
+      <td class="mono dir-cell" title="${esc(t.dir)}">${esc(shortDir(t.dir))}</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="4" class="empty">暂无任务记录</td></tr>');
+
+  // MCP Metrics
+  const m = s.mcpMetrics || {};
+  setBadge('mcpBadge', m.totalCalls ? `${m.totalCalls} 次 · ${m.successRate.toFixed(1)}%` : '无记录', m.errorCalls > 0 ? 'warn' : 'ok');
+  document.getElementById('mcpMeta').textContent = `近 24 小时平均耗时 ${Math.round(m.avgMs || 0)} ms · 失败 ${m.errorCalls || 0} 次`;
+  setHTMLIfChanged('mcpPills', (m.byTool || []).slice(0, 6).map(t =>
+    `<span class="pill">${esc(t.tool)} ${t.calls}</span>`
+  ).join(''));
+  const calls = m.recent || [];
+  setHTMLIfChanged('mcpBody', calls.length ? calls.map(c => {
+    const stCls = c.ok ? 'ok' : 'err';
+    return `<tr>
+      <td class="mono">${esc(c.time)}</td>
+      <td class="mono">${esc(c.tool)}</td>
+      <td><span class="badge ${stCls}">${c.ok ? 'OK' : esc(c.errorKind || 'ERR')}</span></td>
+      <td class="mono">${c.durationMs} ms</td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="4" class="empty">暂无 MCP 调用记录</td></tr>');
+}
+
+const htmlCache = {};
+function setHTMLIfChanged(id, nextHtml) {
+  if (htmlCache[id] === nextHtml) return;
+  const el = document.getElementById(id);
+  const scroller = el.closest('.scroll-box');
+  const prevTop = scroller ? scroller.scrollTop : 0;
+  htmlCache[id] = nextHtml;
+  el.innerHTML = nextHtml;
+  if (scroller) scroller.scrollTop = prevTop;
+}
+
+let lastScrollAt = 0;
+window.addEventListener('wheel', () => { lastScrollAt = Date.now(); }, { passive: true });
+document.addEventListener('scroll', () => { lastScrollAt = Date.now(); }, { passive: true, capture: true });
+
+async function fetchStatus(manual = false) {
+  if (!manual && (document.hidden || Date.now() - lastScrollAt < 1800)) return;
+  try {
+    const s = await api('/api/status');
+    render(s);
+    if (manual) toast('状态已刷新');
+  } catch (e) {
+    if (manual) toast('刷新失败: ' + e.message);
+  }
+}
+
+async function runAxCheck() {
+  const btn = document.getElementById('btnAxCheck');
+  btn.disabled = true; btn.textContent = '检测中…';
+  try {
+    const res = await api('/api/action/check-ax', { method: 'POST' });
+    toast(res.ax?.ok ? 'Gemini AX 正常' : ('AX 检测: ' + (res.ax?.error || '异常')));
+    await fetchStatus(false);
+  } catch (e) { toast('AX 检测失败: ' + e.message); }
+  finally { btn.disabled = false; btn.textContent = '检测 Gemini AX'; }
+}
+
+async function restartDaemon() {
+  try {
+    await api('/api/action/restart-daemon', { method: 'POST' });
+    toast('已重启 io.agymate.host-daemon');
+    setTimeout(() => fetchStatus(false), 1200);
+  } catch (e) { toast('重启失败: ' + e.message); }
+}
+
+async function openSettings(pane) {
+  try {
+    await api('/api/action/open-settings', { method: 'POST', body: JSON.stringify({ pane }) });
+    toast('已打开系统设置');
+  } catch (e) { toast('打开失败: ' + e.message); }
+}
+
+async function openLogs() {
+  try {
+    await api('/api/action/open-logs', { method: 'POST' });
+    toast('已打开日志目录');
+  } catch (e) { toast('打开失败: ' + e.message); }
+}
+
+async function setGuardianMode(mode) {
+  try {
+    await api('/api/action/guardian-mode', { method: 'POST', body: JSON.stringify({ mode }) });
+    toast('Guardian 模式已切换为 ' + mode);
+    await fetchStatus(false);
+  } catch (e) { toast('切换失败: ' + e.message); }
+}
+
+async function toggleGuardian() {
+  const enable = !latestGuardian.installed;
+  const btn = document.getElementById('btnGuardToggle');
+  btn.disabled = true;
+  try {
+    await api('/api/action/guardian-toggle', {
+      method: 'POST',
+      body: JSON.stringify({ enable, mode: latestGuardian.mode || 'managed' }),
+    });
+    toast(enable ? 'Guardian 常驻守护已启动' : 'Guardian 常驻守护已停止');
+    await fetchStatus(false);
+  } catch (e) { toast('操作失败: ' + e.message); }
+  finally { btn.disabled = false; }
+}
+
+async function runGC() {
+  const btn = document.getElementById('btnGC');
+  btn.disabled = true; btn.textContent = '清理中…';
+  try {
+    const res = await api('/api/action/gc', { method: 'POST' });
+    const r = res.result || {};
+    toast(`已清理 ${r.removedTasks || 0} 个旧任务、${r.removedLogs || 0} 个旧日志`);
+    await fetchStatus(false);
+  } catch (e) { toast('清理失败: ' + e.message); }
+  finally { btn.disabled = false; btn.textContent = '清理旧任务 (GC)'; }
+}
+
+fetchStatus(false);
+setInterval(() => fetchStatus(false), 6000);
+</script>
+</body>
+</html>

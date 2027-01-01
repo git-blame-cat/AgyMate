@@ -587,18 +587,26 @@ func ExpandPath(p string) string {
 	return p
 }
 
-// ConfigPath returns ~/.config/agymate/config.json (or AGYMATE_CONFIG override).
+// ConfigPath returns ~/Library/Application Support/Gemini Hub/config.json on macOS
+// (or ~/.config/agymate/config.json on other platforms, or AGYMATE_CONFIG override).
 func ConfigPath() string {
 	if env := os.Getenv("AGYMATE_CONFIG"); env != "" {
 		return env
 	}
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(HostHomeDir(), "Library", "Application Support", "Gemini Hub", "config.json")
+	}
 	return filepath.Join(HostHomeDir(), ".config", "agymate", "config.json")
 }
 
-// StatePath returns ~/.local/share/agymate/state.json (or AGYMATE_STATE override).
+// StatePath returns ~/Library/Application Support/Gemini Hub/state.json on macOS
+// (or ~/.local/share/agymate/state.json on other platforms, or AGYMATE_STATE override).
 func StatePath() string {
 	if env := os.Getenv("AGYMATE_STATE"); env != "" {
 		return env
+	}
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(HostHomeDir(), "Library", "Application Support", "Gemini Hub", "state.json")
 	}
 	return filepath.Join(HostHomeDir(), ".local", "share", "agymate", "state.json")
 }

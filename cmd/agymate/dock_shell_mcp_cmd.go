@@ -221,7 +221,7 @@ func cmdDockInstallHostDaemon() *cobra.Command {
 			}
 			label := dock.HostDaemonLaunchAgentLabel()
 			agentsDir := filepath.Join(home, "Library", "LaunchAgents")
-			logDir := filepath.Join(home, ".local", "share", "agymate", "dock", "state")
+			logDir := dock.DefaultLogDir()
 			if err := os.MkdirAll(agentsDir, 0o755); err != nil {
 				return err
 			}

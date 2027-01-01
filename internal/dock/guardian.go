@@ -357,7 +357,7 @@ func InstallGuardianLaunchAgent(interval, scope string) (string, error) {
 	}
 	bin := config.ResolveCLIBinary("", "")
 	home := hostHome()
-	logDir := filepath.Join(home, ".local", "state", "agymate", "guardian")
+	logDir := DefaultLogDir()
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return "", err
 	}

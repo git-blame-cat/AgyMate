@@ -14,8 +14,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+
+	"github.com/realchendahuang/AgyMate/internal/config"
 )
 
 const (
@@ -48,8 +51,12 @@ type hostDaemonCallResponse struct {
 	Unknown    bool   `json:"unknown,omitempty"`
 }
 
-// HostDaemonInfoPath returns ~/.local/share/agymate/dock/host-daemon.json.
+// HostDaemonInfoPath returns ~/Library/Application Support/Gemini Hub/host-daemon.json on macOS
+// (or ~/.local/share/agymate/dock/host-daemon.json elsewhere).
 func HostDaemonInfoPath() string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(filepath.Dir(config.StatePath()), hostDaemonFilename)
+	}
 	home := hostHome()
 	if home == "" {
 		return filepath.Join(os.TempDir(), hostDaemonFilename)
@@ -64,7 +71,23 @@ func HostDaemonLaunchAgentLabel() string {
 
 // ReadHostDaemonInfo loads the active host daemon endpoint and token from disk.
 func ReadHostDaemonInfo() (HostDaemonInfo, error) {
-	raw, err := os.ReadFile(HostDaemonInfoPath())
+	paths := []string{HostDaemonInfoPath()}
+	if runtime.GOOS == "darwin" {
+		if home := hostHome(); home != "" {
+			legacy := filepath.Join(home, ".local", "share", "agymate", "dock", hostDaemonFilename)
+			if filepath.Clean(legacy) != filepath.Clean(paths[0]) {
+				paths = append(paths, legacy)
+			}
+		}
+	}
+	var raw []byte
+	var err error
+	for _, p := range paths {
+		raw, err = os.ReadFile(p)
+		if err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return HostDaemonInfo{}, err
 	}

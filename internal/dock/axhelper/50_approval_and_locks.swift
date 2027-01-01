@@ -67,6 +67,10 @@ func resolveDefaultPolicyPath(_ overridePath: String? = nil) -> String {
        !envPol.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return canonicalPath(envPol)
     }
+    let appSupportPath = NSHomeDirectory() + "/Library/Application Support/Gemini Hub/approve-policy.json"
+    if FileManager.default.fileExists(atPath: appSupportPath) {
+        return appSupportPath
+    }
     let agymatePath = NSHomeDirectory() + "/.config/agymate/approve-policy.json"
     if FileManager.default.fileExists(atPath: agymatePath) {
         return agymatePath

@@ -36,11 +36,21 @@ trap 'rm -f "${TMP_CLI}"' EXIT
 cp "bin/agymate" "${TMP_CLI}"
 chmod 755 "${TMP_CLI}"
 if [[ "$(uname -s)" == "Darwin" ]] && command -v codesign >/dev/null 2>&1; then
-  SIGN_ID="${AGYMATE_CODESIGN_IDENTITY:--}"
+  SIGN_ID="${AGYMATE_CODESIGN_IDENTITY:-Mac Development: git-blame-cat Self-Signed}"
+  if [[ "${SIGN_ID}" != "-" ]] && ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "${SIGN_ID}"; then
+    echo "error: 未在钥匙串找到固定代码签名证书 '${SIGN_ID}'，拒绝静默回退到 ad-hoc 签名（如需临时 ad-hoc 请显式传 AGYMATE_CODESIGN_IDENTITY=-）" >&2
+    exit 1
+  fi
   if [[ "${SIGN_ID}" == "-" ]]; then
     codesign --force --identifier io.agymate.cli --sign - "${TMP_CLI}" >/dev/null 2>&1 || echo "warn: ad-hoc codesign failed for ${TMP_CLI}" >&2
   else
-    codesign --force --options runtime --timestamp --identifier io.agymate.cli --sign "${SIGN_ID}" "${TMP_CLI}"
+    SIGN_TARGET="$(security find-identity -v -p codesigning 2>/dev/null | grep -F "${SIGN_ID}" | head -n 1 | awk '{print $2}')"
+    SIGN_TARGET="${SIGN_TARGET:-${SIGN_ID}}"
+    if [[ "${SIGN_ID}" == "Developer ID Application:"* ]]; then
+      codesign --force --options runtime --timestamp --identifier io.agymate.cli --sign "${SIGN_TARGET}" "${TMP_CLI}"
+    else
+      codesign --force --timestamp=none --identifier io.agymate.cli --sign "${SIGN_TARGET}" "${TMP_CLI}"
+    fi
   fi
 fi
 mv -f "${TMP_CLI}" "${INSTALL_BIN}"

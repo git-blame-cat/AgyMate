@@ -165,24 +165,61 @@ jobs:
             echo "RELEASE_VER=${VER}"
           } >> "$GITHUB_ENV"
 
-      - name: Import Developer ID certificate (optional)
+      - name: Import macOS signing certificate (Developer ID or self-signed)
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGN_CERT_SHA256: ${{ secrets.MACOS_SIGN_CERT_SHA256 }}
         run: |
+          set -euo pipefail
           if [ -z "$MACOS_CERTIFICATE_P12" ] || [ -z "$MACOS_CERTIFICATE_PASSWORD" ]; then
-            echo "Developer ID secrets not configured; using ad-hoc signing."
+            echo "macOS signing secrets not configured; using ad-hoc signing."
             exit 0
           fi
           KEYCHAIN_PATH="$RUNNER_TEMP/agymate-signing.keychain-db"
           KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
-          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          P12_FILE="$RUNNER_TEMP/cert.p12"
+          PEM_FILE="$RUNNER_TEMP/cert.pem"
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$P12_FILE"
+
+          extract_cert() {
+            openssl pkcs12 "$@" -in "$P12_FILE" -clcerts -nokeys               -passin env:MACOS_CERTIFICATE_PASSWORD -out "$PEM_FILE"
+          }
+          if openssl pkcs12 -help 2>&1 | grep -Fq -- '-legacy'; then
+            extract_cert -legacy || extract_cert
+          else
+            extract_cert
+          fi
+
+          ACTUAL_SHA256="$(openssl x509 -in "$PEM_FILE" -noout -fingerprint -sha256 | cut -d= -f2)"
+          EXPECTED_SHA256="${MACOS_SIGN_CERT_SHA256:-}"
+          if [ -z "$EXPECTED_SHA256" ] && [ "${AGYMATE_CODESIGN_IDENTITY:-}" = "Mac Development: git-blame-cat Self-Signed" ]; then
+            EXPECTED_SHA256="82:34:49:00:44:4D:46:BA:99:DB:9C:35:AB:1A:F2:16:A8:4A:B7:C6:D6:03:07:30:35:83:20:C4:84:27:25:D7"
+          fi
+          if [ -n "$EXPECTED_SHA256" ] && [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::签名证书 SHA-256 指纹不匹配（预期 ${EXPECTED_SHA256}，实际 ${ACTUAL_SHA256}）。" >&2
+            exit 1
+          fi
+          echo "Certificate SHA-256: ${ACTUAL_SHA256}"
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r kc; do
+            kc="$(echo "$kc" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+            if [ -n "$kc" ] && [ "$kc" != "$KEYCHAIN_PATH" ]; then
+              EXISTING_KEYCHAINS+=("$kc")
+            fi
+          done < <(security list-keychains -d user)
+
+          security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
-          security list-keychains -d user -s "$KEYCHAIN_PATH"
+          security import "$P12_FILE" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${EXISTING_KEYCHAINS[@]}"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$PEM_FILE"
+          rm -f "$P12_FILE" "$PEM_FILE"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
 
       - name: Build, package, notarize (optional), and checksum AgyMate.app (arm64 & amd64)
         env:

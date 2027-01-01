@@ -71,12 +71,21 @@ build-app: build-desktop
 		'<key>NSHighResolutionCapable</key><true/>' \
 		'<key>NSPrincipalClass</key><string>NSApplication</string>' \
 		'</dict></plist>' > bin/AgyMate.app/Contents/Info.plist
-	@SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:--}"; \
+	@SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:-Mac Development: git-blame-cat Self-Signed}"; \
+		if [ "$$SIGN_ID" != "-" ] && ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$$SIGN_ID"; then \
+			echo "error: 未在钥匙串找到固定代码签名证书 '$$SIGN_ID'，拒绝静默回退到 ad-hoc 签名（如需临时 ad-hoc 请显式传 AGYMATE_CODESIGN_IDENTITY=-）" >&2; exit 1; \
+		fi; \
 		if [ "$$SIGN_ID" = "-" ]; then \
 			codesign --force --deep --sign - bin/AgyMate.app >/dev/null 2>&1 || echo "warn: ad-hoc codesign failed for bin/AgyMate.app" >&2; \
 		else \
-			codesign --force --options runtime --timestamp --sign "$$SIGN_ID" bin/AgyMate.app/Contents/MacOS/AgyMate; \
-			codesign --force --options runtime --timestamp --sign "$$SIGN_ID" bin/AgyMate.app; \
+			SIGN_TARGET="$$(security find-identity -v -p codesigning 2>/dev/null | grep -F "$$SIGN_ID" | head -n 1 | awk '{print $$2}')"; \
+			SIGN_TARGET="$${SIGN_TARGET:-$$SIGN_ID}"; \
+			case "$$SIGN_ID" in \
+				"Developer ID Application:"*) SIGN_FLAGS="--options runtime --timestamp" ;; \
+				*) SIGN_FLAGS="--timestamp=none" ;; \
+			esac; \
+			codesign --force $$SIGN_FLAGS --sign "$$SIGN_TARGET" bin/AgyMate.app/Contents/MacOS/AgyMate; \
+			codesign --force $$SIGN_FLAGS --sign "$$SIGN_TARGET" bin/AgyMate.app; \
 			codesign --verify --deep --strict bin/AgyMate.app; \
 		fi
 	@echo "Built bin/AgyMate.app"
@@ -90,13 +99,22 @@ install-app: build build-app
 		fi
 	@mkdir -p "$$HOME/.local/bin"
 	@TMP_CLI="$$HOME/.local/bin/.$(BINARY).new.$$$$"; \
-		SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:--}"; \
+		SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:-Mac Development: git-blame-cat Self-Signed}"; \
+		if [ "$$SIGN_ID" != "-" ] && ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$$SIGN_ID"; then \
+			echo "error: 未在钥匙串找到固定代码签名证书 '$$SIGN_ID'，拒绝静默回退到 ad-hoc 签名（如需临时 ad-hoc 请显式传 AGYMATE_CODESIGN_IDENTITY=-）" >&2; exit 1; \
+		fi; \
 		cp bin/$(BINARY) "$$TMP_CLI" && \
 		chmod 755 "$$TMP_CLI" && \
 		(if [ "$$SIGN_ID" = "-" ]; then \
 			codesign --force --identifier io.agymate.cli --sign - "$$TMP_CLI" >/dev/null 2>&1 || echo "warn: ad-hoc codesign failed for $$TMP_CLI" >&2; \
 		else \
-			codesign --force --options runtime --timestamp --identifier io.agymate.cli --sign "$$SIGN_ID" "$$TMP_CLI"; \
+			SIGN_TARGET="$$(security find-identity -v -p codesigning 2>/dev/null | grep -F "$$SIGN_ID" | head -n 1 | awk '{print $$2}')"; \
+			SIGN_TARGET="$${SIGN_TARGET:-$$SIGN_ID}"; \
+			case "$$SIGN_ID" in \
+				"Developer ID Application:"*) SIGN_FLAGS="--options runtime --timestamp" ;; \
+				*) SIGN_FLAGS="--timestamp=none" ;; \
+			esac; \
+			codesign --force $$SIGN_FLAGS --identifier io.agymate.cli --sign "$$SIGN_TARGET" "$$TMP_CLI"; \
 		fi) && \
 		mv -f "$$TMP_CLI" "$$HOME/.local/bin/$(BINARY)" || (rm -f "$$TMP_CLI"; exit 1)
 	@HEALTH_ADDR="$$( "$$HOME/.local/bin/$(BINARY)" config show 2>/dev/null | sed -n 's/.*"listenAddr"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 )"; \
@@ -196,12 +214,21 @@ install:
 install-dock: build
 	@mkdir -p "$$HOME/.local/bin"
 	@TMP_CLI="$$HOME/.local/bin/.$(BINARY).new.$$$$"; \
-		SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:--}"; \
+		SIGN_ID="$${AGYMATE_CODESIGN_IDENTITY:-Mac Development: git-blame-cat Self-Signed}"; \
+		if [ "$$SIGN_ID" != "-" ] && ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$$SIGN_ID"; then \
+			echo "error: 未在钥匙串找到固定代码签名证书 '$$SIGN_ID'，拒绝静默回退到 ad-hoc 签名（如需临时 ad-hoc 请显式传 AGYMATE_CODESIGN_IDENTITY=-）" >&2; exit 1; \
+		fi; \
 		cp bin/$(BINARY) "$$TMP_CLI" && chmod 755 "$$TMP_CLI" && \
 		(if [ "$$SIGN_ID" = "-" ]; then \
 			codesign --force --identifier io.agymate.cli --sign - "$$TMP_CLI" >/dev/null 2>&1 || echo "warn: ad-hoc codesign failed for $$TMP_CLI" >&2; \
 		else \
-			codesign --force --options runtime --timestamp --identifier io.agymate.cli --sign "$$SIGN_ID" "$$TMP_CLI"; \
+			SIGN_TARGET="$$(security find-identity -v -p codesigning 2>/dev/null | grep -F "$$SIGN_ID" | head -n 1 | awk '{print $$2}')"; \
+			SIGN_TARGET="$${SIGN_TARGET:-$$SIGN_ID}"; \
+			case "$$SIGN_ID" in \
+				"Developer ID Application:"*) SIGN_FLAGS="--options runtime --timestamp" ;; \
+				*) SIGN_FLAGS="--timestamp=none" ;; \
+			esac; \
+			codesign --force $$SIGN_FLAGS --identifier io.agymate.cli --sign "$$SIGN_TARGET" "$$TMP_CLI"; \
 		fi) && \
 		mv -f "$$TMP_CLI" "$$HOME/.local/bin/$(BINARY)" || (rm -f "$$TMP_CLI"; exit 1)
 	@"$$HOME/.local/bin/$(BINARY)" dock install-shim >/dev/null

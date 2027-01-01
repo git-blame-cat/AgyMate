@@ -1,0 +1,107 @@
+name: Gemini Hub Release
+
+on:
+  push:
+    tags:
+      - "gemini-hub-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without prefix (e.g. 0.1.0); defaults to internal/version/version.go"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version and tag
+        env:
+          INPUT_VER: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VER" ]; then
+            VER="${INPUT_VER#v}"
+            TAG="gemini-hub-v${VER}"
+          elif [[ "${GITHUB_REF}" == refs/tags/gemini-hub-v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#gemini-hub-v}"
+          else
+            VER="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' internal/version/version.go | head -n 1)"
+            TAG="gemini-hub-v${VER}"
+          fi
+          echo "RELEASE_VER=${VER}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "Building Gemini Hub v${VER} (tag=${TAG})"
+
+      - name: Import and trust macOS signing certificate
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          if [ -n "$MACOS_CERTIFICATE_P12" ] && [ -n "$MACOS_CERTIFICATE_PASSWORD" ]; then
+            bash scripts/gemini-hub/trust_macos_release_certificate.sh
+            SIGN_ID="${MACOS_SIGN_IDENTITY:-Mac Development: git-blame-cat Self-Signed}"
+            echo "GEMINI_HUB_SIGNING_IDENTITY=${SIGN_ID}" >> "$GITHUB_ENV"
+          else
+            echo "Notice: MACOS_CERTIFICATE_P12 not set; falling back to ad-hoc signing."
+            echo "GEMINI_HUB_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build and verify Gemini Hub.app (arm64 & x64)
+        run: |
+          GEMINI_HUB_ARCH=arm64 GEMINI_HUB_VERSION="${RELEASE_VER}" bash scripts/gemini-hub/package_macos.sh
+          GEMINI_HUB_ARCH=amd64 GEMINI_HUB_VERSION="${RELEASE_VER}" bash scripts/gemini-hub/package_macos.sh
+
+      - name: Generate update.json manifest
+        run: |
+          ARM_SHA="$(awk '{print $1}' "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-arm64.dmg.sha256")"
+          X64_SHA="$(awk '{print $1}' "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-x64.dmg.sha256")"
+          cat > dist/gemini-hub/update.json <<JSON
+          {
+            "version": "${RELEASE_VER}",
+            "tag": "${RELEASE_TAG}",
+            "assets": {
+              "macos-arm64": {
+                "dmg": "Gemini-Hub-${RELEASE_VER}-macos-arm64.dmg",
+                "sha256": "${ARM_SHA}"
+              },
+              "macos-x64": {
+                "dmg": "Gemini-Hub-${RELEASE_VER}-macos-x64.dmg",
+                "sha256": "${X64_SHA}"
+              }
+            }
+          }
+          JSON
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release create "${RELEASE_TAG}" \
+              --title "Gemini Hub v${RELEASE_VER}" \
+              --notes "Gemini Hub macOS 状态监控独立应用（固定证书签名，不掉 TCC 权限）。"
+          fi
+          gh release upload "${RELEASE_TAG}" \
+            "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-arm64.dmg" \
+            "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-arm64.dmg.sha256" \
+            "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-arm64.zip" \
+            "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-arm64.zip.sha256" \
+            "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-x64.dmg" \
+            "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-x64.dmg.sha256" \
+            "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-x64.zip" \
+            "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-x64.zip.sha256" \
+            "dist/gemini-hub/update.json" \
+            --clobber

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -14,12 +15,13 @@ import (
 
 const (
 	defaultGeminiAppPath        = "/Applications/Gemini.app"
+	defaultGeminiHubAppBinDir   = "/Applications/GeminiHub.app/Contents/MacOS"
 	defaultAccountConfigRelPath = "Library/Application Support/com.google.GeminiMacOS/account_config"
 )
 
 // DefaultStateDir resolves the persistent state directory for AgyMate Dock.
 // Priority: explicit override -> AGYMATE_DOCK_STATE_DIR -> GEMINI_APP_RUN_STATE_DIR
-// -> ~/.local/share/agymate/dock/state (persists pool across reboots).
+// -> ~/Library/Application Support/Gemini Hub/state on macOS (or ~/.local/share/agymate/dock/state elsewhere).
 func DefaultStateDir(override string) string {
 	if s := strings.TrimSpace(override); s != "" {
 		return config.ExpandPath(s)
@@ -30,16 +32,51 @@ func DefaultStateDir(override string) string {
 	if env := strings.TrimSpace(os.Getenv("GEMINI_APP_RUN_STATE_DIR")); env != "" {
 		return config.ExpandPath(env)
 	}
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(filepath.Dir(config.StatePath()), "state")
+	}
 	return filepath.Join(filepath.Dir(config.StatePath()), "dock", "state")
 }
 
-// DefaultHelperCachePath returns where the compiled native Swift helper is cached.
+// DefaultLogDir returns the unified log directory (~/Library/Logs/Gemini Hub on macOS).
+func DefaultLogDir() string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(hostHome(), "Library", "Logs", "Gemini Hub")
+	}
+	return filepath.Join(DefaultStateDir(""), "logs")
+}
+
+// BundledHelperPath returns the prebuilt gemini-ax-helper inside Gemini Hub.app if present.
+func BundledHelperPath() string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	candidates := make([]string, 0, 2)
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "gemini-ax-helper"))
+	}
+	candidates = append(candidates, filepath.Join(defaultGeminiHubAppBinDir, "gemini-ax-helper"))
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode().Perm()&0o111 != 0 {
+			return p
+		}
+	}
+	return ""
+}
+
+// DefaultHelperCachePath returns where the compiled native Swift helper lives.
 func DefaultHelperCachePath() string {
 	if env := strings.TrimSpace(os.Getenv("AGYMATE_DOCK_HELPER_BIN")); env != "" {
 		return config.ExpandPath(env)
 	}
 	if env := strings.TrimSpace(os.Getenv("GEMINI_APP_RUN_HELPER_BIN")); env != "" {
 		return config.ExpandPath(env)
+	}
+	if bundled := BundledHelperPath(); bundled != "" {
+		return bundled
+	}
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(filepath.Dir(config.StatePath()), "gemini-ax-helper")
 	}
 	return filepath.Join(filepath.Dir(config.StatePath()), "dock", "gemini-ax-helper")
 }
