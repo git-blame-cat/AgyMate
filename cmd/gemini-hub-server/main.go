@@ -42,18 +42,18 @@ const (
 )
 
 type statusSnapshot struct {
-	Timestamp  string             `json:"timestamp"`
-	AppVersion string             `json:"appVersion"`
-	GoVersion  string             `json:"goVersion"`
-	GeminiApp  geminiAppStatus    `json:"geminiApp"`
-	HostDaemon hostDaemonStatus   `json:"hostDaemon"`
-	Security   securityStatus     `json:"security"`
+	Timestamp  string                      `json:"timestamp"`
+	AppVersion string                      `json:"appVersion"`
+	GoVersion  string                      `json:"goVersion"`
+	GeminiApp  geminiAppStatus             `json:"geminiApp"`
+	HostDaemon hostDaemonStatus            `json:"hostDaemon"`
+	Security   securityStatus              `json:"security"`
 	Guardian   *dock.FleetGuardianSnapshot `json:"guardian"`
-	MCPMetrics mcpMetricsSummary  `json:"mcpMetrics"`
-	ConvPool   []convPoolItem     `json:"convPool"`
-	RecentTask []convLedgerItem   `json:"recentTasks"`
-	LastAX     *axCheckResult     `json:"lastAx,omitempty"`
-	Update     *updateInfo        `json:"update,omitempty"`
+	MCPMetrics mcpMetricsSummary           `json:"mcpMetrics"`
+	ConvPool   []convPoolItem              `json:"convPool"`
+	RecentTask []convLedgerItem            `json:"recentTasks"`
+	LastAX     *axCheckResult              `json:"lastAx,omitempty"`
+	Update     *updateInfo                 `json:"update,omitempty"`
 }
 
 type geminiAppStatus struct {
@@ -69,22 +69,22 @@ type geminiAppStatus struct {
 }
 
 type hostDaemonStatus struct {
-	Running       bool   `json:"running"`
-	Healthy       bool   `json:"healthy"`
-	PID           int    `json:"pid,omitempty"`
-	Addr          string `json:"addr,omitempty"`
-	StartedAt     string `json:"startedAt,omitempty"`
-	Uptime        string `json:"uptime,omitempty"`
-	LaunchAgent   bool   `json:"launchAgentInstalled"`
-	BinaryPath    string `json:"binaryPath,omitempty"`
-	Error         string `json:"error,omitempty"`
+	Running     bool   `json:"running"`
+	Healthy     bool   `json:"healthy"`
+	PID         int    `json:"pid,omitempty"`
+	Addr        string `json:"addr,omitempty"`
+	StartedAt   string `json:"startedAt,omitempty"`
+	Uptime      string `json:"uptime,omitempty"`
+	LaunchAgent bool   `json:"launchAgentInstalled"`
+	BinaryPath  string `json:"binaryPath,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 type securityStatus struct {
-	FullDiskAccess  string        `json:"fullDiskAccess"` // granted | denied | unknown
-	Accessibility   string        `json:"accessibility"`  // granted | denied | unknown
-	AppCodesign     codesignBrief `json:"appCodesign"`
-	CLICodesign     codesignBrief `json:"cliCodesign"`
+	FullDiskAccess string        `json:"fullDiskAccess"` // granted | denied | unknown
+	Accessibility  string        `json:"accessibility"`  // granted | denied | unknown
+	AppCodesign    codesignBrief `json:"appCodesign"`
+	CLICodesign    codesignBrief `json:"cliCodesign"`
 }
 
 type codesignBrief struct {

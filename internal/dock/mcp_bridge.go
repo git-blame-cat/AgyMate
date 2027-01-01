@@ -389,9 +389,9 @@ func (s *stdioMCPSession) callLocked(ctx context.Context, method string, params 
 			trimmed := bytes.TrimSpace(line)
 			if len(trimmed) > 0 && bytes.HasPrefix(trimmed, []byte("{")) {
 				var env struct {
-					ID     json.RawMessage `json:"id"`
-					Result json.RawMessage `json:"result"`
-					Error  *mcpproto.RPCError       `json:"error"`
+					ID     json.RawMessage    `json:"id"`
+					Result json.RawMessage    `json:"result"`
+					Error  *mcpproto.RPCError `json:"error"`
 				}
 				if json.Unmarshal(trimmed, &env) == nil && mcpIDMatchesInt(env.ID, reqID) {
 					if env.Error != nil {
@@ -620,8 +620,8 @@ func (s *httpMCPSession) postRPCLocked(ctx context.Context, method string, param
 		return parseSSEJSONRPC(respBody, reqID), resp.StatusCode, extractSSEJSONRPCError(respBody, reqID)
 	}
 	var env struct {
-		Result json.RawMessage `json:"result"`
-		Error  *mcpproto.RPCError       `json:"error"`
+		Result json.RawMessage    `json:"result"`
+		Error  *mcpproto.RPCError `json:"error"`
 	}
 	if err := json.Unmarshal(respBody, &env); err != nil {
 		return nil, resp.StatusCode, fmt.Errorf("解析 JSON-RPC 响应失败：%w", err)
@@ -668,8 +668,8 @@ func extractSSEJSONRPCError(body []byte, wantID int64) error {
 			continue
 		}
 		var env struct {
-			ID    json.RawMessage `json:"id"`
-			Error *mcpproto.RPCError       `json:"error"`
+			ID    json.RawMessage    `json:"id"`
+			Error *mcpproto.RPCError `json:"error"`
 		}
 		if json.Unmarshal([]byte(data), &env) == nil && env.Error != nil {
 			if mcpIDMatchesInt(env.ID, wantID) || len(env.ID) == 0 {

@@ -23,25 +23,25 @@ const (
 // GeminiDock fields used by the CLI: dir, brief / brief_text, timeout, poll,
 // conv_title and quality_gate.
 type BatchTaskSpec struct {
-	Dir           string   `json:"dir"`
-	Brief         string   `json:"brief,omitempty"`
-	BriefText     string   `json:"brief_text,omitempty"`
-	ConvID        string   `json:"conv_id,omitempty"`
-	ConvTitle     string   `json:"conv_title,omitempty"`
-	Name          string   `json:"name,omitempty"`
-	ID            string   `json:"id,omitempty"`
-	Topic         string   `json:"topic,omitempty"`
-	ReportPath    string   `json:"report_path,omitempty"`
-	Timeout       float64  `json:"timeout,omitempty"`
-	Poll          float64  `json:"poll,omitempty"`
-	QualityGate   bool     `json:"quality_gate,omitempty"`
-	Mode          string   `json:"mode,omitempty"`
-	Backend       string   `json:"backend,omitempty"`
-	Profile       string   `json:"profile,omitempty"`
-	Model         string   `json:"model,omitempty"`
-	Tool          string   `json:"tool,omitempty"`
-	Notebook      string   `json:"notebook,omitempty"`
-	Gem           string   `json:"gem,omitempty"`
+	Dir             string   `json:"dir"`
+	Brief           string   `json:"brief,omitempty"`
+	BriefText       string   `json:"brief_text,omitempty"`
+	ConvID          string   `json:"conv_id,omitempty"`
+	ConvTitle       string   `json:"conv_title,omitempty"`
+	Name            string   `json:"name,omitempty"`
+	ID              string   `json:"id,omitempty"`
+	Topic           string   `json:"topic,omitempty"`
+	ReportPath      string   `json:"report_path,omitempty"`
+	Timeout         float64  `json:"timeout,omitempty"`
+	Poll            float64  `json:"poll,omitempty"`
+	QualityGate     bool     `json:"quality_gate,omitempty"`
+	Mode            string   `json:"mode,omitempty"`
+	Backend         string   `json:"backend,omitempty"`
+	Profile         string   `json:"profile,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	Tool            string   `json:"tool,omitempty"`
+	Notebook        string   `json:"notebook,omitempty"`
+	Gem             string   `json:"gem,omitempty"`
 	Attachments     []string `json:"attachments,omitempty"`
 	Worktree        bool     `json:"worktree,omitempty"`
 	RequestedTier   string   `json:"tier,omitempty"`
