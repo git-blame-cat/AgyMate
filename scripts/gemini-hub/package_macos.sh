@@ -96,6 +96,8 @@ plutil -insert CFBundlePackageType -string "APPL" "${PLIST_PATH}"
 plutil -insert CFBundleShortVersionString -string "${VERSION}" "${PLIST_PATH}"
 plutil -insert CFBundleVersion -string "${VERSION}" "${PLIST_PATH}"
 plutil -insert LSMinimumSystemVersion -string "13.0" "${PLIST_PATH}"
+plutil -insert LSUIElement -bool true "${PLIST_PATH}"
+plutil -insert NSLocalNetworkUsageDescription -string "Gemini Hub 需要访问本地网络以连接局域网开发设备与调试服务。" "${PLIST_PATH}"
 plutil -insert NSHighResolutionCapable -bool true "${PLIST_PATH}"
 plutil -insert NSPrincipalClass -string "NSApplication" "${PLIST_PATH}"
 
@@ -114,7 +116,7 @@ if [[ "${SIGNING_IDENTITY}" != "-" ]]; then
   fi
   codesign --force "${SIGN_ARGS[@]}" --identifier io.agymate.cli --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/agymate"
   codesign --force "${SIGN_ARGS[@]}" --identifier io.agymate.dock.ax-helper --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/gemini-ax-helper"
-  codesign --force "${SIGN_ARGS[@]}" --identifier io.geminihub.server --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/gemini-hub-server"
+  codesign --force "${SIGN_ARGS[@]}" --identifier io.geminihub.app --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/gemini-hub-server"
   codesign --force "${SIGN_ARGS[@]}" --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/Gemini Hub"
   codesign --force "${SIGN_ARGS[@]}" --sign "${SIGN_TARGET}" "${APP_DIR}"
 else

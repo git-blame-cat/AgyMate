@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -251,8 +252,50 @@ func ServeHostDaemon(ctx context.Context) error {
 func tryForwardToolCallToHostDaemon(ctx context.Context, name string, args map[string]any) (string, shellMCPOutcome, bool, bool) {
 	info, err := ReadHostDaemonInfo()
 	if err != nil {
-		return "", shellMCPOutcome{}, false, false
+		if !tryAutoStartGeminiHubApp(ctx) {
+			return "", shellMCPOutcome{}, false, false
+		}
+		info, err = ReadHostDaemonInfo()
+		if err != nil {
+			return "", shellMCPOutcome{}, false, false
+		}
 	}
+	metric, out, unknown, ok := doForwardToHostDaemon(ctx, info, name, args)
+	if ok {
+		return metric, out, unknown, true
+	}
+	// 旧 host-daemon.json 失效时尝试静默拉起 GeminiHub.app 后重试一次
+	if tryAutoStartGeminiHubApp(ctx) {
+		if fresh, ferr := ReadHostDaemonInfo(); ferr == nil {
+			return doForwardToHostDaemon(ctx, fresh, name, args)
+		}
+	}
+	return "", shellMCPOutcome{}, false, false
+}
+
+func tryAutoStartGeminiHubApp(ctx context.Context) bool {
+	if runtime.GOOS != "darwin" || strings.TrimSpace(os.Getenv("AGYMATE_NO_AUTO_LAUNCH_HUB")) == "1" {
+		return false
+	}
+	appPath := "/Applications/GeminiHub.app"
+	if st, err := os.Stat(appPath); err != nil || !st.IsDir() {
+		return false
+	}
+	_ = exec.Command("open", "-g", "-j", appPath, "--args", "--background").Start()
+	deadline := time.Now().Add(1800 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if ctx != nil && ctx.Err() != nil {
+			return false
+		}
+		if _, ok := ProbeHostDaemon(ctx); ok {
+			return true
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return false
+}
+
+func doForwardToHostDaemon(ctx context.Context, info HostDaemonInfo, name string, args map[string]any) (string, shellMCPOutcome, bool, bool) {
 	payload, err := json.Marshal(hostDaemonCallRequest{Name: name, Arguments: args})
 	if err != nil {
 		return "", shellMCPOutcome{}, false, false

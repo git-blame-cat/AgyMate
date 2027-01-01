@@ -30,13 +30,13 @@ description: 用本机 Gemini.app 独立额度池跑多 Agent DAG Swarm（推荐
    - 扁平无依赖且无需自动合码的只读批量审查/调研，可直接用 `grun batch --spec tasks.json --max-concurrent 4 --watch --json`。
 4. **运行中盯盘、纠偏与断点续跑**
    - 查状态 / 留言板：`gswarm status latest`、`gswarm board latest --tail 30`
-   - 单任务透视：`grun peek <task_id> --tail 15 --json`
+   - 单任务透视：`grun peek <task_id> --json`
    - 仅续跑失败/未完成节点：`gswarm resume latest --max-concurrent 12 --json`（支持 `--nodes id1,id2`）
    - 退出码 `3`（开启 review 且 2 轮熔断 `needs_human`）：读取 `board` 摘要，向用户呈现 2–3 个决策选项。
 5. **验绿原子合码与清理**
    ```bash
    gswarm merge latest --dry-run --json
-   gswarm merge latest --strategy squash --verify-cmd "<验收命令>" --cleanup --json
+   gswarm merge latest --verify-cmd "<验收命令>" --cleanup --json
    ```
    - 验收失败时 `gswarm merge` 会自动 `git reset --hard` 回滚并保留 worktree 供排查。
    - 侧栏会话累积过多时执行：`grun gc --max-age-hours 6 --keep 15 --sidebar`。

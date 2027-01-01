@@ -57,16 +57,19 @@ func TestResolveCLIBinaryRejectsDesktopApp(t *testing.T) {
 	}
 
 	// When both explicit and current executable point to the desktop app and PATH misses,
-	// ResolveCLIBinary must fall back to <home>/.local/bin/agymate.
+	// ResolveCLIBinary must never return the desktop app GUI binary.
 	gotFallback := resolveCLIBinaryWith(
 		home,
 		desktopExe,
 		func() (string, error) { return desktopExe, nil },
 		func(string) (string, error) { return "", errors.New("not found") },
 	)
+	if IsDesktopAppExecutable(gotFallback) {
+		t.Fatalf("expected non-desktop fallback binary, got %q", gotFallback)
+	}
 	wantFallback := filepath.Join(home, ".local", "bin", "agymate")
-	if gotFallback != wantFallback {
-		t.Fatalf("expected fallback %q, got %q", wantFallback, gotFallback)
+	if gotFallback != wantFallback && gotFallback != "/Applications/GeminiHub.app/Contents/MacOS/agymate" && gotFallback != "/Applications/Gemini Hub.app/Contents/MacOS/agymate" {
+		t.Fatalf("expected fallback %q (or bundled GeminiHub CLI), got %q", wantFallback, gotFallback)
 	}
 
 	// A symlink pointing into AgyMate.app/Contents/MacOS must also be rejected.
@@ -88,7 +91,7 @@ func TestResolveCLIBinaryRejectsDesktopApp(t *testing.T) {
 		func() (string, error) { return symlinkCLI, nil },
 		func(string) (string, error) { return symlinkCLI, nil },
 	)
-	if gotSymlink != wantFallback {
-		t.Fatalf("expected symlink to .app bundle to fall back to %q, got %q", wantFallback, gotSymlink)
+	if gotSymlink != wantFallback && gotSymlink != "/Applications/GeminiHub.app/Contents/MacOS/agymate" && gotSymlink != "/Applications/Gemini Hub.app/Contents/MacOS/agymate" {
+		t.Fatalf("expected symlink to .app bundle to fall back to %q (or bundled GeminiHub CLI), got %q", wantFallback, gotSymlink)
 	}
 }

@@ -184,7 +184,7 @@ func TestShellMCPHostExecAndReadLogContainment(t *testing.T) {
 	logDir := filepath.Join(dir, "logs")
 	t.Setenv("GEMINI_SHELL_MCP_LOG_DIR", logDir)
 	t.Setenv("GEMINI_SHELL_MCP_METRICS_PATH", "off")
-	srv := NewShellMCPServer()
+	srv := NewHostDaemonShellMCPServer()
 
 	resps := runShellMCPRequests(t, srv,
 		map[string]any{

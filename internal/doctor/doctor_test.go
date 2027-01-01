@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -417,11 +418,17 @@ func TestHostHomeDirSandboxAndTestIsolation(t *testing.T) {
 	if got := config.HostHomeDir(); got != altHost {
 		t.Fatalf("HostHomeDir() with AGYMATE_HOST_HOME = %q, want %q", got, altHost)
 	}
-	if got := config.ConfigPath(); got != filepath.Join(altHost, ".config", "agymate", "config.json") {
-		t.Fatalf("ConfigPath() under sandbox = %q", got)
+	wantCfg := filepath.Join(altHost, ".config", "agymate", "config.json")
+	wantState := filepath.Join(altHost, ".local", "share", "agymate", "state.json")
+	if runtime.GOOS == "darwin" {
+		wantCfg = filepath.Join(altHost, "Library", "Application Support", "Gemini Hub", "config.json")
+		wantState = filepath.Join(altHost, "Library", "Application Support", "Gemini Hub", "state.json")
 	}
-	if got := config.StatePath(); got != filepath.Join(altHost, ".local", "share", "agymate", "state.json") {
-		t.Fatalf("StatePath() under sandbox = %q", got)
+	if got := config.ConfigPath(); got != wantCfg {
+		t.Fatalf("ConfigPath() under sandbox = %q, want %q", got, wantCfg)
+	}
+	if got := config.StatePath(); got != wantState {
+		t.Fatalf("StatePath() under sandbox = %q, want %q", got, wantState)
 	}
 
 	// 3. Sandbox HOME without env hints derives ancestor of .antigravity-profiles.

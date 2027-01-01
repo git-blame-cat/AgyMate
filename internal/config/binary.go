@@ -22,9 +22,11 @@ func IsDesktopAppExecutable(path string) bool {
 	if base == "agymate-desktop" || base == "agymate-desktop.exe" {
 		return true
 	}
-	// 仅拒绝 .app 包的 GUI 主程序，允许调用包内同目录的 agymate CLI
+	// 仅允许 GeminiHub.app / Gemini Hub.app 包内的 agymate CLI，拒绝 AgyMate.app 等 GUI 主程序
 	if strings.Contains(normalized, ".app/contents/macos/") {
-		return base != "agymate" && base != "agymate.exe"
+		isGeminiHubCLI := (strings.Contains(normalized, "/geminihub.app/contents/macos/") || strings.Contains(normalized, "/gemini hub.app/contents/macos/")) &&
+			(base == "agymate" || base == "agymate.exe")
+		return !isGeminiHubCLI
 	}
 	return false
 }
@@ -68,25 +70,24 @@ func resolveCLIBinaryWith(
 	if currentExe != nil {
 		if exe, err := currentExe(); err == nil {
 			if IsCLIBinaryPath(exe) {
-				if realPath, rerr := filepath.EvalSymlinks(exe); rerr == nil && IsCLIBinaryPath(realPath) {
-					return realPath
+				if realPath, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+					if IsCLIBinaryPath(realPath) {
+						return realPath
+					}
+				} else {
+					return exe
 				}
-				return exe
 			}
-			// 若当前进程是 Gemini Hub.app 内的其他二进制（如 gemini-hub-server），优先使用同目录的 agymate
+			// 若当前进程是 GeminiHub.app 内的其他二进制（如 gemini-hub-server），优先使用同目录的 agymate
 			sibling := filepath.Join(filepath.Dir(exe), "agymate")
 			if st, serr := os.Stat(sibling); serr == nil && !st.IsDir() {
-				return sibling
-			}
-		}
-	}
-	if runtime.GOOS == "darwin" {
-		for _, bundled := range []string{
-			"/Applications/GeminiHub.app/Contents/MacOS/agymate",
-			"/Applications/Gemini Hub.app/Contents/MacOS/agymate",
-		} {
-			if st, serr := os.Stat(bundled); serr == nil && !st.IsDir() {
-				return bundled
+				if realSib, rerr := filepath.EvalSymlinks(sibling); rerr == nil {
+					if IsCLIBinaryPath(realSib) {
+						return realSib
+					}
+				} else if IsCLIBinaryPath(sibling) {
+					return sibling
+				}
 			}
 		}
 	}
@@ -100,6 +101,16 @@ func resolveCLIBinaryWith(
 				} else {
 					return found
 				}
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		for _, bundled := range []string{
+			"/Applications/GeminiHub.app/Contents/MacOS/agymate",
+			"/Applications/Gemini Hub.app/Contents/MacOS/agymate",
+		} {
+			if st, serr := os.Stat(bundled); serr == nil && !st.IsDir() {
+				return bundled
 			}
 		}
 	}

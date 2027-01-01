@@ -9,9 +9,10 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
   private var serverProcess: Process?
   private var serverURL: URL?
   private var isTerminating = false
+  private let startHidden = CommandLine.arguments.contains("--background")
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    NSApp.setActivationPolicy(.regular)
+    NSApp.setActivationPolicy(.accessory)
     setupMainMenu()
     setupStatusItem()
     startBackendAndShowWindow()
@@ -30,8 +31,8 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
-    // 关闭窗口时隐藏到菜单栏，保留后台状态页常驻
-    sender.orderOut(nil)
+    // 关闭窗口时隐藏到菜单栏并切回 accessory，从 Dock 消失但保留后台状态服务常驻
+    hideMainWindow()
     return false
   }
 
@@ -156,7 +157,9 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         guard let self else { return }
         if let u = parsedURL {
           self.serverURL = u
-          self.showMainWindow()
+          if !self.startHidden {
+            self.showMainWindow()
+          }
         } else {
           self.showError("等待本地状态服务就绪超时。")
         }
@@ -196,13 +199,23 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     if let wv = webView, wv.url == nil, let u = serverURL {
       wv.load(URLRequest(url: u))
     }
+    if NSApp.activationPolicy() != .regular {
+      NSApp.setActivationPolicy(.regular)
+    }
     window?.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
   }
 
+  private func hideMainWindow() {
+    window?.orderOut(nil)
+    if NSApp.activationPolicy() != .accessory {
+      NSApp.setActivationPolicy(.accessory)
+    }
+  }
+
   @objc private func showMainWindowAction() { showMainWindow() }
 
-  @objc private func closeWindowAction() { window?.orderOut(nil) }
+  @objc private func closeWindowAction() { hideMainWindow() }
 
   @objc private func reloadWebViewAction() {
     if let wv = webView {

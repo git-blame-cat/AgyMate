@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -168,15 +169,39 @@ type updateInfo struct {
 }
 
 type hubApp struct {
-	token      string
-	appPath    string
-	cliPath    string
-	dockDir    string
-	stateDir   string
-	engine     *dock.Engine
-	mu         sync.RWMutex
-	lastAX     *axCheckResult
-	lastUpdate *updateInfo
+	token        string
+	appPath      string
+	cliPath      string
+	dockDir      string
+	stateDir     string
+	engine       *dock.Engine
+	mu           sync.RWMutex
+	lastAX       *axCheckResult
+	lastUpdate   *updateInfo
+	updating     atomic.Bool
+	daemonMu     sync.Mutex
+	daemonParent context.Context
+	daemonCancel context.CancelFunc
+}
+
+func (a *hubApp) startEmbeddedHostDaemon() {
+	a.daemonMu.Lock()
+	defer a.daemonMu.Unlock()
+	if a.daemonCancel != nil {
+		a.daemonCancel()
+		a.daemonCancel = nil
+	}
+	parent := a.daemonParent
+	if parent == nil {
+		parent = context.Background()
+	}
+	dctx, cancel := context.WithCancel(parent)
+	a.daemonCancel = cancel
+	go func() {
+		if err := dock.ServeHostDaemon(dctx); err != nil && dctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "embedded host-daemon error: %v\n", err)
+		}
+	}()
 }
 
 func main() {
@@ -318,6 +343,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// 在 GeminiHub.app 进程树内直接内置启动 host-daemon，使所有 host_exec 子进程原生继承 io.geminihub.app 的 TCC 与本地网络权限
+	app.daemonParent = ctx
+	app.startEmbeddedHostDaemon()
+
 	go func() {
 		<-ctx.Done()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -379,6 +408,12 @@ func (a *hubApp) handleCheckAX(w http.ResponseWriter, r *http.Request) {
 func (a *hubApp) handleRestartDaemon(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if a.daemonParent != nil {
+		a.startEmbeddedHostDaemon()
+		time.Sleep(150 * time.Millisecond)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "embedded", "pid": os.Getpid()})
 		return
 	}
 	if runtime.GOOS != "darwin" {
@@ -999,6 +1034,11 @@ func (a *hubApp) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "仅支持在 macOS GeminiHub.app 内执行一键热更新"})
 		return
 	}
+	if !a.updating.CompareAndSwap(false, true) {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "更新任务正在进行中，请勿重复点击"})
+		return
+	}
+	defer a.updating.Store(false)
 	info := a.fetchLatestRelease(r.Context())
 	a.mu.Lock()
 	a.lastUpdate = info
@@ -1020,21 +1060,28 @@ func (a *hubApp) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "下载更新包失败：" + err.Error()})
 		return
 	}
-	// 若 Release 提供 .sha256 则强制校验完整性
+	// 若 Release 提供 .sha256 则强制校验完整性（下载或解析失败一律拒绝安装，避免静默跳过校验）
 	if info.ZipSHAURL != "" {
 		shaPath := filepath.Join(tmpDir, "update.zip.sha256")
-		if err := downloadFile(r.Context(), info.ZipSHAURL, shaPath); err == nil {
-			if raw, rerr := os.ReadFile(shaPath); rerr == nil {
-				fields := strings.Fields(string(raw))
-				if len(fields) > 0 {
-					want := strings.ToLower(strings.TrimSpace(fields[0]))
-					got, herr := fileSHA256Hex(zipPath)
-					if herr != nil || got != want {
-						writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "更新包 SHA-256 校验失败，已取消安装"})
-						return
-					}
-				}
-			}
+		if err := downloadFile(r.Context(), info.ZipSHAURL, shaPath); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "下载更新包校验文件失败：" + err.Error()})
+			return
+		}
+		raw, rerr := os.ReadFile(shaPath)
+		if rerr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "读取更新包校验文件失败：" + rerr.Error()})
+			return
+		}
+		fields := strings.Fields(string(raw))
+		if len(fields) == 0 {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "更新包校验文件内容为空，已取消安装"})
+			return
+		}
+		want := strings.ToLower(strings.TrimSpace(fields[0]))
+		got, herr := fileSHA256Hex(zipPath)
+		if herr != nil || got != want {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "更新包 SHA-256 校验失败，已取消安装"})
+			return
 		}
 	}
 
@@ -1090,11 +1137,15 @@ func (a *hubApp) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": info.Latest, "appPath": a.appPath})
 
-	// 异步延迟重启 UI 主进程，保留运行中的 host-daemon 不断连
+	// 异步延迟重启 UI 主进程，保留运行中的 host-daemon 不断连；使用 nohup + 位置参数防止退出时中断或注入
 	appPath := a.appPath
 	go func() {
 		time.Sleep(400 * time.Millisecond)
-		_ = exec.Command("sh", "-c", fmt.Sprintf(`pkill -x "Gemini Hub" 2>/dev/null || true; sleep 0.5; open %q`, appPath)).Start()
+		cmd := exec.Command("nohup", "sh", "-c", `pkill -x "Gemini Hub" 2>/dev/null || true; sleep 0.5; open "$1"`, "_", appPath)
+		cmd.Stdin = nil
+		cmd.Stdout = nil
+		cmd.Stderr = nil
+		_ = cmd.Start()
 	}()
 }
 

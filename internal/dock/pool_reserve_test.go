@@ -8,18 +8,18 @@ import (
 )
 
 func TestDefaultReserveSeconds(t *testing.T) {
-	if ReserveSeconds != 900 {
-		t.Fatalf("expected ReserveSeconds=900 (15m), got %d", ReserveSeconds)
+	if ReserveSeconds != 1800 {
+		t.Fatalf("expected ReserveSeconds=1800 (30m), got %d", ReserveSeconds)
 	}
 	t.Setenv("GEMINI_APP_RUN_RESERVE_SEC", "")
 	eng := NewEngine(EngineConfig{StateDir: t.TempDir()})
-	if got := eng.reserveSeconds(); got != 900 {
-		t.Fatalf("expected default engine reserveSeconds=900, got %v", got)
+	if got := eng.reserveSeconds(); got != 1800 {
+		t.Fatalf("expected default engine reserveSeconds=1800, got %v", got)
 	}
 
-	t.Setenv("GEMINI_APP_RUN_RESERVE_SEC", "1800")
-	if got := eng.reserveSeconds(); got != 1800 {
-		t.Fatalf("expected env override reserveSeconds=1800, got %v", got)
+	t.Setenv("GEMINI_APP_RUN_RESERVE_SEC", "900")
+	if got := eng.reserveSeconds(); got != 900 {
+		t.Fatalf("expected env override reserveSeconds=900, got %v", got)
 	}
 }
 

@@ -165,8 +165,8 @@ func TestResolveCLIBinRejectsDesktopApp(t *testing.T) {
 
 	got := ResolveCLIBin("/Applications/AgyMate.app/Contents/MacOS/AgyMate")
 	want := filepath.Join(home, ".local", "bin", "agymate")
-	if got != want {
-		t.Fatalf("expected ResolveCLIBin to reject desktop app and fall back to %q, got %q", want, got)
+	if got != want && got != "/Applications/GeminiHub.app/Contents/MacOS/agymate" && got != "/Applications/Gemini Hub.app/Contents/MacOS/agymate" {
+		t.Fatalf("expected ResolveCLIBin to reject desktop app and fall back to %q (or bundled GeminiHub CLI), got %q", want, got)
 	}
 }
 

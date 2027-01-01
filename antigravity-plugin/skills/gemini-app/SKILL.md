@@ -44,7 +44,7 @@ grun --chat --prompt "<内容>" --out <out.md> --model "Neon High" [--tool deep_
 grun batch --spec <tasks.json> --max-concurrent 4 --watch --json
 
 # 4. 运行观测、纠偏、取消、侧栏 GC 与性能诊断
-grun peek <task_id> [--tail 15] --json
+grun peek <task_id> --json
 grun steer --conv-id <conv_id> --dir <目录> --text "修正方向"
 grun cancel <task_id>
 grun gc --max-age-hours 6 --keep 15 --sidebar --json

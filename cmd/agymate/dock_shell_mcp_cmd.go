@@ -247,6 +247,10 @@ func cmdDockInstallHostDaemon() *cobra.Command {
 <dict>
 	<key>Label</key>
 	<string>%s</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>io.geminihub.app</string>
+	</array>
 	<key>ProgramArguments</key>
 	<array>%s
 	</array>

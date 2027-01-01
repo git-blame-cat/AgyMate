@@ -175,8 +175,15 @@ func hookSpecUsesDesktopApp(spec any) bool {
 	switch v := spec.(type) {
 	case string:
 		low := strings.ToLower(filepath.ToSlash(v))
-		return strings.Contains(low, ".app/contents/macos/") ||
-			strings.Contains(low, "agymate-desktop")
+		if strings.Contains(low, "agymate-desktop") {
+			return true
+		}
+		if strings.Contains(low, ".app/contents/macos/") {
+			isGeminiHubCLI := strings.Contains(low, "/geminihub.app/contents/macos/agymate") ||
+				strings.Contains(low, "/gemini hub.app/contents/macos/agymate")
+			return !isGeminiHubCLI
+		}
+		return false
 	case []any:
 		for _, item := range v {
 			if hookSpecUsesDesktopApp(item) {

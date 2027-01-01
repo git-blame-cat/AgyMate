@@ -93,7 +93,7 @@ func TestSmokeTestShellMCPWrapper(t *testing.T) {
 	okBody := `#!/bin/sh
 # ` + shellMCPWrapperMarker + `
 printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05"}}\n'
-printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"host_exec"},{"name":"read_log"},{"name":"read_files"},{"name":"edit_file"},{"name":"rg_search"}]}}\n'
+printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"host_exec"},{"name":"read_log"},{"name":"read_files"},{"name":"edit_file"},{"name":"rg_search"},{"name":"mcp_describe"},{"name":"mcp_call"}]}}\n'
 `
 	if err := writeDockShim(okScript, okBody); err != nil {
 		t.Fatal(err)
