@@ -44,19 +44,19 @@ const (
 )
 
 type statusSnapshot struct {
-	Timestamp  string                      `json:"timestamp"`
-	AppVersion string                      `json:"appVersion"`
-	GoVersion  string                      `json:"goVersion"`
-	GeminiApp  geminiAppStatus             `json:"geminiApp"`
-	HostDaemon hostDaemonStatus            `json:"hostDaemon"`
-	Security   securityStatus              `json:"security"`
+	Timestamp        string                      `json:"timestamp"`
+	AppVersion       string                      `json:"appVersion"`
+	GoVersion        string                      `json:"goVersion"`
+	GeminiApp        geminiAppStatus             `json:"geminiApp"`
+	HostDaemon       hostDaemonStatus            `json:"hostDaemon"`
+	Security         securityStatus              `json:"security"`
 	Guardian         *dock.FleetGuardianSnapshot `json:"guardian"`
 	GuardianEmbedded bool                        `json:"guardianEmbedded"`
 	MCPMetrics       mcpMetricsSummary           `json:"mcpMetrics"`
-	ConvPool   []convPoolItem              `json:"convPool"`
-	RecentTask []convLedgerItem            `json:"recentTasks"`
-	LastAX     *axCheckResult              `json:"lastAx,omitempty"`
-	Update     *updateInfo                 `json:"update,omitempty"`
+	ConvPool         []convPoolItem              `json:"convPool"`
+	RecentTask       []convLedgerItem            `json:"recentTasks"`
+	LastAX           *axCheckResult              `json:"lastAx,omitempty"`
+	Update           *updateInfo                 `json:"update,omitempty"`
 }
 
 type geminiAppStatus struct {
@@ -758,10 +758,10 @@ func (a *hubApp) collectStatus(ctx context.Context) statusSnapshot {
 		Guardian:         guard,
 		GuardianEmbedded: a.isEmbeddedGuardianRunning(),
 		MCPMetrics:       metrics,
-		ConvPool:   pool,
-		RecentTask: tasks,
-		LastAX:     lastAX,
-		Update:     lastUp,
+		ConvPool:         pool,
+		RecentTask:       tasks,
+		LastAX:           lastAX,
+		Update:           lastUp,
 	}
 }
 
