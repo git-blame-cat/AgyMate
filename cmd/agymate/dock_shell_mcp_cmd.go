@@ -101,17 +101,15 @@ func cmdDockInstallShellMCP() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if strings.TrimSpace(nativeBin) == "" {
-				nativeBin = filepath.Join(home, ".local", "bin", defaultNativeBinName(runtime.GOOS))
-				if _, statErr := os.Stat(nativeBin); statErr != nil {
-					if exe, exeErr := os.Executable(); exeErr == nil {
-						nativeBin = exe
-					}
-				}
-			}
+			// 与 --help 保持一致：统一通过 ResolveCLIBinary 解析 CLI 二进制，macOS 默认写入 ~/Library/Application Support/Gemini Hub/
+			nativeBin = config.ResolveCLIBinary(home, nativeBin)
 			defaultFileName, content := buildShellMCPWrapper(runtime.GOOS, nativeBin)
 			if strings.TrimSpace(outPath) == "" {
-				outPath = filepath.Join(home, ".local", "share", "agymate", "dock", defaultFileName)
+				if runtime.GOOS == "darwin" {
+					outPath = filepath.Join(filepath.Dir(config.StatePath()), defaultFileName)
+				} else {
+					outPath = filepath.Join(home, ".local", "share", "agymate", "dock", defaultFileName)
+				}
 			}
 			if dryRun {
 				fmt.Printf("[dry-run] 将写入 %s -> %s dock shell-mcp\n", outPath, nativeBin)

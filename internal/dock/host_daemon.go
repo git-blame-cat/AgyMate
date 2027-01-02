@@ -218,8 +218,8 @@ func ServeHostDaemon(ctx context.Context) error {
 		return fmt.Errorf("写入 %s 失败：%w", infoPath, err)
 	}
 	defer func() {
-		// 仅当磁盘记录仍指向本进程时才清理，避免重启竞态误删新守护的配置
-		if cur, rerr := ReadHostDaemonInfo(); rerr == nil && cur.PID == info.PID {
+		// 同进程重启时新旧实例 PID 相同，必须同时核对 Token 与 Addr 避免误删新守护配置
+		if cur, rerr := ReadHostDaemonInfo(); rerr == nil && cur.PID == info.PID && cur.Token == info.Token && cur.Addr == info.Addr {
 			_ = os.Remove(infoPath)
 		}
 	}()

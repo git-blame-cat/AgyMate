@@ -7,8 +7,9 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
   private var statusItem: NSStatusItem?
   private var launchAtLoginItem: NSMenuItem?
   private var guardianPauseItem: NSMenuItem?
-  private var currentGuardianMode: String = "all"
-  private var lastActiveGuardianMode: String = "all"
+  private var currentGuardianMode: String = "managed"
+  private var lastActiveGuardianMode: String = "managed"
+  private var sigTermSource: DispatchSourceSignal?
   private var window: NSWindow?
   private var webView: WKWebView?
   private var serverProcess: Process?
@@ -28,6 +29,15 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    // 拦截 SIGTERM 并转为优雅退出，确保热更新或外部停服时能进入 applicationWillTerminate 回收后端与 Guardian 子进程
+    signal(SIGTERM, SIG_IGN)
+    let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    termSrc.setEventHandler {
+      NSApp.terminate(nil)
+    }
+    termSrc.resume()
+    self.sigTermSource = termSrc
+
     if Self.isLaunchedAsLoginItem() {
       startHidden = true
     }
@@ -48,6 +58,14 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     healthPollTimer = nil
     if let proc = serverProcess, proc.isRunning {
       proc.terminate()
+      // 短暂等待 gemini-hub-server 停完内置 host-daemon 与 guardian 并释放锁，避免新版抢锁卡在 standby
+      let deadline = Date().addingTimeInterval(2.5)
+      while proc.isRunning && Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.05)
+      }
+      if proc.isRunning {
+        kill(proc.processIdentifier, SIGKILL)
+      }
     }
   }
 

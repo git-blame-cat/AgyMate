@@ -2,9 +2,32 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+
+# 单一版本号真相源（本地打包与 CI 共享）：以 version.go 的 major.minor 为基线，按 Gemini Hub 及内嵌 CLI 提交数递增 patch
+resolve_gemini_hub_version() {
+  local base_ver base_prefix commit_count patch
+  base_ver="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${ROOT_DIR}/internal/version/version.go" | head -n 1)"
+  base_ver="${base_ver:-0.17.0}"
+  base_prefix="$(printf '%s' "${base_ver}" | awk -F. '{if (NF >= 2) printf "%s.%s", $1, $2; else printf "0.17"}')"
+  commit_count="$(git -C "${ROOT_DIR}" rev-list --count HEAD -- cmd/agymate cmd/gemini-hub-server internal macos-gemini-hub scripts/gemini-hub 2>/dev/null || true)"
+  if [[ "${commit_count}" =~ ^[0-9]+$ ]] && (( commit_count > 0 )); then
+    patch=$(( commit_count - 99 ))
+    if (( patch < 3 )); then
+      patch=3
+    fi
+    printf '%s.%s\n' "${base_prefix}" "${patch}"
+  else
+    printf '%s\n' "${base_ver}"
+  fi
+}
+
+if [[ "${1:-}" == "--print-version" ]]; then
+  resolve_gemini_hub_version
+  exit 0
+fi
+
 ARCH="${GEMINI_HUB_ARCH:-arm64}"
-VER_DEFAULT="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${ROOT_DIR}/internal/version/version.go" | head -n 1)"
-VERSION="${GEMINI_HUB_VERSION:-${VER_DEFAULT:-0.1.0}}"
+VERSION="${GEMINI_HUB_VERSION:-$(resolve_gemini_hub_version)}"
 OUT_DIR="${GEMINI_HUB_OUT_DIR:-${ROOT_DIR}/dist/gemini-hub}"
 APP_DIR="${OUT_DIR}/GeminiHub.app"
 SIGNING_IDENTITY="${GEMINI_HUB_SIGNING_IDENTITY:-${AGYMATE_CODESIGN_IDENTITY:-macOS Release}}"

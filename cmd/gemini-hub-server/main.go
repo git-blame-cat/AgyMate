@@ -184,45 +184,70 @@ type hubApp struct {
 	daemonMu     sync.Mutex
 	daemonParent context.Context
 	daemonCancel context.CancelFunc
+	daemonDone   chan struct{}
 	guardMu      sync.Mutex
 	guardCancel  context.CancelFunc
+	guardDone    chan struct{}
+	guardGen     uint64
 	guardRunning bool
 }
 
-func (a *hubApp) startEmbeddedHostDaemon() {
+func (a *hubApp) stopEmbeddedHostDaemon() {
 	a.daemonMu.Lock()
-	defer a.daemonMu.Unlock()
-	if a.daemonCancel != nil {
-		a.daemonCancel()
-		a.daemonCancel = nil
+	cancel := a.daemonCancel
+	done := a.daemonDone
+	a.daemonCancel = nil
+	a.daemonDone = nil
+	a.daemonMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (a *hubApp) startEmbeddedHostDaemon() {
+	// 先等待旧实例完成关停与清理，再拉起新实例，避免同进程重启竞态
+	a.stopEmbeddedHostDaemon()
+
+	a.daemonMu.Lock()
 	parent := a.daemonParent
 	if parent == nil {
 		parent = context.Background()
 	}
 	dctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
 	a.daemonCancel = cancel
+	a.daemonDone = done
+	a.daemonMu.Unlock()
+
 	go func() {
+		defer close(done)
 		if err := dock.ServeHostDaemon(dctx); err != nil && dctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "embedded host-daemon error: %v\n", err)
 		}
 	}()
 }
 
-func (a *hubApp) resolveAXHelperPath() string {
+func resolveBundledAXHelperPath(cliPath string) string {
 	if selfExe, err := os.Executable(); err == nil {
 		cand := filepath.Join(filepath.Dir(selfExe), "gemini-ax-helper")
 		if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
 			return cand
 		}
 	}
-	if a.cliPath != "" {
-		cand := filepath.Join(filepath.Dir(a.cliPath), "gemini-ax-helper")
+	if cliPath != "" {
+		cand := filepath.Join(filepath.Dir(cliPath), "gemini-ax-helper")
 		if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
 			return cand
 		}
 	}
 	return ""
+}
+
+func (a *hubApp) resolveAXHelperPath() string {
+	return resolveBundledAXHelperPath(a.cliPath)
 }
 
 func (a *hubApp) isEmbeddedGuardianRunning() bool {
@@ -234,11 +259,16 @@ func (a *hubApp) isEmbeddedGuardianRunning() bool {
 func (a *hubApp) stopEmbeddedGuardian() {
 	a.guardMu.Lock()
 	cancel := a.guardCancel
+	done := a.guardDone
 	a.guardCancel = nil
+	a.guardDone = nil
 	a.guardRunning = false
 	a.guardMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if done != nil {
+		<-done
 	}
 }
 
@@ -246,8 +276,7 @@ func (a *hubApp) startEmbeddedGuardian() error {
 	if runtime.GOOS != "darwin" {
 		return fmt.Errorf("内置 Guardian 仅支持 macOS")
 	}
-	helperPath := a.resolveAXHelperPath()
-	if helperPath == "" {
+	if a.resolveAXHelperPath() == "" {
 		return fmt.Errorf("未找到内置 gemini-ax-helper 可执行文件")
 	}
 	// 卸载遗留的独立 LaunchAgent，避免双 guardian 竞争锁与 TCC 权限分裂
@@ -260,64 +289,27 @@ func (a *hubApp) startEmbeddedGuardian() error {
 		parent = context.Background()
 	}
 	gctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
 	a.guardMu.Lock()
+	a.guardGen++
+	myGen := a.guardGen
 	a.guardCancel = cancel
+	a.guardDone = done
 	a.guardRunning = true
 	a.guardMu.Unlock()
 
-	policyPath := dock.GuardianPolicyPath()
-	stateDir := dock.DefaultStateDir("")
+	// 直接复用 dock.Engine.RunGuardianDaemon，统一遵循 ResolveEffectiveGuardianPolicy 的 fail-closed 校验与退避重启
 	go func() {
 		defer func() {
 			a.guardMu.Lock()
-			if a.guardCancel != nil {
+			if a.guardGen == myGen {
 				a.guardRunning = false
 			}
 			a.guardMu.Unlock()
+			close(done)
 		}()
-		for {
-			if gctx.Err() != nil {
-				return
-			}
-			cmd := exec.Command(helperPath, "guardian", "--policy", policyPath, "--state-dir", stateDir, "--sweep-sec", "2")
-			if err := cmd.Start(); err != nil {
-				fmt.Fprintf(os.Stderr, "embedded guardian start error: %v\n", err)
-				select {
-				case <-gctx.Done():
-					return
-				case <-time.After(3 * time.Second):
-					continue
-				}
-			}
-			waitCh := make(chan error, 1)
-			go func() { waitCh <- cmd.Wait() }()
-			select {
-			case <-gctx.Done():
-				if cmd.Process != nil {
-					_ = cmd.Process.Signal(syscall.SIGTERM)
-				}
-				select {
-				case <-waitCh:
-				case <-time.After(1500 * time.Millisecond):
-					if cmd.Process != nil {
-						_ = cmd.Process.Kill()
-					}
-					<-waitCh
-				}
-				return
-			case err := <-waitCh:
-				if gctx.Err() != nil {
-					return
-				}
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "embedded guardian exited: %v\n", err)
-				}
-				select {
-				case <-gctx.Done():
-					return
-				case <-time.After(2 * time.Second):
-				}
-			}
+		if err := a.engine.RunGuardianDaemon(gctx, 2*time.Second, "", ""); err != nil && gctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "embedded guardian error: %v\n", err)
 		}
 	}()
 	return nil
@@ -396,7 +388,10 @@ func main() {
 		cliPath:  cliPath,
 		dockDir:  dockDir,
 		stateDir: stateDir,
-		engine:   dock.NewEngine(dock.EngineConfig{}),
+		engine: dock.NewEngine(dock.EngineConfig{
+			StateDir:  stateDir,
+			HelperBin: resolveBundledAXHelperPath(cliPath),
+		}),
 	}
 
 	ln, err := net.Listen("tcp", *addrFlag)
@@ -429,6 +424,10 @@ func main() {
 		"pid":   os.Getpid(),
 	})
 	fmt.Println(string(readyLine))
+	// Swift 启动器读完单行 readyLine 后即释放读端管道，后续将 Go 侧 stdout 切至黑洞，防止子进程继承断管触发 SIGPIPE
+	if devNull, derr := os.OpenFile(os.DevNull, os.O_WRONLY, 0); derr == nil {
+		os.Stdout = devNull
+	}
 
 	go app.refreshUpdateAsync()
 
@@ -484,6 +483,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "http serve error: %v\n", err)
 		os.Exit(1)
 	}
+	// 等待内置 guardian 与 host-daemon 完成子进程终止、锁释放与状态文件清理后再退出
+	app.stopEmbeddedGuardian()
+	app.stopEmbeddedHostDaemon()
 }
 
 const nilString = ""
@@ -613,9 +615,17 @@ func (a *hubApp) handleGuardianMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	polBefore := dock.ResolveEffectiveGuardianPolicy("")
 	if _, err := dock.SetGuardianMode(mode); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return
+	}
+	// 若内置 Guardian 启动时因 pause/fail-closed 被 --mode pause 锁定，恢复自动审批时需原地重启以解除命令行覆盖
+	if a.isEmbeddedGuardianRunning() && (polBefore.FailClosed || (polBefore.Exists && !polBefore.AllowAutoApprove)) {
+		if err := a.startEmbeddedGuardian(); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "guardian": dock.GuardianStatusSnapshot()})
 }
@@ -1133,6 +1143,44 @@ func (a *hubApp) refreshUpdateAsync() {
 	a.mu.Unlock()
 }
 
+// compareSemver 按数字段比较两个主.次.修订版本号（v1 > v2 返回 1，相等返回 0，小于返回 -1）。
+func compareSemver(v1, v2 string) int {
+	parse := func(raw string) []int {
+		core := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+		if idx := strings.IndexAny(core, "+-"); idx >= 0 {
+			core = core[:idx]
+		}
+		parts := strings.Split(core, ".")
+		out := make([]int, len(parts))
+		for i, p := range parts {
+			n, _ := strconv.Atoi(p)
+			out[i] = n
+		}
+		return out
+	}
+	a, b := parse(v1), parse(v2)
+	n := len(a)
+	if len(b) > n {
+		n = len(b)
+	}
+	for i := 0; i < n; i++ {
+		ai, bi := 0, 0
+		if i < len(a) {
+			ai = a[i]
+		}
+		if i < len(b) {
+			bi = b[i]
+		}
+		if ai > bi {
+			return 1
+		}
+		if ai < bi {
+			return -1
+		}
+	}
+	return 0
+}
+
 func (a *hubApp) fetchLatestRelease(ctx context.Context) *updateInfo {
 	repo := strings.TrimSpace(os.Getenv("GEMINI_HUB_GITHUB_REPO"))
 	if repo == "" {
@@ -1142,7 +1190,8 @@ func (a *hubApp) fetchLatestRelease(ctx context.Context) *updateInfo {
 		CheckedAt: time.Now().Format("15:04:05"),
 		Current:   version.Version,
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/latest", nil)
+	// 查询近 10 条 Release 并严格筛选 gemini-hub-v* 正式版，避免与同仓 v* CLI Release 混淆或误降级
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+repo+"/releases?per_page=10", nil)
 	if err != nil {
 		info.Error = err.Error()
 		return info
@@ -1159,26 +1208,44 @@ func (a *hubApp) fetchLatestRelease(ctx context.Context) *updateInfo {
 		info.Error = fmt.Sprintf("GitHub HTTP %d", resp.StatusCode)
 		return info
 	}
-	var rel struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-		Assets  []struct {
+	type ghRelease struct {
+		TagName    string `json:"tag_name"`
+		HTMLURL    string `json:"html_url"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&rel); err != nil {
+	var releases []ghRelease
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&releases); err != nil {
 		info.Error = err.Error()
 		return info
 	}
-	latest := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(rel.TagName), "gemini-hub-"), "v")
+	var matched *ghRelease
+	for i := range releases {
+		r := &releases[i]
+		if r.Draft || r.Prerelease {
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(r.TagName), "gemini-hub-v") {
+			matched = r
+			break
+		}
+	}
+	if matched == nil {
+		info.Error = "未找到 Gemini Hub 正式发布记录"
+		return info
+	}
+	latest := strings.TrimPrefix(strings.TrimSpace(matched.TagName), "gemini-hub-v")
 	info.Latest = latest
-	info.ReleaseURL = rel.HTMLURL
+	info.ReleaseURL = matched.HTMLURL
 	archSuffix := "macos-arm64.zip"
 	if runtime.GOARCH == "amd64" {
 		archSuffix = "macos-x64.zip"
 	}
-	for _, asset := range rel.Assets {
+	for _, asset := range matched.Assets {
 		name := strings.TrimSpace(asset.Name)
 		if strings.HasSuffix(name, archSuffix) {
 			info.ZipURL = asset.BrowserDownloadURL
@@ -1186,9 +1253,10 @@ func (a *hubApp) fetchLatestRelease(ctx context.Context) *updateInfo {
 			info.ZipSHAURL = asset.BrowserDownloadURL
 		}
 	}
-	if latest != "" && latest != version.Version {
+	if latest != "" && compareSemver(latest, version.Version) > 0 {
 		info.HasUpdate = true
-		info.CanInstall = runtime.GOOS == "darwin" && info.ZipURL != "" && strings.HasSuffix(a.appPath, ".app")
+		// 必须同时具备压缩包与 .sha256 校验文件才允许一键安装，杜绝跳过完整性校验
+		info.CanInstall = runtime.GOOS == "darwin" && info.ZipURL != "" && info.ZipSHAURL != "" && strings.HasSuffix(a.appPath, ".app")
 	}
 	return info
 }
@@ -1305,11 +1373,13 @@ func (a *hubApp) handleApplyUpdate(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": info.Latest, "appPath": a.appPath})
 
-	// 异步延迟重启 UI 主进程，保留运行中的 host-daemon 不断连；使用 nohup + 位置参数防止退出时中断或注入
+	// 异步向父进程（Gemini Hub）发送 SIGTERM 触发优雅退出，等待旧进程完全释放 guardian.lock 后再拉起新版
 	appPath := a.appPath
+	parentPID := os.Getppid()
 	go func() {
 		time.Sleep(400 * time.Millisecond)
-		cmd := exec.Command("nohup", "sh", "-c", `pkill -x "Gemini Hub" 2>/dev/null || true; sleep 0.5; open "$1"`, "_", appPath)
+		relaunchScript := `kill -TERM "$1" 2>/dev/null || true; i=0; while [ "$i" -lt 50 ] && kill -0 "$1" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done; open "$2"`
+		cmd := exec.Command("nohup", "sh", "-c", relaunchScript, "_", strconv.Itoa(parentPID), appPath)
 		cmd.Stdin = nil
 		cmd.Stdout = nil
 		cmd.Stderr = nil

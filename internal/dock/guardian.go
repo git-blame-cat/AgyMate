@@ -458,8 +458,9 @@ func SetGuardianMode(mode string) (string, error) {
 // SetGuardianPrefill updates the new-chat MCP auto-prefill settings in approve-policy.json.
 func SetGuardianPrefill(enabled bool, text string) (string, error) {
 	path := GuardianPolicyPath()
+	// 首次创建策略文件时沿用 managed 安全基线，避免勾选预填开关时静默扩权为 all
 	policy := map[string]any{
-		"mode":               "all",
+		"mode":               "managed",
 		"sweep_interval_sec": 2.0,
 		"debounce_ms":        50,
 	}

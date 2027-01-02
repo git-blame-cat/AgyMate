@@ -135,6 +135,7 @@ type mcpBridgeSession interface {
 // mcpBridgeHub maintains lazy, reusable per-server MCP sessions for gemini-shell-mcp.
 type mcpBridgeHub struct {
 	mu       sync.Mutex
+	closed   bool
 	sessions map[string]mcpBridgeSession
 }
 
@@ -147,6 +148,7 @@ func (h *mcpBridgeHub) Close() {
 		return
 	}
 	h.mu.Lock()
+	h.closed = true
 	sessions := h.sessions
 	h.sessions = make(map[string]mcpBridgeSession)
 	h.mu.Unlock()
@@ -170,6 +172,10 @@ func (h *mcpBridgeHub) invalidate(server string, expect mcpBridgeSession) {
 func (h *mcpBridgeHub) getSession(ctx context.Context, server string, cfg antigravityMCPServerConfig) (mcpBridgeSession, error) {
 	fp := cfg.fingerprint()
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil, fmt.Errorf("mcp bridge hub closed")
+	}
 	if existing, ok := h.sessions[server]; ok {
 		if existing.Fingerprint() == fp {
 			h.mu.Unlock()
@@ -194,13 +200,18 @@ func (h *mcpBridgeHub) getSession(ctx context.Context, server string, cfg antigr
 	}
 
 	h.mu.Lock()
-	if prev, ok := h.sessions[server]; ok {
+	if h.closed {
 		h.mu.Unlock()
-		prev.Close()
-		h.mu.Lock()
+		// Close() 在建连期间已执行，立即回收新建子进程防止孤儿泄漏
+		sess.Close()
+		return nil, fmt.Errorf("mcp bridge hub closed")
 	}
+	prev := h.sessions[server]
 	h.sessions[server] = sess
 	h.mu.Unlock()
+	if prev != nil {
+		prev.Close()
+	}
 	return sess, nil
 }
 
@@ -952,14 +963,31 @@ func writeServerToolCache(serverName string, tools []map[string]any, inst string
 	if inst != "" {
 		_ = AtomicWriteFile(filepath.Join(cacheDir, "instructions.md"), []byte(inst), 0o600)
 	}
+	written := make(map[string]struct{}, len(tools))
 	for _, lt := range tools {
 		tn := strings.TrimSpace(anyString(lt["name"]))
 		if tn == "" {
 			continue
 		}
 		safeName := strings.NewReplacer("/", "_", "\\", "_", "..", "_").Replace(tn)
+		fileName := safeName + ".json"
 		if raw, merr := json.MarshalIndent(lt, "", "  "); merr == nil {
-			_ = AtomicWriteFile(filepath.Join(cacheDir, safeName+".json"), append(raw, '\n'), 0o600)
+			if AtomicWriteFile(filepath.Join(cacheDir, fileName), append(raw, '\n'), 0o600) == nil {
+				written[fileName] = struct{}{}
+			}
+		}
+	}
+	// 全量刷新工具列表时清理已下线工具的过期 .json 缓存文件
+	if len(written) > 0 {
+		if entries, err := os.ReadDir(cacheDir); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
+					continue
+				}
+				if _, keep := written[ent.Name()]; !keep {
+					_ = os.Remove(filepath.Join(cacheDir, ent.Name()))
+				}
+			}
 		}
 	}
 }

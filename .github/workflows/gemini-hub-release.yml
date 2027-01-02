@@ -4,6 +4,13 @@ on:
   push:
     branches:
       - main
+    # 与 package_macos.sh 版本计数路径严格对齐，避免无关改动重复覆盖同一 Release
+    paths:
+      - "cmd/agymate/**"
+      - "cmd/gemini-hub-server/**"
+      - "internal/**"
+      - "macos-gemini-hub/**"
+      - "scripts/gemini-hub/**"
     tags:
       - "gemini-hub-v*"
   workflow_dispatch:
@@ -45,12 +52,8 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
             VER="${TAG#gemini-hub-v}"
           else
-            COMMIT_COUNT="$(git rev-list --count HEAD -- cmd/gemini-hub-server internal macos-gemini-hub scripts/gemini-hub)"
-            PATCH=$(( COMMIT_COUNT - 95 ))
-            if [ "$PATCH" -lt 1 ]; then
-              PATCH=1
-            fi
-            VER="0.17.${PATCH}"
+            # 复用本地打包脚本同一套版本号真相源，消除 CI 与本地双轨漂移
+            VER="$(bash scripts/gemini-hub/package_macos.sh --print-version)"
             TAG="gemini-hub-v${VER}"
           fi
           echo "RELEASE_VER=${VER}" >> "$GITHUB_ENV"
@@ -62,6 +65,7 @@ jobs:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          MACOS_SIGN_CERT_SHA256: ${{ secrets.MACOS_SIGN_CERT_SHA256 }}
         run: |
           if [ -n "$MACOS_CERTIFICATE_P12" ] && [ -n "$MACOS_CERTIFICATE_PASSWORD" ]; then
             bash scripts/gemini-hub/trust_macos_release_certificate.sh

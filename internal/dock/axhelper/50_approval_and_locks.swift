@@ -17,7 +17,7 @@ enum ApprovalButtonTier: Int, Comparable {
 }
 
 struct ApprovalPolicy: Codable {
-    var mode: String = "all" // all | managed | pause
+    var mode: String = "managed" // all | managed | pause
     var remote_network: String = "auto_session" // auto_session | auto_once | ask_human
     var tool_run: String = "auto_session" // auto_session | auto_once | ask_human
     var permission_card: String = "auto_session" // auto_session | auto_once | ask_human
@@ -82,12 +82,42 @@ func resolveDefaultPolicyPath(_ overridePath: String? = nil) -> String {
 
 func loadApprovalPolicy(path overridePath: String? = nil) -> ApprovalPolicy {
     let path = resolveDefaultPolicyPath(overridePath)
+    var st = stat()
+    if lstat(path, &st) != 0 {
+        if errno == ENOENT {
+            // 策略文件尚未创建时按安全基线默认 managed（仅自动审批托管任务）
+            return ApprovalPolicy()
+        }
+        var closed = ApprovalPolicy()
+        closed.mode = "pause"
+        return closed
+    }
+    // 与 Go 侧 ResolveEffectiveGuardianPolicy 对齐：符号链接、非常规文件或权限过宽一律 fail-closed 降级 pause
+    let fileType = st.st_mode & S_IFMT
+    if fileType != S_IFREG || (st.st_mode & 0o022) != 0 {
+        var closed = ApprovalPolicy()
+        closed.mode = "pause"
+        return closed
+    }
     guard let data = FileManager.default.contents(atPath: path),
           let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-        return ApprovalPolicy()
+        var closed = ApprovalPolicy()
+        closed.mode = "pause"
+        return closed
     }
     var p = ApprovalPolicy()
-    if let v = raw["mode"] as? String, ["all", "managed", "pause"].contains(v) { p.mode = v }
+    let rawMode = (raw["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    switch rawMode {
+    case "all", "auto":
+        p.mode = "all"
+    case "managed":
+        p.mode = "managed"
+    case "pause":
+        p.mode = "pause"
+    default:
+        // 缺少 mode、或为 off/strict/未知模式时一律 fail-closed，绝不静默扩权
+        p.mode = "pause"
+    }
     if let v = raw["remote_network"] as? String, ["auto_session", "auto_once", "ask_human"].contains(v) { p.remote_network = v }
     if let v = raw["tool_run"] as? String, ["auto_session", "auto_once", "ask_human"].contains(v) { p.tool_run = v }
     if let v = raw["permission_card"] as? String, ["auto_session", "auto_once", "ask_human"].contains(v) { p.permission_card = v }
@@ -942,6 +972,11 @@ func isUserScrollingOrDragging() -> Bool {
     }
     let sinceDrag = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDragged)
     if sinceDrag >= 0 && sinceDrag < 1.0 {
+        return true
+    }
+    // 方案 B：追求即时切栏审批的同时，避让正在连续键盘敲字的 0.8s 瞬间，防止丢字或打断输入法组合态
+    let sinceKey = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+    if sinceKey >= 0 && sinceKey < 0.8 {
         return true
     }
     return false

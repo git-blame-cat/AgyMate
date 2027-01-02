@@ -174,6 +174,7 @@ jobs:
           set -euo pipefail
           if [ -z "$MACOS_CERTIFICATE_P12" ] || [ -z "$MACOS_CERTIFICATE_PASSWORD" ]; then
             echo "macOS signing secrets not configured; using ad-hoc signing."
+            echo "AGYMATE_CODESIGN_IDENTITY=-" >> "$GITHUB_ENV"
             exit 0
           fi
           KEYCHAIN_PATH="$RUNNER_TEMP/agymate-signing.keychain-db"
@@ -193,7 +194,7 @@ jobs:
 
           ACTUAL_SHA256="$(openssl x509 -in "$PEM_FILE" -noout -fingerprint -sha256 | cut -d= -f2)"
           EXPECTED_SHA256="${MACOS_SIGN_CERT_SHA256:-}"
-          if [ -z "$EXPECTED_SHA256" ] && [ "${AGYMATE_CODESIGN_IDENTITY:-}" = "macOS Release" ]; then
+          if [ -z "$EXPECTED_SHA256" ] && [ "${AGYMATE_CODESIGN_IDENTITY:-macOS Release}" = "macOS Release" ]; then
             EXPECTED_SHA256="C2:02:DB:29:B2:81:AE:E1:72:99:4F:67:D6:71:F2:85:67:8D:42:93:42:1E:27:03:8E:0B:39:4E:FF:5F:CD:A0"
           fi
           if [ -n "$EXPECTED_SHA256" ] && [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then

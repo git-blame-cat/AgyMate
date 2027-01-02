@@ -400,6 +400,11 @@ func LocalMCPBridgeAvailable() bool {
 			)
 		}
 		if home != "" {
+			if runtime.GOOS == "darwin" {
+				candidates = append(candidates,
+					filepath.Join(home, "Library", "Application Support", "Gemini Hub", "gemini-shell-mcp"),
+				)
+			}
 			candidates = append(candidates,
 				filepath.Join(home, ".local", "share", "agymate", "dock", "gemini-shell-mcp"),
 				filepath.Join(home, ".local", "share", "agymate", "dock", "gemini-shell-mcp.cmd"),
