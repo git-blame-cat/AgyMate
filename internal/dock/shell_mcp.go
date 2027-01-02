@@ -59,8 +59,16 @@ type ShellMCPServer struct {
 	metricsPath      string
 	logSeq           atomic.Int64
 	metricsMu        sync.Mutex
+	refreshGate      chan struct{}
 	bridge           *mcpBridgeHub
 	disableHostProxy bool
+}
+
+// Close releases all pooled upstream MCP bridge sessions.
+func (s *ShellMCPServer) Close() {
+	if s != nil && s.bridge != nil {
+		s.bridge.Close()
+	}
 }
 
 // NewShellMCPServer creates a ShellMCPServer configured from standard environment variables.
@@ -68,6 +76,7 @@ func NewShellMCPServer() *ShellMCPServer {
 	s := &ShellMCPServer{
 		logRoot:     resolveShellMCPLogRoot(),
 		metricsPath: resolveShellMCPMetricsPath(),
+		refreshGate: make(chan struct{}, 1),
 		bridge:      newMCPBridgeHub(),
 	}
 	s.pruneOldLogs()
@@ -100,11 +109,8 @@ func resolveShellMCPLogRoot() string {
 func resolveShellMCPMetricsPath() string {
 	raw := strings.TrimSpace(os.Getenv("GEMINI_SHELL_MCP_METRICS_PATH"))
 	if raw == "" {
-		home := hostHome()
-		if home == "" {
-			return ""
-		}
-		return filepath.Join(home, ".local", "share", "agymate", "dock", "state", "mcp_tool_metrics.jsonl")
+		// 统一写入 DefaultStateDir("")，确保与 Gemini Hub 状态面板读取同一份指标文件
+		return filepath.Join(DefaultStateDir(""), "mcp_tool_metrics.jsonl")
 	}
 	switch strings.ToLower(raw) {
 	case "off", "0", "false", "none":
@@ -1111,41 +1117,21 @@ func (s *ShellMCPServer) handleAntigravityBootstrap(_ context.Context, _ map[str
 		out.WriteString(fmt.Sprintf("（未读取到 %s：%v）\n\n", geminiMDPath, err))
 	}
 
-	// 2. 个人技能完整描述清单
-	skillsRoot := filepath.Join(home, ".gemini", "config", "skills")
+	// 2. 个人技能完整描述清单（与 buildSkillsIndexBlock 共享同一套目录解析与防递归过滤规则）
+	skillsRoot := antigravitySkillsRoot()
 	out.WriteString(fmt.Sprintf("## 2. 个人技能清单（%s）\n\n", skillsRoot))
-	skillCount := 0
-	if entries, err := os.ReadDir(skillsRoot); err == nil {
-		for _, e := range entries {
-			name := e.Name()
-			if strings.HasPrefix(name, ".") {
-				continue
-			}
-			// 过滤反向派活技能，避免 Gemini -> Antigravity -> Gemini 递归
-			if name == "gemini-app" || name == "gswarm" {
-				continue
-			}
-			skillFile := filepath.Join(skillsRoot, name, "SKILL.md")
-			raw, rerr := os.ReadFile(skillFile)
-			if rerr != nil {
-				continue
-			}
-			skillName, skillDesc := parseSkillFrontmatter(string(raw))
-			if skillName == "" {
-				skillName = name
-			}
-			if skillName == "gemini-app" || skillName == "gswarm" {
-				continue
-			}
-			if skillDesc == "" {
-				skillDesc = "（无描述）"
-			}
-			out.WriteString(fmt.Sprintf("- **%s**：%s\n  路径：`%s`\n", skillName, skillDesc, skillFile))
-			skillCount++
-		}
-	}
+	skills := listAntigravitySkills()
+	skillCount := len(skills)
 	if skillCount == 0 {
 		out.WriteString("（未发现可用技能）\n")
+	} else {
+		for _, sk := range skills {
+			desc := sk.desc
+			if desc == "" {
+				desc = "（无描述）"
+			}
+			out.WriteString(fmt.Sprintf("- **%s**：%s\n  路径：`%s`\n", sk.name, desc, sk.path))
+		}
 	}
 	out.WriteString("\n")
 

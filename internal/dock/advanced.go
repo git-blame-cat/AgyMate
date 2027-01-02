@@ -389,7 +389,7 @@ func (e *Engine) ApproveAll(ctx context.Context, scope, policyPath string, dryRu
 		return nil, fmt.Errorf("拒绝执行 approve-all：%s", polState.Reason)
 	}
 	if !dryRun && !polState.AllowAutoApprove {
-		return nil, fmt.Errorf("当前 Guardian 策略为 %q，已禁止自动批量批准（如需恢复请执行 agymate dock guardian mode managed）", polState.EffectiveMode)
+		return nil, fmt.Errorf("当前 Guardian 策略为 %q，已禁止自动批量批准（如需恢复请执行 grun guardian mode managed）", polState.EffectiveMode)
 	}
 	effectiveScope := scope
 	if !polState.AllowAutoApprove {

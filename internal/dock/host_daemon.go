@@ -18,8 +18,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/realchendahuang/AgyMate/internal/config"
 )
 
 const (
@@ -52,17 +50,9 @@ type hostDaemonCallResponse struct {
 	Unknown    bool   `json:"unknown,omitempty"`
 }
 
-// HostDaemonInfoPath returns ~/Library/Application Support/Gemini Hub/host-daemon.json on macOS
-// (or ~/.local/share/agymate/dock/host-daemon.json elsewhere).
+// HostDaemonInfoPath returns <DefaultDataDir>/host-daemon.json.
 func HostDaemonInfoPath() string {
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(filepath.Dir(config.StatePath()), hostDaemonFilename)
-	}
-	home := hostHome()
-	if home == "" {
-		return filepath.Join(os.TempDir(), hostDaemonFilename)
-	}
-	return filepath.Join(home, ".local", "share", "agymate", "dock", hostDaemonFilename)
+	return filepath.Join(DefaultDataDir(), hostDaemonFilename)
 }
 
 // HostDaemonLaunchAgentLabel returns the macOS LaunchAgent label for the host daemon.
@@ -70,25 +60,32 @@ func HostDaemonLaunchAgentLabel() string {
 	return hostDaemonLabel
 }
 
+// UninstallHostDaemonLaunchAgent removes any leftover standalone host-daemon LaunchAgent
+// so embedded host-daemon inside GeminiHub.app never races against a duplicate process.
+func UninstallHostDaemonLaunchAgent() error {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	home := hostHome()
+	if home == "" {
+		return nil
+	}
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", hostDaemonLabel+".plist")
+	if _, err := os.Stat(plistPath); os.IsNotExist(err) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = exec.CommandContext(ctx, "launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), hostDaemonLabel)).Run()
+	cancel()
+	if err := os.Remove(plistPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // ReadHostDaemonInfo loads the active host daemon endpoint and token from disk.
 func ReadHostDaemonInfo() (HostDaemonInfo, error) {
-	paths := []string{HostDaemonInfoPath()}
-	if runtime.GOOS == "darwin" {
-		if home := hostHome(); home != "" {
-			legacy := filepath.Join(home, ".local", "share", "agymate", "dock", hostDaemonFilename)
-			if filepath.Clean(legacy) != filepath.Clean(paths[0]) {
-				paths = append(paths, legacy)
-			}
-		}
-	}
-	var raw []byte
-	var err error
-	for _, p := range paths {
-		raw, err = os.ReadFile(p)
-		if err == nil {
-			break
-		}
-	}
+	raw, err := os.ReadFile(HostDaemonInfoPath())
 	if err != nil {
 		return HostDaemonInfo{}, err
 	}
@@ -130,6 +127,13 @@ func ProbeHostDaemon(ctx context.Context) (HostDaemonInfo, bool) {
 // Sandboxed Gemini.app gemini-shell-mcp instances forward tools/call here so host_exec
 // and mcp_call execute with full macOS user-session privileges (Keychain, certs, gh, git).
 func ServeHostDaemon(ctx context.Context) error {
+	return ServeHostDaemonWithServer(ctx, nil)
+}
+
+// ServeHostDaemonWithServer runs the local host daemon backed by the supplied ShellMCPServer
+// (or creates and owns a dedicated instance when srvLogic is nil) so embedded callers can
+// reuse the same live MCP bridge connection pool for cache refresh.
+func ServeHostDaemonWithServer(ctx context.Context, srvLogic *ShellMCPServer) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -146,8 +150,11 @@ func ServeHostDaemon(ctx context.Context) error {
 	defer ln.Close()
 
 	// 宿主机守护内禁用二次代理，直接在本进程执行全部工具并全局复用 MCP 连接池
-	srvLogic := NewHostDaemonShellMCPServer()
-	defer srvLogic.bridge.Close()
+	ownedSrv := srvLogic == nil
+	if ownedSrv {
+		srvLogic = NewHostDaemonShellMCPServer()
+		defer srvLogic.Close()
+	}
 	go srvLogic.WarmupMCPToolCache(ctx)
 
 	checkAuth := func(r *http.Request) bool {
@@ -239,7 +246,7 @@ func ServeHostDaemon(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(shutCtx)
 		return nil

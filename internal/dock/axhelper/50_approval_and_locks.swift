@@ -69,15 +69,8 @@ func resolveDefaultPolicyPath(_ overridePath: String? = nil) -> String {
        !envPol.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return canonicalPath(envPol)
     }
-    let appSupportPath = NSHomeDirectory() + "/Library/Application Support/Gemini Hub/approve-policy.json"
-    if FileManager.default.fileExists(atPath: appSupportPath) {
-        return appSupportPath
-    }
-    let agymatePath = NSHomeDirectory() + "/.config/agymate/approve-policy.json"
-    if FileManager.default.fileExists(atPath: agymatePath) {
-        return agymatePath
-    }
-    return NSHomeDirectory() + "/.config/geminidock/approve-policy.json"
+    // 与 Go 侧 GuardianPolicyPath() 保持单一路径真相源，避免策略分裂
+    return NSHomeDirectory() + "/Library/Application Support/Gemini Hub/approve-policy.json"
 }
 
 func loadApprovalPolicy(path overridePath: String? = nil) -> ApprovalPolicy {
@@ -1115,8 +1108,9 @@ func sweepAndApproveConversations(
     }
 
     // Step 3: 后台扫描侧边栏所有「需要注意 / needs attention」的会话
-    // 若用户正在新建空白会话且输入框已输入非预填草稿，跳过切会话避免丢失未发送内容
-    if wasOnNewChat, let ta = findComposerTextArea(mw0) {
+    // 若用户当前在前台 Gemini.app 且输入框已有非预填草稿（无论新会话还是已有会话），跳过切会话避免打断或丢失未发送内容
+    if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == kGeminiBundleID,
+       let ta = findComposerTextArea(mw0) {
         let curVal = axString(ta, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
         let prefillTrimmed = policy.prefill_new_chat_text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !curVal.isEmpty && curVal != prefillTrimmed {

@@ -58,8 +58,8 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     healthPollTimer = nil
     if let proc = serverProcess, proc.isRunning {
       proc.terminate()
-      // 短暂等待 gemini-hub-server 停完内置 host-daemon 与 guardian 并释放锁，避免新版抢锁卡在 standby
-      let deadline = Date().addingTimeInterval(2.5)
+      // 等待 gemini-hub 并行停完 HTTP / 内置 host-daemon / guardian 并释放锁（Go 侧上限 2s，此处留足 3.5s 余量）
+      let deadline = Date().addingTimeInterval(3.5)
       while proc.isRunning && Date() < deadline {
         Thread.sleep(forTimeInterval: 0.05)
       }
@@ -146,14 +146,33 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     self.statusItem = item
   }
 
+  private func openBackendErrorLogHandle() -> FileHandle {
+    let dir = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/Logs/Gemini Hub")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let logURL = dir.appendingPathComponent("hub-server.log")
+    if let attrs = try? FileManager.default.attributesOfItem(atPath: logURL.path),
+       let size = attrs[.size] as? UInt64, size > 5 * 1024 * 1024 {
+      try? Data().write(to: logURL)
+    }
+    if !FileManager.default.fileExists(atPath: logURL.path) {
+      FileManager.default.createFile(atPath: logURL.path, contents: nil)
+    }
+    if let fh = try? FileHandle(forWritingTo: logURL) {
+      _ = try? fh.seekToEnd()
+      return fh
+    }
+    return FileHandle.nullDevice
+  }
+
   private func startBackendAndShowWindow(isAutoRestart: Bool = false) {
     guard let exeDir = Bundle.main.executableURL?.deletingLastPathComponent() else {
       showError("无法定位应用目录。")
       return
     }
-    let backendURL = exeDir.appendingPathComponent("gemini-hub-server")
+    let backendURL = exeDir.appendingPathComponent("gemini-hub")
     guard FileManager.default.isExecutableFile(atPath: backendURL.path) else {
-      showError("应用包缺少 gemini-hub-server 组件：\(backendURL.path)")
+      showError("应用包缺少 gemini-hub 组件：\(backendURL.path)")
       return
     }
 
@@ -164,8 +183,9 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
       "--app-path", Bundle.main.bundlePath,
     ]
     let outPipe = Pipe()
+    let errHandle = openBackendErrorLogHandle()
     proc.standardOutput = outPipe
-    proc.standardError = FileHandle.nullDevice
+    proc.standardError = errHandle
     proc.standardInput = FileHandle.nullDevice
 
     proc.terminationHandler = { [weak self] p in
@@ -263,38 +283,37 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
 
   private func pollHealthOnce() {
     guard let addr = serverAddr, let token = serverToken,
-          let url = URL(string: "http://\(addr)/api/status") else { return }
+          let url = URL(string: "http://\(addr)/api/health") else { return }
     var req = URLRequest(url: url)
     req.timeoutInterval = 3.0
     req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-    URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+    URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
       DispatchQueue.main.async {
         guard let self, !self.isTerminating else { return }
-        guard err == nil, let data = data,
+        guard err == nil,
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let data = data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
           self.updateTrayIcon(healthy: false, tooltip: "Gemini Hub · 状态探测失败")
           return
         }
         var issues: [String] = []
-        if let hd = obj["hostDaemon"] as? [String: Any], (hd["healthy"] as? Bool) != true {
+        if (obj["hostDaemonHealthy"] as? Bool) != true {
           issues.append("守护离线")
         }
-        if let sec = obj["security"] as? [String: Any], (sec["fullDiskAccess"] as? String) != "granted" {
+        if (obj["fullDiskAccess"] as? String) != "granted" {
           issues.append("待授完全磁盘访问")
         }
         let gEmbedded = (obj["guardianEmbedded"] as? Bool) == true
-        if let gd = obj["guardian"] as? [String: Any] {
-          if let mode = gd["mode"] as? String, !mode.isEmpty {
-            self.currentGuardianMode = mode
-            if mode != "pause" {
-              self.lastActiveGuardianMode = mode
-            }
-            self.updateGuardianPauseMenuTitle()
+        if let mode = obj["guardianMode"] as? String, !mode.isEmpty {
+          self.currentGuardianMode = mode
+          if mode != "pause" {
+            self.lastActiveGuardianMode = mode
           }
-          if (gEmbedded || (gd["launchAgentInstalled"] as? Bool) == true),
-             (gd["trusted"] as? Bool) == false {
-            issues.append("Guardian 待授辅助功能")
-          }
+          self.updateGuardianPauseMenuTitle()
+        }
+        if gEmbedded, (obj["guardianTrusted"] as? Bool) == false {
+          issues.append("Guardian 待授辅助功能")
         }
         if issues.isEmpty {
           self.updateTrayIcon(healthy: true, tooltip: "Gemini Hub · 运行正常")
@@ -386,9 +405,17 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.httpBody = try? JSONSerialization.data(withJSONObject: ["mode": nextMode])
-    URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+    URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
       DispatchQueue.main.async {
         guard let self else { return }
+        let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        guard err == nil, statusCode == 200, (obj?["ok"] as? Bool) == true else {
+          let errMsg = (obj?["error"] as? String) ?? err?.localizedDescription ?? "HTTP \(statusCode)"
+          self.showError("切换自动审批模式失败：\(errMsg)", title: "Gemini Hub 操作失败")
+          self.pollHealthOnce()
+          return
+        }
         self.currentGuardianMode = nextMode
         if nextMode != "pause" {
           self.lastActiveGuardianMode = nextMode
@@ -420,7 +447,7 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
         }
       }
     } catch {
-      showError("设置开机启动失败：\(error.localizedDescription)")
+      showError("设置开机启动失败：\(error.localizedDescription)", title: "Gemini Hub 操作失败")
     }
     refreshLaunchAtLoginItemState()
   }
@@ -458,11 +485,11 @@ final class GeminiHubAppDelegate: NSObject, NSApplicationDelegate, NSWindowDeleg
     NSApp.terminate(nil)
   }
 
-  private func showError(_ msg: String) {
+  private func showError(_ msg: String, title: String = "Gemini Hub 启动异常") {
     NSApp.activate(ignoringOtherApps: true)
     let alert = NSAlert()
     alert.alertStyle = .critical
-    alert.messageText = "Gemini Hub 启动异常"
+    alert.messageText = title
     alert.informativeText = msg
     alert.addButton(withTitle: "知道了")
     alert.runModal()

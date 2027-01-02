@@ -1,6 +1,6 @@
 # Gemini.app 桥接能力参考（Capabilities）
 
-本手册是 `skills/gemini-app/SKILL.md` 的深度参考，收录 `agymate dock`（`grun`）的完整能力矩阵：模型策略、多模态输入、4 大 Profile、`--chat` 与 6 大原生工具、全模态媒体、资产发现、侧栏 GC 与性能诊断。
+本手册是 `skills/gemini-app/SKILL.md` 的深度参考，收录 `gemini-hub dock`（`grun`）的完整能力矩阵：模型策略、多模态输入、4 大 Profile、`--chat` 与 6 大原生工具、全模态媒体、资产发现、侧栏 GC 与性能诊断。
 
 ---
 

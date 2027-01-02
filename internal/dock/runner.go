@@ -93,7 +93,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 	if paused, receipt := e.IsPaused(); paused {
 		reason := "连续同类失败触发停工熔断"
 		if receipt != nil && receipt.Reason != "" {
-			reason = fmt.Sprintf("停工熔断生效中（原因：%s，时间：%s），请修复后在面板点击「恢复派发」或执行 agymate dock resume", receipt.Reason, receipt.At)
+			reason = fmt.Sprintf("停工熔断生效中（原因：%s，时间：%s），请修复后在面板点击「恢复派发」或执行 grun resume", receipt.Reason, receipt.At)
 		}
 		return RunResult{ExitCode: ExitMountOrPoolFailed, Status: "failed", AppState: "failed", Error: reason}
 	}
@@ -265,7 +265,7 @@ func (e *Engine) Run(ctx context.Context, opts RunOptions) RunResult {
 
 	if mountMode == "unconnected" && !allowOpenPanel {
 		errMsg := fmt.Sprintf(
-			"目标目录 %s 不在任何已连接父目录内（当前已连接 %d 个）。为避免弹出系统选择框抢占前台，默认禁止走 open-panel；请先在 Gemini.app 关联父目录或运行 `agymate dock connect-folder --dir <父目录>`，或显式加 --allow-open-panel。",
+			"目标目录 %s 不在任何已连接父目录内（当前已连接 %d 个）。为避免弹出系统选择框抢占前台，默认禁止走 open-panel；请先在 Gemini.app 关联父目录或运行 `grun connect-folder --dir <父目录>`，或显式加 --allow-open-panel。",
 			projectDir, len(resMount.ConnectedFolders),
 		)
 		rc := ExitMountOrPoolFailed

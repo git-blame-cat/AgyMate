@@ -543,7 +543,7 @@ func (e *Engine) RegisterOutcome(runID, failureKind string) bool {
 	healthStateMu.Unlock()
 
 	if tripped {
-		msg := fmt.Sprintf("GeminiDock 连续 %d 次出现同类失败（%s），已自动触发停工熔断；排查修复后可在控制台或执行 `agymate dock resume` 恢复。", FailureStreakThreshold, failureKind)
+		msg := fmt.Sprintf("GeminiDock 连续 %d 次出现同类失败（%s），已自动触发停工熔断；排查修复后可在控制台或执行 `grun resume` 恢复。", FailureStreakThreshold, failureKind)
 		e.RecordLocalAlert("circuit_paused", msg)
 		e.emit(Event{
 			Kind:      EventCircuitPaused,

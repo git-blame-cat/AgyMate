@@ -5,7 +5,7 @@ description: 把代码、多模态分析、深度调研、全媒体生成、云�
 
 # Gemini.app 桥接与并发算力池（`grun` / `gswarm`）
 
-通过纯 CLI（`grun` = `agymate dock`，`gswarm` = `agymate swarm`）把重活卸载到 macOS 本机 `/Applications/Gemini.app` 独立额度池，后台静默不抢焦点，由内置纯 Go `gemini-shell-mcp` 零弹窗读写本地文件与执行命令。
+通过纯 CLI（`grun` = `gemini-hub dock`，`gswarm` = `gemini-hub swarm`）把重活卸载到 macOS 本机 `/Applications/Gemini.app` 独立额度池，后台静默不抢焦点，由内置纯 Go `gemini-shell-mcp` 零弹窗读写本地文件与执行命令。
 
 ## 极速低耗派活规范（核心，压低主控启动税）
 
@@ -58,7 +58,7 @@ grun perf --hours 24 --json
 - **同仓并发改码必隔离**：2+ 模块同时改同一 Git 仓库一律走 `/gswarm`（开 `"worktree": true` 并划分互不重叠 `owned_paths`），收口用 `gswarm merge --verify-cmd`。
 - **模型显式指定**：Task 模式只传 `--model Neon` 或 `--model Helium`（不要传 `"Neon High"`，会被拦截）；Chat 模式可传 `--model "Neon High"`。
 - **非 `~/code` 目录先核对挂载**：若目标目录不在 `/Users/zhangzhengwei/code` 下，派发前先跑一次 `grun resolve-mount --dir <目录>`。
-- **防递归**：在任务指令中明确禁止 Worker 递归调用 `agymate` / `grun` / `gswarm`。
+- **防递归**：在任务指令中明确禁止 Worker 递归调用 `gemini-hub` / `grun` / `gswarm`。
 
 ## 进阶参考（仅报错或用特殊能力时按需读取）
 
@@ -66,16 +66,15 @@ grun perf --hours 24 --json
 - 多 Agent DAG 编排、`plan.json` 字段与合码回滚：[references/swarm-playbook.md](references/swarm-playbook.md)
 - 退出码、`needs_attention`、`shell-mcp` 与高并发排障：[references/troubleshooting.md](references/troubleshooting.md)
 
-## 更新与同步上游（本地 Fork：`/Users/zhangzhengwei/code/AgyMate`）
+## 更新与参考上游（本地仓库：`/Users/zhangzhengwei/code/AgyMate`）
 
-当用户要求更新 `agymate` / `gemini-app` 工具链或同步上游新版时，在 `/Users/zhangzhengwei/code/AgyMate` 执行（**严禁运行 `agymate setup`**）：
+当用户要求更新 `GeminiHub.app` / `gemini-app` 工具链时，在 `/Users/zhangzhengwei/code/AgyMate` 执行：
 
 ```bash
 cd /Users/zhangzhengwei/code/AgyMate
-git fetch upstream && git merge upstream/main
-make install-dock
+make install
 ```
 
-- 合并冲突时保留本地源码修复（默认自动建槽兜底、槽位默认保护期 30 分钟、自动注入 `~/.gemini/GEMINI.md` + Skills/MCP 索引、`shell-mcp` 内置 `mcp_describe`/`mcp_call` 懒加载中转、宿主机 `host-daemon` 脱沙箱执行守护、`result.md` 末行 `BLOCKED` 提前交卷哨兵（退出码 `20`）、派发默认跳过 `rename-conv` 防弹窗抢前台、`withBackgroundFolderMenu` 隐藏态自愈、`rename-conv` 隐藏跳过并复用桌面快照恢复前台焦点、`restoreDesktopAfterFolderMenu` 仅在 Gemini 抢前台时归还焦点防回拉旧窗口、英文界面切模型与精确模型匹配、新建对话选中态校验与置顶穿透、`swiftc` SDK 自动回退、安全 AX 类型解包与控制字符清洗、`batch --watch` 无 Hub 自动回退本地）以及本 Skill 的极速派活与 `--conv-id` 续跑规范；确认无误后推送 `git push origin main`。
+- 如需参考上游 `realchendahuang/AgyMate` 对 `internal/dock` 的新版 Gemini.app 适配，只读检视并按需 cherry-pick/借鉴：`git fetch upstream && git log upstream/main -- internal/dock`（不再全量 merge 上游已裁撤的 AgyMate 模块）。
 - 本 Skill 通过软链直接挂载至 `~/.gemini/config/skills/gemini-app`，无需手动复制。
-- 若重编 `gemini-ax-helper` 后 `agymate dock check` 报退出码 `10`，提示用户在「系统设置 → 隐私与安全性 → 辅助功能」先点 `-` 移除 `gemini-ax-helper` 再点 `+` 重新添加。
+- 若权限提示异常（退出码 `10`），确认在「系统设置 → 隐私与安全性 → 辅助功能 / 完全磁盘访问」中已勾选 `GeminiHub.app`。

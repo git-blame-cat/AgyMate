@@ -2,23 +2,27 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+# 0.18.x 版本递增锚点（v0.17.4 终态 commit）：每次向 main 提交自动递增 patch，杜绝硬编码魔法减数与浅克隆漂移
+VERSION_BASE_COMMIT="f004f6026fa8ff71cfb9168649840c82929c74d1"
 
-# 单一版本号真相源（本地打包与 CI 共享）：以 version.go 的 major.minor 为基线，按 Gemini Hub 及内嵌 CLI 提交数递增 patch
+# 单一版本号真相源（本地打包与 CI 共享）：以 version.go 的 major.minor 为基线，按锚点之后的提交数递增 patch
 resolve_gemini_hub_version() {
-  local base_ver base_prefix commit_count patch
+  local base_ver base_prefix commit_count
   base_ver="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${ROOT_DIR}/internal/version/version.go" | head -n 1)"
-  base_ver="${base_ver:-0.17.0}"
-  base_prefix="$(printf '%s' "${base_ver}" | awk -F. '{if (NF >= 2) printf "%s.%s", $1, $2; else printf "0.17"}')"
-  commit_count="$(git -C "${ROOT_DIR}" rev-list --count HEAD -- cmd/agymate cmd/gemini-hub-server internal macos-gemini-hub scripts/gemini-hub 2>/dev/null || true)"
-  if [[ "${commit_count}" =~ ^[0-9]+$ ]] && (( commit_count > 0 )); then
-    patch=$(( commit_count - 99 ))
-    if (( patch < 3 )); then
-      patch=3
+  base_ver="${base_ver:-0.18.0}"
+  base_prefix="$(printf '%s' "${base_ver}" | awk -F. '{if (NF >= 2) printf "%s.%s", $1, $2; else printf "0.18"}')"
+  if git -C "${ROOT_DIR}" cat-file -e "${VERSION_BASE_COMMIT}^{commit}" 2>/dev/null; then
+    commit_count="$(git -C "${ROOT_DIR}" rev-list --count "${VERSION_BASE_COMMIT}..HEAD" 2>/dev/null || true)"
+    if [[ "${commit_count}" =~ ^[0-9]+$ ]]; then
+      printf '%s.%s\n' "${base_prefix}" "${commit_count}"
+      return 0
     fi
-    printf '%s.%s\n' "${base_prefix}" "${patch}"
-  else
-    printf '%s\n' "${base_ver}"
   fi
+  if [[ "$(git -C "${ROOT_DIR}" rev-parse --is-shallow-repository 2>/dev/null || true)" == "true" ]]; then
+    echo "Error: 检测到浅克隆仓库且缺少版本锚点 ${VERSION_BASE_COMMIT}，请使用 fetch-depth: 0 或显式传 GEMINI_HUB_VERSION" >&2
+    exit 1
+  fi
+  printf '%s\n' "${base_ver}"
 }
 
 if [[ "${1:-}" == "--print-version" ]]; then
@@ -52,22 +56,17 @@ mkdir -p "${OUT_DIR}"
 rm -rf "${APP_DIR}" "${ZIP_PATH}" "${ZIP_PATH}.sha256" "${DMG_PATH}" "${DMG_PATH}.sha256"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 
-echo "==> Building gemini-hub-server & agymate CLI (darwin/${GO_ARCH}, v${VERSION})"
+echo "==> Building unified gemini-hub binary (darwin/${GO_ARCH}, v${VERSION})"
 (
   cd "${ROOT_DIR}"
   MOD_PATH="$(go list -m)"
   CGO_ENABLED=0 GOOS=darwin GOARCH="${GO_ARCH}" go build \
     -trimpath \
     -ldflags "-s -w -X ${MOD_PATH}/internal/version.Version=${VERSION}" \
-    -o "${APP_DIR}/Contents/MacOS/gemini-hub-server" \
-    ./cmd/gemini-hub-server
-  CGO_ENABLED=0 GOOS=darwin GOARCH="${GO_ARCH}" go build \
-    -trimpath \
-    -ldflags "-s -w -X ${MOD_PATH}/internal/version.Version=${VERSION}" \
-    -o "${APP_DIR}/Contents/MacOS/agymate" \
-    ./cmd/agymate
+    -o "${APP_DIR}/Contents/MacOS/gemini-hub" \
+    ./cmd/gemini-hub
 )
-chmod 755 "${APP_DIR}/Contents/MacOS/gemini-hub-server" "${APP_DIR}/Contents/MacOS/agymate"
+chmod 755 "${APP_DIR}/Contents/MacOS/gemini-hub"
 
 echo "==> Building Gemini Hub Swift shell, gemini-ax-helper & gemini-shell-mcp (${SWIFT_TARGET})"
 swiftc -O \
@@ -87,14 +86,14 @@ swiftc -O \
   "${ROOT_DIR}"/internal/dock/axhelper/*.swift \
   -o "${APP_DIR}/Contents/MacOS/gemini-ax-helper"
 
-# 通过同目录软链复用 gemini-hub-server（其会按 argv[0] 自动进入 shell-mcp 模式），避免多编译签名一个小壳
-ln -sfn gemini-hub-server "${APP_DIR}/Contents/MacOS/gemini-shell-mcp"
+# 通过同目录软链复用 gemini-hub 单核（其按 argv[0] 自动直进 stdio shell-mcp 模式）
+ln -sfn gemini-hub "${APP_DIR}/Contents/MacOS/gemini-shell-mcp"
 
 chmod 755 \
   "${APP_DIR}/Contents/MacOS/Gemini Hub" \
   "${APP_DIR}/Contents/MacOS/gemini-ax-helper"
 
-ICON_PNG="${ROOT_DIR}/internal/gui/icon-1024.png"
+ICON_PNG="${ROOT_DIR}/macos-gemini-hub/icon-1024.png"
 if [[ -f "${ICON_PNG}" ]] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
   ICONSET_DIR="$(mktemp -d /tmp/gemini-hub-icon.XXXXXX)/AppIcon.iconset"
   mkdir -p "${ICONSET_DIR}"
@@ -132,19 +131,18 @@ if [[ "${SIGNING_IDENTITY}" != "-" ]]; then
   fi
   SIGN_TARGET="$(security find-identity -v -p codesigning | grep -F "${SIGNING_IDENTITY}" | head -n 1 | awk '{print $2}')"
   SIGN_TARGET="${SIGN_TARGET:-${SIGNING_IDENTITY}}"
-  echo "==> Signing Gemini Hub.app with '${SIGNING_IDENTITY}' (${SIGN_TARGET})"
+  echo "==> Signing GeminiHub.app with '${SIGNING_IDENTITY}' (${SIGN_TARGET})"
   if [[ "${SIGNING_IDENTITY}" == "Developer ID Application:"* ]]; then
     SIGN_ARGS=(--options runtime --timestamp)
   else
     SIGN_ARGS=(--timestamp=none)
   fi
-  codesign --force "${SIGN_ARGS[@]}" --identifier io.agymate.cli --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/agymate"
   codesign --force "${SIGN_ARGS[@]}" --identifier io.agymate.dock.ax-helper --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/gemini-ax-helper"
-  codesign --force "${SIGN_ARGS[@]}" --identifier io.geminihub.app --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/gemini-hub-server"
+  codesign --force "${SIGN_ARGS[@]}" --identifier io.geminihub.app --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/gemini-hub"
   codesign --force "${SIGN_ARGS[@]}" --sign "${SIGN_TARGET}" "${APP_DIR}/Contents/MacOS/Gemini Hub"
   codesign --force "${SIGN_ARGS[@]}" --sign "${SIGN_TARGET}" "${APP_DIR}"
 else
-  echo "==> Signing Gemini Hub.app with ad-hoc signature"
+  echo "==> Signing GeminiHub.app with ad-hoc signature"
   codesign --force --deep --sign - "${APP_DIR}"
 fi
 

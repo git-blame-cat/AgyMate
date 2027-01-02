@@ -47,7 +47,7 @@ grun cancel <task_id>
 
 ---
 
-## 3. 结构化多 Agent DAG：`gswarm`（`agymate swarm`）
+## 3. 结构化多 Agent DAG：`gswarm`（`gemini-hub swarm`）
 
 ### 3.1 生成模板与静态校验
 

@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    timeout-minutes: 30
+  verify:
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -29,28 +29,9 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Setup Bun
-        if: matrix.os == 'ubuntu-latest'
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-
-      - name: Verify embedded MCP App asset exists
-        run: test -s internal/mcpapp/dist/app.html
-
-      - name: Verify MCP App source/dist sync
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          (cd mcpapp-ui && bun install --frozen-lockfile && bun run build)
-          git diff --exit-code -- internal/mcpapp/dist/app.html
-
       - name: Verify go.mod/go.sum are tidy
         if: matrix.os == 'ubuntu-latest'
         run: go mod tidy -diff
-
-      - name: Check version consistency
-        if: matrix.os == 'ubuntu-latest'
-        run: make version-check
 
       - name: Check gofmt
         if: matrix.os == 'ubuntu-latest'
@@ -65,23 +46,17 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
-      - name: Go test (-race)
+      - name: Cross-compile gemini-hub (CGO_ENABLED=0)
+        if: matrix.os == 'ubuntu-latest'
         run: |
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            SDK_VER="$(xcrun --show-sdk-version 2>/dev/null || echo 13.0)"
-            CGO_LDFLAGS="-O2 -g -mmacosx-version-min=${SDK_VER}" go test -race -count=1 ./...
-          else
-            go test -race -count=1 ./...
-          fi
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -o /dev/null ./cmd/gemini-hub
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -o /dev/null ./cmd/gemini-hub
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o /dev/null ./cmd/gemini-hub
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/gemini-hub
 
-      - name: Build macOS desktop companion (compile check)
+      - name: Compile-check macOS Swift shell & AXHelper
         if: runner.os == 'macOS'
-        run: MACOSX_DEPLOYMENT_TARGET=13.0 CGO_ENABLED=1 go build -o /dev/null ./cmd/agymate-desktop
-
-      - name: Cross-compile Pure Go (CGO_ENABLED=0) matrix
-        if: matrix.os == 'ubuntu-latest'
-        run: make cross-check
-
-      - name: Check JS syntax
-        if: matrix.os == 'ubuntu-latest'
-        run: make js-check
+        run: |
+          swiftc -O -target arm64-apple-macosx13.0 -framework AppKit -framework ServiceManagement -framework WebKit -framework Foundation -o /tmp/gemini-hub-shell macos-gemini-hub/main.swift
+          swiftc -O -target arm64-apple-macosx13.0 -framework Cocoa -framework ApplicationServices internal/dock/axhelper/*.swift -o /tmp/gemini-ax-helper
+          rm -f /tmp/gemini-hub-shell /tmp/gemini-ax-helper

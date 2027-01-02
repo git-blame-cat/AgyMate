@@ -388,6 +388,9 @@ final class GuardianController {
         guard !prefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard !sidebarItems.isEmpty else { return }
         guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == kGeminiBundleID else { return }
+        // 侧栏已向下滚动或当前会话正在生成时，curCid == nil 可能是选中项被虚拟列表回收，跳过预填防止污染已有对话
+        if let pos = readSidebarScrollPos(mw), pos > 0.01 { return }
+        if findStopButton(mw) != nil { return }
         let sinceKey = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
         if sinceKey >= 0 && sinceKey < 0.35 { return }
         guard let ta = findComposerTextArea(mw) else { return }
@@ -422,7 +425,10 @@ final class GuardianController {
             return
         }
         let mode = effectiveMode()
-        if mode == "pause" { return }
+        // 暂停审批且未启用预填或 Gemini 不在前台时直接早退，避免无谓抢锁与遍历侧边栏
+        let needPrefill = policy.prefill_new_chat_mcp &&
+            NSWorkspace.shared.frontmostApplication?.bundleIdentifier == kGeminiBundleID
+        if mode == "pause" && !needPrefill { return }
         if readScreenLockSleepSnapshot().isPasswordRequiredFailSafe { return }
         // 用户正在滚动、拖滚动条或按住左键交互时跳过本次 AX 树遍历，避免卡顿或抢占滚动状态
         if isUserScrollingOrDragging() { return }
@@ -440,7 +446,9 @@ final class GuardianController {
                     break
                 }
             }
+            // 新会话预填与自动审批暂停解耦：即便暂停审批，仍按独立开关自动预填 MCP 前缀
             prefillNewChatMCPPrefixIfNeeded(window: mw, sidebarItems: sidebarItems, curCid: curCid)
+            if mode == "pause" { return false }
             let managedIds: Set<String>? = (mode == "managed") ? loadManagedConversationIds(stateDir: stateDir) : nil
             let visibleAllowedByScope: Bool = {
                 guard let allowSet = managedIds else { return true }
@@ -539,7 +547,10 @@ final class GuardianController {
             return
         }
         let mode = effectiveMode()
-        if mode == "pause" {
+        // 暂停审批且未启用预填或 Gemini 不在前台时直接早退，恢复零锁零 AX 遍历
+        let needPrefill = policy.prefill_new_chat_mcp &&
+            NSWorkspace.shared.frontmostApplication?.bundleIdentifier == kGeminiBundleID
+        if mode == "pause" && !needPrefill {
             writeStatusFile()
             return
         }
@@ -571,7 +582,11 @@ final class GuardianController {
                         break
                     }
                 }
+                // 新会话预填独立于审批暂停开关
                 prefillNewChatMCPPrefixIfNeeded(window: mw, sidebarItems: sidebarItems, curCid: curCid)
+            }
+            if mode == "pause" {
+                return
             }
             _ = sweepAndApproveConversations(
                 axApp: axApp,

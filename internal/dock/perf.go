@@ -884,14 +884,14 @@ func generatePerfRecommendations(rep PerfReport) []PerfRecommendation {
 			prio = "high"
 			score = 95
 		}
-		action := "控制瞬时并发派发峰值，并为常用父目录运行 `agymate dock prepare-pool --dir <父目录> --count 3` 预热槽位。"
+		action := "控制瞬时并发派发峰值，并为常用父目录运行 `grun prepare-pool --dir <父目录> --count 3` 预热槽位。"
 		switch topAct {
 		case "dismiss-backup":
 			action = "确认已升级到含「45s/3 次探测上限 + 非阻塞锁」的新版 `agymate` 并重启 Hub/Guardian，消除历史 `dismiss-backup` 高频抢锁。"
 		case "conv-status", "precheck-conv-status":
 			action = "确认活跃跳过巡检（Active Skip 90s）与批量预检（`conv-status-batch`）已生效，减少巡检持锁频次。"
 		case "delete-conv":
-			action = "将 `agymate dock gc` 侧边栏批量清理安排在低峰期或控制单批数量，避免 `delete-conv` 长时间独占 `dispatch.lock` 阻塞派活。"
+			action = "将 `grun gc` 侧边栏批量清理安排在低峰期或控制单批数量，避免 `delete-conv` 长时间独占 `dispatch.lock` 阻塞派活。"
 		}
 		candidates = append(candidates, scoredRecommendation{
 			score: score,
@@ -940,7 +940,7 @@ func generatePerfRecommendations(rep PerfReport) []PerfRecommendation {
 				Title:    "任务成功率偏低或续跑/超时偏多",
 				Evidence: fmt.Sprintf("共 %d 个任务：成功 %d（%.1f%%）、失败 %d、超时 %d、触发续跑 %d（%.1f%%）",
 					rep.Tasks.Total, rep.Tasks.Done, rep.Tasks.SuccessRate, rep.Tasks.Failed, rep.Tasks.Timeout, rep.Tasks.ContinuedTasks, rep.Tasks.ContinueRate),
-				Action: "用 `agymate dock peek <task_id>` 排查失败根因；大任务拆分为 ≤15m 子任务或在项目根目录补齐 `CODEBASE_MAP.md` 减少探索回合。",
+				Action: "用 `grun peek <task_id>` 排查失败根因；大任务拆分为 ≤15m 子任务或在项目根目录补齐 `CODEBASE_MAP.md` 减少探索回合。",
 			},
 		})
 	}
@@ -971,7 +971,7 @@ func generatePerfRecommendations(rep PerfReport) []PerfRecommendation {
 					Title:    "Gemini.app 辅助功能（AX）响应变慢或超时",
 					Evidence: fmt.Sprintf("Helper 共 %d 次调用：成功率 %.1f%%，超时 %d 次（conv-status P90=%.2fs, dispatch P90=%.2fs）",
 						rep.Helper.Total, rep.Helper.OKRate, rep.Helper.TimeoutCount, csP90, dpP90),
-					Action: "运行 `agymate dock check` 核验 Gemini.app 窗口与 TCC 权限；若 AX 树持续膨大请重启 Gemini.app 并保持 `AutoRestart` 开启。",
+					Action: "运行 `grun check` 核验 Gemini.app 窗口与 TCC 权限；若 AX 树持续膨大请重启 Gemini.app 并保持 `AutoRestart` 开启。",
 				},
 			})
 		}
@@ -990,7 +990,7 @@ func generatePerfRecommendations(rep PerfReport) []PerfRecommendation {
 					Title:    "派发耗时偏高或新建会话比例偏大",
 					Evidence: fmt.Sprintf("派发耗时 P50=%.2fs / P90=%.2fs；`new_menu` 新建会话占 %d/%d（%.1f%%）",
 						rep.Tasks.Dispatch.P50, rep.Tasks.Dispatch.P90, newMenu, rep.Tasks.Total, newMenuRate),
-					Action: "为高频父目录执行 `agymate dock prepare-pool --dir <父目录> --count 3` 提升会话复用率，减少 UI 菜单新建开销。",
+					Action: "为高频父目录执行 `grun prepare-pool --dir <父目录> --count 3` 提升会话复用率，减少 UI 菜单新建开销。",
 				},
 			})
 		}
@@ -1016,7 +1016,7 @@ func generatePerfRecommendations(rep PerfReport) []PerfRecommendation {
 				Title:    "审批守护存在拦截或任务因等待确认失败",
 				Evidence: fmt.Sprintf("审批记录共 %d 条（放行 %d / 拦截 %d，主要原因：%s）；`needs_attention` 失败任务 %d 个",
 					rep.Guardian.Total, rep.Guardian.Approved, rep.Guardian.Blocked, topReason, rep.Tasks.NeedsAttentionFailed),
-				Action: "引导子代理优先走本地 `gemini-shell-mcp` 避免触发内置沙箱弹窗，并用 `agymate dock guardian status` 核查策略与守护状态。",
+				Action: "引导子代理优先走本地 `gemini-shell-mcp` 避免触发内置沙箱弹窗，并用 `grun guardian status` 核查策略与守护状态。",
 			},
 		})
 	}
@@ -1103,13 +1103,13 @@ func generatePerfRecommendations(rep PerfReport) []PerfRecommendation {
 			Area:     "task",
 			Title:    "当前时间窗口内暂无性能样本",
 			Evidence: fmt.Sprintf("统计窗口（%s）内任务、锁、Helper 与 MCP 指标均为 0", rep.WindowLabel),
-			Action:   "可传 `--hours 0` 查看全量历史；首次使用请先执行 `agymate dock check` 与 `agymate dock install-shell-mcp` 完成环境自检。",
+			Action:   "可传 `--hours 0` 查看全量历史；首次使用请先执行 `grun check` 与 `grun install-shell-mcp` 完成环境自检。",
 		}}
 	}
 
 	healthyAction := "保持当前配置；如需进一步压缩端到端耗时，可关注 `mcp_tool_metrics.jsonl` 中的复合工具占比与 `CODEBASE_MAP.md` 覆盖率。"
 	if rep.MCP.TotalCalls == 0 {
-		healthyAction = "保持当前配置；若尚未绑定本地终端高速通道，可执行 `agymate dock install-shell-mcp` 减少内置弹窗并提速。"
+		healthyAction = "保持当前配置；若尚未绑定本地终端高速通道，可执行 `grun install-shell-mcp` 减少内置弹窗并提速。"
 	}
 	return []PerfRecommendation{{
 		Priority: "info",

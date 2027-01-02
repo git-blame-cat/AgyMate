@@ -4,10 +4,8 @@ on:
   push:
     branches:
       - main
-    # 与 package_macos.sh 版本计数路径严格对齐，避免无关改动重复覆盖同一 Release
     paths:
-      - "cmd/agymate/**"
-      - "cmd/gemini-hub-server/**"
+      - "cmd/gemini-hub/**"
       - "internal/**"
       - "macos-gemini-hub/**"
       - "scripts/gemini-hub/**"
@@ -16,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without prefix (e.g. 0.1.0); defaults to internal/version/version.go"
+        description: "Release version without prefix (e.g. 0.18.1); defaults to anchor-based auto version"
         required: false
         type: string
 
@@ -52,7 +50,7 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
             VER="${TAG#gemini-hub-v}"
           else
-            # 复用本地打包脚本同一套版本号真相源，消除 CI 与本地双轨漂移
+            # 复用本地打包脚本同一套锚点版本号真相源
             VER="$(bash scripts/gemini-hub/package_macos.sh --print-version)"
             TAG="gemini-hub-v${VER}"
           fi
@@ -115,7 +113,7 @@ jobs:
           if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release create "${RELEASE_TAG}" \
               --title "Gemini Hub v${RELEASE_VER}" \
-              --notes "Gemini Hub macOS 状态监控独立应用（固定证书签名，不掉 TCC 权限）。"
+              --notes "Gemini Hub macOS 单核独立应用（固定证书签名，不掉 TCC 权限）。"
           fi
           gh release upload "${RELEASE_TAG}" \
             "dist/gemini-hub/Gemini-Hub-${RELEASE_VER}-macos-arm64.dmg" \

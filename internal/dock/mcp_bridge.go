@@ -839,8 +839,7 @@ func (s *ShellMCPServer) handleMCPDescribe(ctx context.Context, args map[string]
 		}
 	}
 
-	// 优先 0ms 读取 Antigravity 本地缓存的 Schema 与 instructions.md（refresh=true 时跳过缓存强制直连刷新）
-	cacheDir := filepath.Join(antigravityMCPCacheRoot(), serverName)
+	// 优先 0ms 读取 Gemini Hub 自有缓存（只读回退 Antigravity 缓存）；refresh=true 时强制直连刷新自有缓存
 	if len(wantTools) > 0 {
 		var out strings.Builder
 		missing := make([]string, 0)
@@ -848,9 +847,8 @@ func (s *ShellMCPServer) handleMCPDescribe(ctx context.Context, args map[string]
 			missing = append(missing, wantTools...)
 		} else {
 			for _, t := range wantTools {
-				safeName := filepath.Base(t)
-				p := filepath.Join(cacheDir, safeName+".json")
-				if raw, rerr := os.ReadFile(p); rerr == nil && len(bytes.TrimSpace(raw)) > 0 {
+				safeName := strings.NewReplacer("/", "_", "\\", "_", "..", "_").Replace(filepath.Base(t))
+				if raw, ok := readCachedMCPFile(serverName, safeName+".json"); ok {
 					if out.Len() > 0 {
 						out.WriteString("\n\n")
 					}
@@ -863,7 +861,7 @@ func (s *ShellMCPServer) handleMCPDescribe(ctx context.Context, args map[string]
 		if len(missing) == 0 {
 			return shellMCPOutcome{Text: out.String(), Items: len(wantTools)}
 		}
-		// 缓存未命中或强制刷新时实时连接对应 server 拉取 tools/list 并回写缓存
+		// 缓存未命中或强制刷新时实时连接对应 server 拉取 tools/list 并写入自有缓存目录
 		liveTools, inst, lerr := s.liveListServerTools(ctx, serverName, sc)
 		if lerr != nil {
 			if out.Len() > 0 {
@@ -896,7 +894,7 @@ func (s *ShellMCPServer) handleMCPDescribe(ctx context.Context, args map[string]
 	// 未指定具体 tool：返回 instructions.md + 全部工具名称与一句话描述
 	var out strings.Builder
 	if !refresh {
-		if instRaw, err := os.ReadFile(filepath.Join(cacheDir, "instructions.md")); err == nil {
+		if instRaw, ok := readCachedMCPFile(serverName, "instructions.md"); ok {
 			if inst := strings.TrimSpace(string(instRaw)); inst != "" {
 				out.WriteString(fmt.Sprintf("# %s 使用说明\n%s\n\n", serverName, inst))
 			}
@@ -905,7 +903,10 @@ func (s *ShellMCPServer) handleMCPDescribe(ctx context.Context, args map[string]
 		if len(cachedNames) > 0 {
 			out.WriteString(fmt.Sprintf("## 工具清单（%d 个，调用前用 mcp_describe(server=%q, tool=...) 查参数）\n", len(cachedNames), serverName))
 			for _, tn := range cachedNames {
-				desc := readCachedMCPToolBriefDesc(filepath.Join(cacheDir, tn+".json"))
+				desc := ""
+				if raw, ok := readCachedMCPFile(serverName, tn+".json"); ok {
+					desc = parseCachedMCPToolBriefDesc(raw)
+				}
 				if desc != "" {
 					out.WriteString(fmt.Sprintf("- %s: %s\n", tn, desc))
 				} else {
@@ -952,11 +953,12 @@ func (s *ShellMCPServer) liveListServerTools(ctx context.Context, serverName str
 	return tools, inst, nil
 }
 
+// writeServerToolCache 仅向 Gemini Hub 自有缓存目录写入并清理过期工具文件，绝不修改或删除 Antigravity 私有缓存目录。
 func writeServerToolCache(serverName string, tools []map[string]any, inst string) {
 	if len(tools) == 0 && inst == "" {
 		return
 	}
-	cacheDir := filepath.Join(antigravityMCPCacheRoot(), serverName)
+	cacheDir := filepath.Join(DefaultMCPCacheDir(), serverName)
 	if os.MkdirAll(cacheDir, 0o700) != nil {
 		return
 	}
@@ -977,7 +979,7 @@ func writeServerToolCache(serverName string, tools []map[string]any, inst string
 			}
 		}
 	}
-	// 全量刷新工具列表时清理已下线工具的过期 .json 缓存文件
+	// 全量刷新自有缓存目录时清理已下线工具的过期 .json 文件
 	if len(written) > 0 {
 		if entries, err := os.ReadDir(cacheDir); err == nil {
 			for _, ent := range entries {
@@ -992,8 +994,40 @@ func writeServerToolCache(serverName string, tools []map[string]any, inst string
 	}
 }
 
+// acquireRefreshGate 以可取消方式获取缓存刷新互斥权，避免慢速预热阻塞前端超时或退出。
+func (s *ShellMCPServer) acquireRefreshGate(ctx context.Context) bool {
+	if s == nil || s.refreshGate == nil {
+		return true
+	}
+	if ctx == nil {
+		s.refreshGate <- struct{}{}
+		return true
+	}
+	select {
+	case s.refreshGate <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (s *ShellMCPServer) releaseRefreshGate() {
+	if s == nil || s.refreshGate == nil {
+		return
+	}
+	select {
+	case <-s.refreshGate:
+	default:
+	}
+}
+
 // RefreshMCPToolCache forces live tools/list refresh for one server (or all servers when targetServer is empty).
 func (s *ShellMCPServer) RefreshMCPToolCache(ctx context.Context, targetServer string) (int, []string) {
+	if !s.acquireRefreshGate(ctx) {
+		return 0, nil
+	}
+	defer s.releaseRefreshGate()
+
 	servers, err := loadAntigravityMCPServers()
 	if err != nil || len(servers) == 0 {
 		return 0, nil
@@ -1050,16 +1084,14 @@ func (s *ShellMCPServer) RefreshMCPToolCache(ctx context.Context, targetServer s
 	return refreshed, failed
 }
 
-// RefreshAllMCPToolCaches is a convenience wrapper for callers outside ShellMCPServer (e.g. Gemini Hub UI).
-func RefreshAllMCPToolCaches(ctx context.Context) (int, []string) {
-	srv := NewHostDaemonShellMCPServer()
-	defer srv.bridge.Close()
-	return srv.RefreshMCPToolCache(ctx, "")
-}
-
 // WarmupMCPToolCache asynchronously populates missing local tool schema caches for configured
 // Antigravity MCP servers so antigravity_bootstrap can list their tools immediately on first turn.
 func (s *ShellMCPServer) WarmupMCPToolCache(ctx context.Context) {
+	if !s.acquireRefreshGate(ctx) {
+		return
+	}
+	defer s.releaseRefreshGate()
+
 	servers, err := loadAntigravityMCPServers()
 	if err != nil || len(servers) == 0 {
 		return
@@ -1176,31 +1208,56 @@ func (s *ShellMCPServer) handleMCPCall(ctx context.Context, args map[string]any)
 
 // --- Local cache & Skill/MCP index builders for EnrichBriefWithRouting ---
 
-func listCachedMCPToolNames(serverName string) []string {
-	dir := filepath.Join(antigravityMCPCacheRoot(), serverName)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
+// readCachedMCPFile 优先读 Gemini Hub 自有缓存，未命中时只读回退 Antigravity 本地缓存目录。
+func readCachedMCPFile(serverName, fileName string) ([]byte, bool) {
+	roots := []string{DefaultMCPCacheDir()}
+	if agyRoot := antigravityMCPCacheRoot(); agyRoot != "" && filepath.Clean(agyRoot) != filepath.Clean(roots[0]) {
+		roots = append(roots, agyRoot)
 	}
-	var names []string
-	for _, e := range entries {
-		if e.IsDir() {
+	for _, root := range roots {
+		if root == "" {
 			continue
 		}
-		fn := e.Name()
-		if strings.HasSuffix(fn, ".json") {
-			names = append(names, strings.TrimSuffix(fn, ".json"))
+		raw, err := os.ReadFile(filepath.Join(root, serverName, fileName))
+		if err == nil && len(bytes.TrimSpace(raw)) > 0 {
+			return raw, true
 		}
 	}
-	sort.Strings(names)
-	return names
+	return nil, false
 }
 
-func readCachedMCPToolBriefDesc(path string) string {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return ""
+func listCachedMCPToolNames(serverName string) []string {
+	roots := []string{DefaultMCPCacheDir()}
+	if agyRoot := antigravityMCPCacheRoot(); agyRoot != "" && filepath.Clean(agyRoot) != filepath.Clean(roots[0]) {
+		roots = append(roots, agyRoot)
 	}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(root, serverName))
+		if err != nil {
+			continue
+		}
+		var names []string
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			fn := e.Name()
+			if strings.HasSuffix(fn, ".json") {
+				names = append(names, strings.TrimSuffix(fn, ".json"))
+			}
+		}
+		if len(names) > 0 {
+			sort.Strings(names)
+			return names
+		}
+	}
+	return nil
+}
+
+func parseCachedMCPToolBriefDesc(raw []byte) string {
 	var meta struct {
 		Description string `json:"description"`
 	}
@@ -1247,28 +1304,28 @@ func buildMCPIndexBlock() string {
 	return strings.TrimSpace(b.String())
 }
 
-// buildSkillsIndexBlock scans ~/.gemini/config/skills/*/SKILL.md (excluding recursive dispatch skills)
-// to mirror Antigravity's progressive disclosure index for Gemini.app workers.
-func buildSkillsIndexBlock() string {
+type antigravitySkillMeta struct {
+	name string
+	path string
+	desc string
+}
+
+// listAntigravitySkills 扫描本机个人技能目录并过滤反向派活技能（防递归），供 brief 注入与 antigravity_bootstrap 复用。
+func listAntigravitySkills() []antigravitySkillMeta {
 	root := antigravitySkillsRoot()
 	if root == "" {
-		return ""
+		return nil
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return ""
+		return nil
 	}
 	skip := map[string]bool{
 		"gemini-app": true,
 		"gswarm":     true,
 		"agymate":    true,
 	}
-	type skillMeta struct {
-		name string
-		path string
-		desc string
-	}
-	var items []skillMeta
+	var items []antigravitySkillMeta
 	for _, e := range entries {
 		dirName := e.Name()
 		if strings.HasPrefix(dirName, ".") || skip[dirName] {
@@ -1290,24 +1347,32 @@ func buildSkillsIndexBlock() string {
 		if skip[name] {
 			continue
 		}
-		items = append(items, skillMeta{
+		items = append(items, antigravitySkillMeta{
 			name: name,
 			path: skillPath,
-			desc: oneLineSummary(desc, 140),
+			desc: desc,
 		})
 	}
+	sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
+	return items
+}
+
+// buildSkillsIndexBlock scans ~/.gemini/config/skills/*/SKILL.md (excluding recursive dispatch skills)
+// to mirror Antigravity's progressive disclosure index for Gemini.app workers.
+func buildSkillsIndexBlock() string {
+	items := listAntigravitySkills()
 	if len(items) == 0 {
 		return ""
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
 
 	var b strings.Builder
 	b.WriteString("<!-- geminidock:skills-index -->\n")
 	b.WriteString("## 可按需加载的个人 Skills（与 Antigravity 同步）\n")
 	b.WriteString("若任务命中下方任一 Skill，允许先用 `gemini-shell-mcp:read_files` 只读加载对应 `SKILL.md` 并严格遵守其规范；若 Skill 中要求调用任意 MCP 工具，统一通过 `gemini-shell-mcp:mcp_describe` + `gemini-shell-mcp:mcp_call` 执行：\n")
 	for _, it := range items {
-		if it.desc != "" {
-			b.WriteString(fmt.Sprintf("- **%s** (`%s`): %s\n", it.name, it.path, it.desc))
+		summary := oneLineSummary(it.desc, 140)
+		if summary != "" {
+			b.WriteString(fmt.Sprintf("- **%s** (`%s`): %s\n", it.name, it.path, summary))
 		} else {
 			b.WriteString(fmt.Sprintf("- **%s** (`%s`)\n", it.name, it.path))
 		}

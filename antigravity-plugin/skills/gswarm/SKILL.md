@@ -6,7 +6,7 @@ description: 用本机 Gemini.app 独立额度池跑多 Agent DAG Swarm（推荐
 # `/gswarm` — Gemini.app 高并发多 Agent 编排（DAG + Worktree）
 
 > 核心目标：**主控只做大脑（拆解、派活、验收、拍板），将多模块实现、并发重构、只读排查与调研并发下放至本机 Gemini.app 独立额度池（推荐 8–12 路并发，硬上限 15 路）**。
-> 命令：`gswarm`（=`agymate swarm`）、`grun`（=`agymate dock`）。全程后台静默执行不抢焦点，底层空闲槽位不足时自动建槽兜底，并自动注入本机 `~/.gemini/GEMINI.md` 全局工程规范。
+> 命令：`gswarm`（=`gemini-hub swarm`）、`grun`（=`gemini-hub dock`）。全程后台静默执行不抢焦点，底层空闲槽位不足时自动建槽兜底，并自动注入本机 `~/.gemini/GEMINI.md` 全局工程规范。
 
 ## 极速派活前事实（免重复预检）
 

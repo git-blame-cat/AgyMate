@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/realchendahuang/AgyMate/internal/config"
 )
 
 const (
@@ -190,13 +188,13 @@ func NewFleetCollector(stateDirOverride string) *FleetCollector {
 // Priority: explicit override -> GEMINI_APP_RUN_STATE_DIR -> GEMINI_APP_STATE_DIR -> DefaultStateDir("").
 func ResolveFleetStateDir(override string) string {
 	if s := strings.TrimSpace(override); s != "" {
-		return config.ExpandPath(s)
+		return ExpandPath(s)
 	}
 	if env := strings.TrimSpace(os.Getenv("GEMINI_APP_RUN_STATE_DIR")); env != "" {
-		return config.ExpandPath(env)
+		return ExpandPath(env)
 	}
 	if env := strings.TrimSpace(os.Getenv("GEMINI_APP_STATE_DIR")); env != "" {
-		return config.ExpandPath(env)
+		return ExpandPath(env)
 	}
 	return DefaultStateDir("")
 }
@@ -1089,7 +1087,7 @@ func probeToolchain(home string, lookPathFn func(string) (string, error), extraD
 	fallbackDirs := make([]string, 0, len(extraDirs)+2)
 	for _, d := range extraDirs {
 		if s := strings.TrimSpace(d); s != "" {
-			fallbackDirs = append(fallbackDirs, config.ExpandPath(s))
+			fallbackDirs = append(fallbackDirs, ExpandPath(s))
 		}
 	}
 	if home != "" {
@@ -1121,7 +1119,7 @@ func resolveToolchainCommand(name string, lookPathFn func(string) (string, error
 	// 1. Explicit caller-provided directories (e.g. CLIBridge.BinDir) take top precedence.
 	for _, dir := range priorityDirs {
 		if d := strings.TrimSpace(dir); d != "" {
-			cand := filepath.Join(config.ExpandPath(d), name)
+			cand := filepath.Join(ExpandPath(d), name)
 			if isExecutableFile(cand) {
 				return cand
 			}

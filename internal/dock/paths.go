@@ -4,13 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/realchendahuang/AgyMate/internal/config"
 )
 
 const (
@@ -19,34 +18,113 @@ const (
 	defaultAccountConfigRelPath = "Library/Application Support/com.google.GeminiMacOS/account_config"
 )
 
-// DefaultStateDir resolves the persistent state directory for AgyMate Dock.
-// Priority: explicit override -> AGYMATE_DOCK_STATE_DIR -> GEMINI_APP_RUN_STATE_DIR
-// -> ~/Library/Application Support/Gemini Hub/state on macOS (or ~/.local/share/agymate/dock/state elsewhere).
-func DefaultStateDir(override string) string {
-	if s := strings.TrimSpace(override); s != "" {
-		return config.ExpandPath(s)
+// HostHomeDir returns the current user's home directory without relying on external config packages.
+func HostHomeDir() string {
+	if h := strings.TrimSpace(os.Getenv("HOME")); h != "" {
+		return h
 	}
-	if env := strings.TrimSpace(os.Getenv("AGYMATE_DOCK_STATE_DIR")); env != "" {
-		return config.ExpandPath(env)
+	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+		return h
 	}
-	if env := strings.TrimSpace(os.Getenv("GEMINI_APP_RUN_STATE_DIR")); env != "" {
-		return config.ExpandPath(env)
+	return strings.TrimSpace(os.Getenv("USERPROFILE"))
+}
+
+// ExpandPath expands leading ~/ or ~ against HostHomeDir.
+func ExpandPath(p string) string {
+	if p == "~" {
+		return HostHomeDir()
+	}
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		return filepath.Join(HostHomeDir(), p[2:])
+	}
+	return p
+}
+
+// DefaultDataDir resolves the unified Gemini Hub root data directory.
+// Priority: GEMINI_HUB_DATA_DIR -> dirname(AGYMATE_CONFIG) -> dirname(AGYMATE_STATE)
+// -> ~/Library/Application Support/Gemini Hub (macOS) or ~/.local/share/gemini-hub.
+func DefaultDataDir() string {
+	if env := strings.TrimSpace(os.Getenv("GEMINI_HUB_DATA_DIR")); env != "" {
+		return ExpandPath(env)
+	}
+	if env := strings.TrimSpace(os.Getenv("AGYMATE_CONFIG")); env != "" {
+		return filepath.Dir(ExpandPath(env))
+	}
+	if env := strings.TrimSpace(os.Getenv("AGYMATE_STATE")); env != "" {
+		return filepath.Dir(ExpandPath(env))
 	}
 	if runtime.GOOS == "darwin" {
-		return filepath.Join(filepath.Dir(config.StatePath()), "state")
+		return filepath.Join(HostHomeDir(), "Library", "Application Support", "Gemini Hub")
 	}
-	return filepath.Join(filepath.Dir(config.StatePath()), "dock", "state")
+	return filepath.Join(HostHomeDir(), ".local", "share", "gemini-hub")
+}
+
+// DefaultStateDir resolves the persistent state directory for Gemini Hub Dock.
+// Priority: explicit override -> AGYMATE_DOCK_STATE_DIR -> GEMINI_APP_RUN_STATE_DIR
+// -> <DefaultDataDir>/state.
+func DefaultStateDir(override string) string {
+	if s := strings.TrimSpace(override); s != "" {
+		return ExpandPath(s)
+	}
+	if env := strings.TrimSpace(os.Getenv("AGYMATE_DOCK_STATE_DIR")); env != "" {
+		return ExpandPath(env)
+	}
+	if env := strings.TrimSpace(os.Getenv("GEMINI_APP_RUN_STATE_DIR")); env != "" {
+		return ExpandPath(env)
+	}
+	return filepath.Join(DefaultDataDir(), "state")
+}
+
+// DefaultMCPCacheDir returns the Gemini Hub owned cache directory for external MCP tool schemas.
+func DefaultMCPCacheDir() string {
+	if env := strings.TrimSpace(os.Getenv("GEMINI_HUB_MCP_CACHE_DIR")); env != "" {
+		return ExpandPath(env)
+	}
+	return filepath.Join(DefaultDataDir(), "mcp-cache")
 }
 
 // DefaultLogDir returns the unified log directory (~/Library/Logs/Gemini Hub on macOS).
 func DefaultLogDir() string {
 	if runtime.GOOS == "darwin" {
-		return filepath.Join(hostHome(), "Library", "Logs", "Gemini Hub")
+		return filepath.Join(HostHomeDir(), "Library", "Logs", "Gemini Hub")
 	}
 	return filepath.Join(DefaultStateDir(""), "logs")
 }
 
-// BundledHelperPath returns the prebuilt gemini-ax-helper inside Gemini Hub.app if present.
+// ResolveHubBinary returns the path to the unified gemini-hub CLI/server binary.
+func ResolveHubBinary(explicit string) string {
+	if p := strings.TrimSpace(explicit); p != "" {
+		return ExpandPath(p)
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		base := filepath.Base(exe)
+		if base == "gemini-hub" || base == "gemini-hub.exe" {
+			if realPath, rerr := filepath.EvalSymlinks(exe); rerr == nil {
+				return realPath
+			}
+			return exe
+		}
+		sibling := filepath.Join(filepath.Dir(exe), "gemini-hub")
+		if st, serr := os.Stat(sibling); serr == nil && !st.IsDir() {
+			return sibling
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		bundled := filepath.Join(defaultGeminiHubAppBinDir, "gemini-hub")
+		if st, err := os.Stat(bundled); err == nil && !st.IsDir() {
+			return bundled
+		}
+	}
+	if lp, err := exec.LookPath("gemini-hub"); err == nil && strings.TrimSpace(lp) != "" {
+		return lp
+	}
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(defaultGeminiHubAppBinDir, "gemini-hub")
+	}
+	return filepath.Join(HostHomeDir(), ".local", "bin", "gemini-hub")
+}
+
+// BundledHelperPath returns the prebuilt gemini-ax-helper inside GeminiHub.app if present.
 func BundledHelperPath() string {
 	if runtime.GOOS != "darwin" {
 		return ""
@@ -67,18 +145,15 @@ func BundledHelperPath() string {
 // DefaultHelperCachePath returns where the compiled native Swift helper lives.
 func DefaultHelperCachePath() string {
 	if env := strings.TrimSpace(os.Getenv("AGYMATE_DOCK_HELPER_BIN")); env != "" {
-		return config.ExpandPath(env)
+		return ExpandPath(env)
 	}
 	if env := strings.TrimSpace(os.Getenv("GEMINI_APP_RUN_HELPER_BIN")); env != "" {
-		return config.ExpandPath(env)
+		return ExpandPath(env)
 	}
 	if bundled := BundledHelperPath(); bundled != "" {
 		return bundled
 	}
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(filepath.Dir(config.StatePath()), "gemini-ax-helper")
-	}
-	return filepath.Join(filepath.Dir(config.StatePath()), "dock", "gemini-ax-helper")
+	return filepath.Join(DefaultDataDir(), "gemini-ax-helper")
 }
 
 // DefaultParentRoots returns recommended parent project directories to pre-connect.
@@ -87,7 +162,7 @@ func DefaultParentRoots(override []string) []string {
 		out := make([]string, 0, len(override))
 		for _, r := range override {
 			if s := strings.TrimSpace(r); s != "" {
-				out = append(out, config.ExpandPath(s))
+				out = append(out, ExpandPath(s))
 			}
 		}
 		if len(out) > 0 {
@@ -99,7 +174,7 @@ func DefaultParentRoots(override []string) []string {
 		out := make([]string, 0, len(fields))
 		for _, f := range fields {
 			if s := strings.TrimSpace(f); s != "" {
-				out = append(out, config.ExpandPath(s))
+				out = append(out, ExpandPath(s))
 			}
 		}
 		if len(out) > 0 {
@@ -114,11 +189,7 @@ func DefaultParentRoots(override []string) []string {
 }
 
 func hostHome() string {
-	if h := strings.TrimSpace(config.HostHomeDir()); h != "" {
-		return h
-	}
-	h, _ := os.UserHomeDir()
-	return h
+	return HostHomeDir()
 }
 
 // CanonicalPath expands ~, resolves absolute path, and follows symlinks when possible.
@@ -127,7 +198,7 @@ func CanonicalPath(raw string) string {
 	if s == "" {
 		return ""
 	}
-	s = config.ExpandPath(s)
+	s = ExpandPath(s)
 	if abs, err := filepath.Abs(s); err == nil {
 		s = abs
 	}
@@ -145,7 +216,7 @@ func ResolveContainedPath(baseDir string, relParts ...string) (string, error) {
 	if base == "" || strings.ContainsRune(base, '\x00') {
 		return "", fmt.Errorf("基础目录无效")
 	}
-	absBase, err := filepath.Abs(config.ExpandPath(base))
+	absBase, err := filepath.Abs(ExpandPath(base))
 	if err != nil {
 		return "", fmt.Errorf("解析基础目录失败：%w", err)
 	}
@@ -175,11 +246,11 @@ func EnsurePathWithin(baseDir, target string) (string, error) {
 		strings.ContainsRune(baseDir, '\x00') || strings.ContainsRune(target, '\x00') {
 		return "", fmt.Errorf("路径不能为空或包含空字节")
 	}
-	absBase, err := filepath.Abs(config.ExpandPath(baseDir))
+	absBase, err := filepath.Abs(ExpandPath(baseDir))
 	if err != nil {
 		return "", fmt.Errorf("解析基础目录失败：%w", err)
 	}
-	absTarget, err := filepath.Abs(config.ExpandPath(target))
+	absTarget, err := filepath.Abs(ExpandPath(target))
 	if err != nil {
 		return "", fmt.Errorf("解析目标路径失败：%w", err)
 	}
@@ -240,7 +311,7 @@ func ValidateWritableOutputDir(rawDir string) (string, error) {
 	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
 		return "", fmt.Errorf("输出目录路径无效")
 	}
-	expanded := config.ExpandPath(trimmed)
+	expanded := ExpandPath(trimmed)
 	abs, err := filepath.Abs(expanded)
 	if err != nil {
 		return "", fmt.Errorf("解析输出目录失败：%w", err)

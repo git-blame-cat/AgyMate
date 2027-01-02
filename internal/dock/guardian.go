@@ -14,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/realchendahuang/AgyMate/internal/config"
 )
 
 // GuardianPolicyState is the fail-closed evaluation of approve-policy.json.
@@ -34,9 +32,9 @@ type GuardianPolicyState struct {
 	Policy           map[string]any
 }
 
-// GuardianPolicyPath returns the AgyMate-owned approval policy path.
+// GuardianPolicyPath returns the unified Gemini Hub approval policy path.
 func GuardianPolicyPath() string {
-	return filepath.Join(filepath.Dir(config.ConfigPath()), "approve-policy.json")
+	return filepath.Join(DefaultDataDir(), "approve-policy.json")
 }
 
 // ResolveEffectiveGuardianPolicy loads and validates approve-policy.json with strict
@@ -48,12 +46,7 @@ func ResolveEffectiveGuardianPolicy(overridePath string) GuardianPolicyState {
 	if p := strings.TrimSpace(overridePath); p != "" {
 		candidates = []string{configExpandPath(p)}
 	} else {
-		primary := GuardianPolicyPath()
-		legacy := filepath.Join(hostHome(), ".config", "geminidock", "approve-policy.json")
-		candidates = []string{primary}
-		if filepath.Clean(legacy) != filepath.Clean(primary) {
-			candidates = append(candidates, legacy)
-		}
+		candidates = []string{GuardianPolicyPath()}
 	}
 
 	for _, path := range candidates {
@@ -80,7 +73,7 @@ func ResolveEffectiveGuardianPolicy(overridePath string) GuardianPolicyState {
 				HelperMode:       "pause",
 				AllowAutoApprove: false,
 				FailClosed:       true,
-				Reason:           "拒绝读取符号链接审批策略文件，已按安全优先降级为 pause；请执行 agymate dock guardian policy init 重建",
+				Reason:           "拒绝读取符号链接审批策略文件，已按安全优先降级为 pause；请执行 grun guardian policy init 重建",
 			}
 		}
 		if !linfo.Mode().IsRegular() {
@@ -126,7 +119,7 @@ func ResolveEffectiveGuardianPolicy(overridePath string) GuardianPolicyState {
 				HelperMode:       "pause",
 				AllowAutoApprove: false,
 				FailClosed:       true,
-				Reason:           "审批策略文件 JSON 损坏，已按安全优先降级为 pause；请执行 agymate dock guardian policy init 修复",
+				Reason:           "审批策略文件 JSON 损坏，已按安全优先降级为 pause；请执行 grun guardian policy init 修复",
 			}
 		}
 		rawModeVal, ok := policy["mode"].(string)
@@ -139,7 +132,7 @@ func ResolveEffectiveGuardianPolicy(overridePath string) GuardianPolicyState {
 				HelperMode:       "pause",
 				AllowAutoApprove: false,
 				FailClosed:       true,
-				Reason:           "审批策略文件缺少有效 mode 字段，已按安全优先降级为 pause；请执行 agymate dock guardian policy init 修复",
+				Reason:           "审批策略文件缺少有效 mode 字段，已按安全优先降级为 pause；请执行 grun guardian policy init 修复",
 				Policy:           policy,
 			}
 		}
@@ -152,7 +145,7 @@ func ResolveEffectiveGuardianPolicy(overridePath string) GuardianPolicyState {
 				HelperMode:       "pause",
 				AllowAutoApprove: false,
 				FailClosed:       true,
-				Reason:           fmt.Sprintf("审批策略包含未知模式 %q，已按安全优先降级为 pause；请执行 agymate dock guardian mode managed 修复", mode),
+				Reason:           fmt.Sprintf("审批策略包含未知模式 %q，已按安全优先降级为 pause；请执行 grun guardian mode managed 修复", mode),
 				Policy:           policy,
 			}
 		}
@@ -212,17 +205,17 @@ func GuardianStatusSnapshot() *FleetGuardianSnapshot {
 	out.LaunchAgentPath = filepath.Join(home, "Library", "LaunchAgents", label+".plist")
 	if _, err := os.Stat(out.LaunchAgentPath); err == nil {
 		out.LaunchAgentInstalled = true
-	}
-	if runtime.GOOS == "darwin" {
-		lctx, lcancel := context.WithTimeout(context.Background(), 3*time.Second)
-		out.Running = exec.CommandContext(lctx, "launchctl", "print", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Run() == nil
-		lcancel()
+		// 仅在独立 LaunchAgent plist 实际存在时才探测 launchctl，避免内置 Guardian 常驻时无谓 fork 子进程
+		if runtime.GOOS == "darwin" {
+			lctx, lcancel := context.WithTimeout(context.Background(), 3*time.Second)
+			out.Running = exec.CommandContext(lctx, "launchctl", "print", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Run() == nil
+			lcancel()
+		}
 	}
 
-	// Read live runtime telemetry from guardian.json (native dock state dir first).
+	// Read live runtime telemetry from guardian.json in unified state dir.
 	statusPaths := []string{
 		filepath.Join(DefaultStateDir(""), "guardian.json"),
-		filepath.Join(home, ".local", "state", "geminidock", "guardian.json"),
 	}
 	for _, path := range statusPaths {
 		raw, err := os.ReadFile(path)
@@ -252,8 +245,7 @@ func GuardianStatusSnapshot() *FleetGuardianSnapshot {
 
 	ledgerPaths := []string{
 		filepath.Join(DefaultStateDir(""), "approvals.jsonl"),
-		filepath.Join(filepath.Dir(config.ConfigPath()), "approvals.jsonl"),
-		filepath.Join(home, ".config", "geminidock", "approvals.jsonl"),
+		filepath.Join(DefaultDataDir(), "approvals.jsonl"),
 	}
 	cutoff := time.Now().Add(-24 * time.Hour).Unix()
 	for _, path := range ledgerPaths {
@@ -355,7 +347,7 @@ func InstallGuardianLaunchAgent(interval, scope string) (string, error) {
 	if err := ValidateGuardianScope(scope); err != nil {
 		return "", err
 	}
-	bin := config.ResolveCLIBinary("", "")
+	bin := ResolveHubBinary("")
 	home := hostHome()
 	logDir := DefaultLogDir()
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
@@ -512,12 +504,6 @@ func SetGuardianAuto(enabled bool) (string, error) {
 	}
 	if err := AtomicWriteFile(path, append(raw, '\n'), 0o600); err != nil {
 		return "", err
-	}
-	// Keep the legacy GeminiDock policy path in sync so manual approve-all /
-	// Hub-triggered approvals read the same full-auto switch.
-	legacy := filepath.Join(hostHome(), ".config", "geminidock", "approve-policy.json")
-	if _, statErr := os.Stat(filepath.Dir(legacy)); statErr == nil {
-		_ = AtomicWriteFile(legacy, append(raw, '\n'), 0o600)
 	}
 	return path, nil
 }
