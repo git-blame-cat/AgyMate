@@ -326,6 +326,8 @@ function setBadge(id, text, cls) {
   el.className = 'badge ' + cls;
 }
 
+let latestUpdate = null;
+
 function render(s) {
   document.getElementById('verBadge').textContent = 'v' + (s.appVersion || '--');
   document.getElementById('lastSync').textContent = '更新于 ' + (s.timestamp || '--');
@@ -333,11 +335,13 @@ function render(s) {
   const dot = document.getElementById('globalDot');
   dot.className = 'brand-dot' + (s.hostDaemon?.healthy ? '' : ' bad');
 
+  latestUpdate = s.update || null;
   const ub = document.getElementById('updateBadge');
   if (s.update && s.update.hasUpdate) {
     ub.style.display = 'inline-flex';
     ub.className = 'badge warn';
     ub.textContent = s.update.canInstall ? ('立即更新 v' + s.update.latest) : ('发现新版 v' + s.update.latest);
+    ub.title = s.update.notes || ('点击更新至 v' + s.update.latest);
     ub.disabled = !s.update.canInstall;
   } else {
     ub.style.display = 'none';
@@ -605,6 +609,10 @@ async function runGC() {
 async function applyUpdate() {
   const btn = document.getElementById('updateBadge');
   if (!btn || btn.disabled) return;
+  if (latestUpdate && latestUpdate.latest) {
+    const notes = latestUpdate.notes ? ('\n\n更新内容：\n' + latestUpdate.notes) : '';
+    if (!confirm(`确认更新至 Gemini Hub v${latestUpdate.latest}？${notes}`)) return;
+  }
   const oldTxt = btn.textContent;
   btn.disabled = true; btn.textContent = '更新中…';
   try {

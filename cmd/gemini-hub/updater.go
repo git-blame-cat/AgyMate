@@ -28,6 +28,7 @@ type updateInfo struct {
 	HasUpdate  bool   `json:"hasUpdate"`
 	CanInstall bool   `json:"canInstall"`
 	ReleaseURL string `json:"releaseUrl,omitempty"`
+	Notes      string `json:"notes,omitempty"`
 	ZipURL     string `json:"zipUrl,omitempty"`
 	ZipSHAURL  string `json:"zipShaUrl,omitempty"`
 	Error      string `json:"error,omitempty"`
@@ -109,6 +110,7 @@ func (a *hubApp) fetchLatestRelease(ctx context.Context) *updateInfo {
 	type ghRelease struct {
 		TagName    string `json:"tag_name"`
 		HTMLURL    string `json:"html_url"`
+		Body       string `json:"body"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
 		Assets     []struct {
@@ -139,6 +141,7 @@ func (a *hubApp) fetchLatestRelease(ctx context.Context) *updateInfo {
 	latest := strings.TrimPrefix(strings.TrimSpace(matched.TagName), "gemini-hub-v")
 	info.Latest = latest
 	info.ReleaseURL = matched.HTMLURL
+	info.Notes = strings.TrimSpace(matched.Body)
 	archSuffix := "macos-arm64.zip"
 	if runtime.GOARCH == "amd64" {
 		archSuffix = "macos-x64.zip"
